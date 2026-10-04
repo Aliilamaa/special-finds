@@ -1,0 +1,102 @@
+:root {
+  --color-brand: #b5847d;
+  --color-brand-soft: #f8e4e1;
+  --color-primary: #b5847d;
+  --color-primary-dark: #825b55;
+  --color-primary-control: #825b55;
+  --color-primary-control-hover: #704a45;
+  --color-on-primary: #ffffff;
+
+  /* Storefront brand bands (header, footer). Deliberately a shade deeper than
+     --color-brand: the band carries normal-size white text, which needs 4.5:1,
+     and #b5847d reaches only 3.20:1 with white. Same hue (7.5deg) and
+     saturation (27.5%) as the brand rose, darkened to the lightest value that
+     clears the threshold. --color-brand itself is unchanged and still the
+     primary brand rose everywhere else. */
+  --color-brand-band: #a3675e;
+
+  /* Pure white for every element on a band: it is the highest contrast
+     available, so any "near-white" would only lower it. */
+  --color-on-brand: #ffffff;
+  --color-brand-rule: rgb(255 255 255 / 24%);
+  --color-brand-hover: rgb(255 255 255 / 16%);
+
+  --color-background: #f7ecea;
+  --color-surface: #fff9f8;
+  --color-surface-subtle: #f1dfdc;
+  --color-text: #302c2a;
+  --color-muted: #6b5b58;
+  --color-border: #dabfba;
+  /* Interactive control borders (inputs, secondary buttons, toggle track).
+     Meets WCAG 1.4.11 (3:1 non-text) against every surface these controls sit
+     on: surface 3.71, surface-subtle 3.01, page background 3.34. The toggle
+     track is the binding case — it is filled with the darker subtle surface,
+     so a lighter rose that passes on near-white still fails there. Card and
+     divider borders stay soft; they use --color-border. */
+  --color-border-strong: #a6766d;
+  --color-scrim: rgb(74 50 47 / 48%);
+  /* Empty image slot (hero, product cards) until real photography exists.
+     A warm neutral rather than another rose, so placeholders never read as
+     brand colour. */
+  --color-media-placeholder: #e6dcd8;
+  /* The kd signature's colour as it renders on the page: its stroke is ~90%
+     opaque, so raw #985b52 over Blush Paper averages #9b5e56 (measured over
+     the stroke core). Text in this colour matches the artwork exactly.
+     4.4:1 on the page, used only at large-text sizes (>= 24px). */
+  --color-signature: #9b5e56;
+  /* Inset keyline on empty image slots: the "mat" waiting for its photo. */
+  --color-media-placeholder-line: rgb(48 44 42 / 16%);
+
+  --color-error: #a13e45;
+  --color-error-soft: #faecee;
+  --color-warning: #a84f3f;
+  --color-warning-soft: #faeee9;
+  --color-success: #2f6f4e;
+  --color-success-soft: #ebf5ef;
+  --color-new-arrival: #b23848;
+  --color-new-arrival-soft: #fae9ec;
+
+  --font-heading: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
+  --font-signature: 'Parisienne', 'Brush Script MT', cursive;
+  /* Monoline pen script that matches the logo's hand-lettered "by kd", for
+     the Shop "All handpicked by KD" line. */
+  --font-signature-line: 'Dancing Script', 'Brush Script MT', cursive;
+  --font-ui: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-size-xs: 0.75rem;
+  --font-size-sm: 0.875rem;
+  --font-size-md: 1rem;
+  --font-size-lg: 1.125rem;
+  --font-size-xl: 1.5rem;
+  --font-size-2xl: clamp(2rem, 5vw, 3.5rem);
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+  --line-height-tight: 1.15;
+  --line-height-normal: 1.5;
+  --line-height-relaxed: 1.65;
+
+  --space-2xs: 0.25rem;
+  --space-xs: 0.5rem;
+  --space-sm: 0.75rem;
+  --space-md: 1rem;
+  --space-lg: 1.5rem;
+  --space-xl: 2.5rem;
+  --space-2xl: 4rem;
+
+  --radius-sm: 0.375rem;
+  --radius: 0.75rem;
+  --radius-lg: 1rem;
+  --radius-pill: 999px;
+  --shadow-raised: 0 0.75rem 2rem rgb(74 50 47 / 10%);
+  --shadow-overlay: 0 1.5rem 4rem rgb(74 50 47 / 20%);
+
+  --content-width: 72rem;
+  --text-width: 42rem;
+  --narrow-width: 32rem;
+  --control-height: 2.75rem;
+  --focus-color: #825b55;
+  --focus-ring: 0 0 0 0.2rem rgb(181 132 125 / 42%);
+  --transition-fast: 150ms ease;
+  --transition-normal: 220ms ease;
+}

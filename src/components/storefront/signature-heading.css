@@ -1,0 +1,23 @@
+/* The signature heading system: Home section titles, "KD Recommendations"
+   and the cart's "KD would recommend". kd's script in the signature colour,
+   no box. The KD artwork is sized in em, so it scales with the text and sits
+   on its baseline. Font size comes from the context. */
+.signature-heading {
+  color: var(--color-signature);
+  font-family: var(--font-signature-line);
+  font-weight: var(--font-weight-medium);
+  line-height: 1.2;
+}
+
+/* A page's own title (Checkout, Track Order): DESIGN.md's Display size for
+   storefront page titles, a step above the section titles. */
+.signature-heading--page {
+  font-size: var(--font-size-2xl);
+}
+
+.signature-heading__kd {
+  display: inline-block;
+  width: auto;
+  height: 1.2em;
+  vertical-align: -0.22em;
+}

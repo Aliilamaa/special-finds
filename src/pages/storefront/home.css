@@ -1,0 +1,315 @@
+/* Storefront home (Phase 2A). Page-scoped layout only; the product card and
+   category tree own their own component styles. */
+
+/* minmax(0, 1fr): without it the implicit column grows to its widest child,
+   so a scrolling row (the category cards) would widen the page instead. */
+.home {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-xl);
+}
+
+/* Home section titles are signature headings (signature-heading.css: kd's
+   script in the signature colour); this sizes them for a landing page, one
+   size for all four so they read as one system. */
+.home-section__header h2 {
+  font-size: clamp(1.75rem, 1.4rem + 1.1vw, 2.25rem);
+  text-wrap: balance;
+}
+
+.home-section__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2xs) var(--space-md);
+  margin-block-end: var(--space-lg);
+}
+
+/* View All: a compact secondary button beside the rail arrows. Scoped:
+   base-components.css loads later and would win a single-class tie. */
+.home-section__actions .home-view-all {
+  padding-inline: var(--space-md);
+  font-size: var(--font-size-sm);
+}
+
+.home-section__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+}
+
+/* Product rails (New arrivals, KD Recommendation): a carousel on native
+   horizontal scrolling. Cards are exact
+   fractions of the row (about 1.4 visible on phones, 3 on tablet, 4 on
+   desktop) so paging by one width lands on a card edge; proximity snapping
+   settles a swipe without fighting it. ------------------------------------ */
+
+.home-products {
+  --rail-gap: var(--space-md);
+
+  display: grid;
+  grid-auto-columns: calc((100% - var(--rail-gap)) / 1.4);
+  grid-auto-flow: column;
+  gap: var(--rail-gap);
+  /* Room for the product card's hover surface, which bleeds --space-xs past
+     each card: the scrollport grows by that much on every side and pads it
+     back, so the cards sit exactly where they did and the scrollbar keeps
+     its --space-xs gap below them. */
+  margin: calc(-1 * var(--space-xs));
+  padding: var(--space-xs) var(--space-xs) var(--space-md);
+  scroll-padding-inline: var(--space-xs);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  list-style: none;
+  scrollbar-color: var(--color-border) transparent;
+  scrollbar-width: thin;
+}
+
+.home-products > li {
+  scroll-snap-align: start;
+}
+
+/* The track takes focus for keyboard scrolling; show it as an inset ring. */
+.home-products:focus-visible {
+  outline-offset: -0.1875rem;
+}
+
+/* Brands: a hairline logo wall. Borders sit on the cells, so a short last row
+   leaves open paper rather than a filled gap. -------------------------------- */
+
+.home-brands {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--color-border);
+  border-left: 1px solid var(--color-border);
+  list-style: none;
+}
+
+.home-brands > li {
+  display: grid;
+  border-right: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.home-brand {
+  display: grid;
+  aspect-ratio: 3 / 2;
+  padding: var(--space-md);
+  place-items: center;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-tight);
+  text-align: center;
+  text-decoration: none;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.home-brand img {
+  max-height: 3rem;
+  width: auto;
+}
+
+/* No logo artwork yet: the name sits in a dashed logo slot, DESIGN.md's
+   border for space waiting to be filled, so it reads as a stand-in. */
+.home-brand__placeholder {
+  display: grid;
+  width: min(100%, 8.5rem);
+  aspect-ratio: 5 / 2;
+  padding: var(--space-2xs) var(--space-xs);
+  place-items: center;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+}
+
+/* Inset, so neighbouring cells cannot paint over the ring. */
+.home-brand:focus-visible {
+  outline-offset: -0.375rem;
+}
+
+@media (hover: hover) {
+  .home-brand:hover {
+    background: var(--color-brand-soft);
+    color: var(--color-primary-dark);
+  }
+}
+
+/* Categories: image cards in one horizontal track. ------------------------ */
+
+/* Fixed-width cards that never grow to fill the row: two categories stay two
+   compact cards with open space after them; more become a swipeable row
+   (phones show a peek of the next card). Like the product rails, the
+   scrollport grows by --space-xs on every side and pads it back, so the
+   cards' hover surface fits without moving them. */
+.home-cats {
+  display: grid;
+  grid-auto-columns: min(72%, 16rem);
+  justify-content: start;
+  grid-auto-flow: column;
+  gap: var(--space-md);
+  margin: calc(-1 * var(--space-xs));
+  padding: var(--space-xs) var(--space-xs) var(--space-md);
+  scroll-padding-inline: var(--space-xs);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  list-style: none;
+  scrollbar-color: var(--color-border) transparent;
+  scrollbar-width: thin;
+}
+
+.home-cats > li {
+  display: grid;
+  scroll-snap-align: start;
+}
+
+/* One clickable object, like a product card: hover or keyboard focus shows
+   the shared tile surface (.tile-surface) around photo and name. */
+.home-cat {
+  display: grid;
+  align-content: start;
+  gap: var(--space-sm);
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+/* Focus shows the surface with the focus ring on its edge (inset, so the
+   rail's scrollport never clips it). */
+.home-cat:focus-visible {
+  outline: none;
+}
+
+.home-cat:focus-visible::before {
+  opacity: 1;
+  outline: 0.1875rem solid var(--focus-color);
+  outline-offset: -0.1875rem;
+}
+
+.home-cat__media {
+  display: block;
+  overflow: hidden;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--radius-sm);
+  background: var(--color-media-placeholder);
+}
+
+/* Empty slot: the same keyline as the product cards. */
+.home-cat__media:empty {
+  outline: 1px solid var(--color-media-placeholder-line);
+  outline-offset: calc(-1 * var(--space-xs));
+}
+
+.home-cat__media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.home-cat__name {
+  font-family: var(--font-heading);
+  font-size: clamp(1.5rem, 1.3rem + 0.6vw, 1.875rem);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-tight);
+}
+
+@media (hover: hover) {
+  .home-cat:hover::before {
+    opacity: 1;
+  }
+
+  .home-cat:hover .home-cat__name {
+    color: var(--color-primary-dark);
+  }
+}
+
+/* Rail arrows: only rendered when the track can scroll; shown from desktop
+   (categories) or tablet (new arrivals) up, where touch swipe is not the
+   main way in. */
+.home-rail__arrows {
+  display: none;
+  gap: var(--space-xs);
+}
+
+.home-rail__arrow {
+  display: inline-grid;
+  width: var(--control-height);
+  height: var(--control-height);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 50%;
+  background: var(--color-surface);
+  color: var(--color-text);
+  padding: 0;
+  place-items: center;
+  cursor: pointer;
+}
+
+.home-rail__arrow[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) {
+  .home-rail__arrow:not([aria-disabled="true"]):hover {
+    border-color: var(--color-primary);
+    background: var(--color-brand-soft);
+  }
+}
+
+@media (min-width: 48rem) {
+  .home-cats {
+    grid-auto-columns: 17.5rem;
+  }
+
+  .home-products {
+    grid-auto-columns: calc((100% - 2 * var(--rail-gap)) / 3);
+  }
+
+  .home-rail__arrows--tablet {
+    display: flex;
+  }
+}
+
+@media (min-width: 64rem) {
+  .home-cats {
+    grid-auto-columns: 21rem;
+  }
+
+  .home-products {
+    --rail-gap: var(--space-lg);
+
+    grid-auto-columns: calc((100% - 3 * var(--rail-gap)) / 4);
+  }
+
+  .home-rail__arrows {
+    display: flex;
+  }
+}
+
+/* Responsive -------------------------------------------------------------- */
+
+@media (min-width: 48rem) {
+  /* The last section gets the same 4rem to the footer as between sections
+     (2.5rem page padding + 1.5rem here). */
+  .home {
+    gap: var(--space-2xl);
+    padding-block-end: var(--space-lg);
+  }
+
+  .home-brands {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 64rem) {
+  .home-brands {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+}

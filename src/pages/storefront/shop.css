@@ -1,0 +1,251 @@
+/* Storefront Shop (Phase 2B). Product cards and the drawer own their own
+   styles; this file lays out the page, the filters and the toolbar. */
+
+.shop {
+  display: grid;
+  gap: var(--space-xl);
+}
+
+/* Signature line: light, centred, straight on the page. The kd artwork is
+   sized in em so it scales with the script text and sits on its baseline. */
+.shop-masthead {
+  display: flex;
+  justify-content: center;
+}
+
+.shop-signature {
+  color: var(--color-signature);
+  font-family: var(--font-signature-line);
+  font-size: clamp(1.75rem, 1.3rem + 1.75vw, 2.625rem);
+  font-weight: var(--font-weight-medium);
+  line-height: 1.2;
+  text-align: center;
+}
+
+.shop-signature__kd {
+  display: inline-block;
+  width: auto;
+  height: 1.2em;
+  margin-inline-start: 0.08em;
+  vertical-align: -0.22em;
+}
+
+/* Phones: products follow the signature sooner. */
+@media (max-width: 47.9375rem) {
+  .shop {
+    gap: var(--space-lg);
+  }
+}
+
+/* Browser scroll anchoring would re-pin the viewport to some surviving card
+   whenever the result set changes (a jump even behind the Filters drawer).
+   Result changes are positioned deliberately in ShopPage instead. */
+.shop-results {
+  overflow-anchor: none;
+}
+
+.shop-layout {
+  display: grid;
+  gap: var(--space-xl);
+}
+
+/* Sidebar (desktop only; phones and tablets use the Filters drawer) ------- */
+
+.shop-sidebar {
+  display: none;
+}
+
+/* Same height and rule as .shop-toolbar, so the two hairlines meet across the
+   gutter and nothing shifts when Clear filters appears (+1px: min-height
+   includes the border). */
+.shop-sidebar__head {
+  display: flex;
+  min-height: calc(var(--control-height) + var(--space-sm) + 1px);
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  border-bottom: 1px solid var(--color-border);
+  padding-block-end: var(--space-sm);
+}
+
+.shop-sidebar__head h2 {
+  font-family: var(--font-ui);
+  font-size: var(--font-size-lg);
+}
+
+/* A compact secondary button: resetting filters is not the page's primary
+   task, and the rail is narrow. Scoped: base-components.css loads later and
+   would win a single-class tie. */
+.shop-sidebar__head .shop-clear {
+  padding-inline: var(--space-sm);
+  font-size: var(--font-size-sm);
+}
+
+/* Filter groups (sidebar and drawer) -------------------------------------- */
+
+.shop-filters {
+  display: grid;
+  gap: var(--space-lg);
+}
+
+.shop-filter {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.shop-filter legend {
+  margin-block-end: var(--space-2xs);
+  padding: 0;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.shop-options {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Nested levels indent behind a hairline, like the header category tree. */
+.shop-options .shop-options {
+  margin-inline-start: var(--space-sm);
+  border-inline-start: 1px solid var(--color-border);
+  padding-inline-start: var(--space-xs);
+}
+
+.shop-option {
+  position: relative;
+  display: flex;
+  min-height: var(--control-height);
+  align-items: center;
+  border-radius: var(--radius-sm);
+  padding-inline: var(--space-sm);
+  cursor: pointer;
+}
+
+/* The radio stays in the accessibility tree and the tab/arrow order, it is
+   just not drawn. */
+.shop-option input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.shop-option:has(input:focus-visible) {
+  outline: 0.1875rem solid var(--focus-color);
+  outline-offset: -0.1875rem;
+}
+
+/* Selected: a Cocoa Rose bar (3:1+ on the page), heavier weight and cocoa
+   text, so it never rests on colour alone. */
+.shop-option:has(input:checked) {
+  color: var(--color-primary-dark);
+  font-weight: var(--font-weight-semibold);
+}
+
+.shop-option:has(input:checked)::before {
+  position: absolute;
+  inset-block: 0.625rem;
+  inset-inline-start: 0;
+  width: 0.1875rem;
+  border-radius: var(--radius-pill);
+  background: var(--color-primary-control);
+  content: "";
+}
+
+@media (hover: hover) {
+  .shop-option:hover {
+    color: var(--color-primary-dark);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+}
+
+/* Toolbar: count, Filters (below desktop) and sort ------------------------ */
+
+/* Results anchor: category, brand, search and Clear filters scroll here.
+   The margin keeps it clear of the sticky storefront header. */
+.shop-toolbar {
+  scroll-margin-top: calc(var(--sf-sticky-header) + var(--space-md));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm) var(--space-md);
+  margin-block-end: var(--space-lg);
+  border-bottom: 1px solid var(--color-border);
+  padding-block-end: var(--space-sm);
+}
+
+.shop-count {
+  color: var(--color-muted);
+  font-size: var(--font-size-sm);
+}
+
+.shop-count__query {
+  color: var(--color-text);
+  font-weight: var(--font-weight-semibold);
+}
+
+.shop-toolbar__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.shop-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* min-width fits the longest sort label: a customisable select sizes to the
+   chosen label, so without it the toolbar would shift on every sort change. */
+.shop-sort .field__control {
+  width: auto;
+  min-width: 10.75rem;
+  font-weight: var(--font-weight-regular);
+}
+
+/* Grid ------------------------------------------------------------------- */
+
+.shop-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-xl) var(--space-md);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Desktop: a narrow rail and three large columns. */
+@media (min-width: 64rem) {
+  .shop-layout {
+    grid-template-columns: 13rem minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .shop-sidebar {
+    display: grid;
+    gap: var(--space-md);
+  }
+
+  /* Scoped: page CSS loads before base-components.css, whose .button display
+     would otherwise win a same-specificity tie. */
+  .shop-toolbar .shop-filters-button {
+    display: none;
+  }
+
+  .shop-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: var(--space-lg);
+  }
+}

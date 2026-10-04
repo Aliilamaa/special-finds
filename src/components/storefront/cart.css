@@ -1,0 +1,285 @@
+/* Cart drawer contents (Phase 2D): plain rows divided by hairlines, no card
+   per line, so the narrow drawer stays calm. */
+
+.cart-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cart-line {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr);
+  gap: var(--space-md);
+  border-bottom: 1px solid var(--color-border);
+  padding-block: var(--space-md);
+}
+
+.cart-line:first-child {
+  padding-block-start: 0;
+}
+
+.cart-line__media {
+  overflow: hidden;
+  aspect-ratio: 4 / 5;
+  border-radius: var(--radius-sm);
+  background: var(--color-media-placeholder);
+}
+
+.cart-line__media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cart-line__body {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: var(--space-2xs);
+}
+
+/* Name and the trash action share the top row. */
+.cart-line__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-xs);
+}
+
+.cart-line__name {
+  min-width: 0;
+  font-weight: var(--font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.cart-line__name a {
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+@media (hover: hover) {
+  .cart-line__name a:hover {
+    color: var(--color-primary-dark);
+  }
+}
+
+.cart-line__options {
+  margin: 0;
+  padding: 0;
+  color: var(--color-muted);
+  font-size: var(--font-size-sm);
+  list-style: none;
+}
+
+.cart-line__price {
+  font-size: var(--font-size-sm);
+}
+
+/* The stepper under the product details, the line total at its right. */
+.cart-line__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+  margin-block-start: var(--space-xs);
+}
+
+/* Remove: a trash icon at the top right, a round icon button like the
+   drawer's Close. The full 2.75rem target overhangs the name's line (and
+   into the drawer padding) so it does not make the row taller. Muted at
+   rest, rose wash on hover; no destructive red. */
+.cart-line__remove {
+  display: inline-grid;
+  width: var(--control-height);
+  height: var(--control-height);
+  flex: none;
+  margin: -0.625rem -0.625rem -0.625rem 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--color-muted);
+  padding: 0;
+  place-items: center;
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+@media (hover: hover) {
+  .cart-line__remove:hover {
+    background: var(--color-brand-soft);
+    color: var(--color-primary-dark);
+  }
+}
+
+.cart-line__total {
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--font-weight-semibold);
+}
+
+/* Drawer title: "Your cart" with the item count, quieter, beside it. */
+.cart-title__count {
+  color: var(--color-muted);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-regular);
+}
+
+.cart-empty {
+  color: var(--color-muted);
+}
+
+/* KD would recommend --------------------------------------------------------- */
+
+/* Below the lines (or the empty message), in the drawer's own scroll; the
+   footer with the subtotal and Checkout stays put below it. */
+.cart-recs {
+  margin-block-start: var(--space-lg);
+  border-top: 1px solid var(--color-border);
+  padding-block-start: var(--space-lg);
+}
+
+/* After lines, the last line's hairline already separates them. */
+.cart-lines + .cart-recs {
+  margin-block-start: 0;
+  border-top: 0;
+}
+
+/* The shared signature heading (signature-heading.css), at drawer size. */
+.cart-recs__title {
+  margin-block-end: var(--space-md);
+  font-size: var(--font-size-xl);
+}
+
+.cart-recs__list {
+  display: grid;
+  gap: var(--space-md);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Compact rows, not Shop-sized cards: thumbnail, name over price, and a
+   round + at the end. Like a product card, the name's link stretches over
+   the row (a full-size target) and the + sits above it. */
+.cart-rec {
+  position: relative;
+  display: grid;
+  grid-template-columns: 3.5rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.cart-rec__media {
+  overflow: hidden;
+  aspect-ratio: 4 / 5;
+  border-radius: var(--radius-sm);
+  background: var(--color-media-placeholder);
+}
+
+.cart-rec__media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cart-rec__body {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-2xs);
+}
+
+.cart-rec__name {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.cart-rec__name a {
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+.cart-rec__name a::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+
+@media (hover: hover) {
+  .cart-rec__name a:hover {
+    color: var(--color-primary-dark);
+  }
+}
+
+.cart-rec__price {
+  font-size: var(--font-size-sm);
+}
+
+/* The +: a round filled Cocoa Rose link to the product page (the approved
+   Add to Cart fill), raised above the stretched row link. It eases and
+   sinks slightly when pressed, like the card Add to Cart. */
+.cart-rec__add {
+  position: relative;
+  z-index: 1;
+  display: inline-grid;
+  width: var(--control-height);
+  height: var(--control-height);
+  border-radius: 50%;
+  background: var(--color-primary-control);
+  color: var(--color-on-primary);
+  place-items: center;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--transition-fast),
+    transform var(--transition-fast);
+}
+
+/* The global a:hover colour would turn the + Cocoa on Cocoa. */
+.cart-rec__add:hover {
+  color: var(--color-on-primary);
+}
+
+.cart-rec__add:active {
+  background: var(--color-primary-control-hover);
+  transform: scale(0.97);
+}
+
+@media (hover: hover) {
+  .cart-rec__add:hover {
+    background: var(--color-primary-control-hover);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cart-rec__add:active {
+    transform: none;
+  }
+}
+
+/* "Add more items" (or "Shop Now" when empty): the one way back to the
+   Shop, after the recommendations and before the totals. */
+.cart-more {
+  width: 100%;
+  margin-block-start: var(--space-lg);
+}
+
+.cart-footer {
+  display: grid;
+  width: 100%;
+  gap: var(--space-sm);
+}
+
+.cart-footer__subtotal {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-md);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--font-weight-semibold);
+}
+
+.cart-footer__checkout {
+  width: 100%;
+}

@@ -1,0 +1,11 @@
+/* A compact secondary button with the shared down chevron turned to point
+   back. Compound selector, so it beats .button whatever the load order. */
+.button.back-button {
+  padding-inline: var(--space-sm) var(--space-md);
+  font-size: var(--font-size-sm);
+}
+
+.back-button svg {
+  flex: none;
+  transform: rotate(90deg);
+}

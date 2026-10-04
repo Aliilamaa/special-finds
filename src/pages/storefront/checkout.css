@@ -1,0 +1,291 @@
+/* Storefront checkout and its confirmation (Phase 2E). An open page: your
+   details on the left; on the right one .order-panel column holding the
+   order (editable cart lines), totals, payment and Place Order. Stacked in
+   that order on smaller screens. Fields are the shared .field controls. */
+
+.checkout {
+  display: grid;
+  gap: var(--space-lg);
+}
+
+/* The heading takes focus on arrival to announce it; it is not a control,
+   so no focus ring. */
+.checkout h1:focus {
+  outline: none;
+}
+
+.checkout__heading {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-xs);
+}
+
+.checkout__layout {
+  display: grid;
+  gap: var(--space-xl);
+}
+
+.checkout__form {
+  display: grid;
+  gap: var(--space-xl);
+}
+
+.checkout-section {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-md);
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--color-border);
+  padding: var(--space-lg) 0 0;
+}
+
+.checkout-fields {
+  display: grid;
+  gap: var(--space-md);
+}
+
+/* Each field keeps its natural height at the top of its row, so a helper or
+   error under one of a pair never stretches its neighbour: labels and boxes
+   line up, and the next row starts below the taller of the two. */
+.checkout-fields > .field {
+  align-content: start;
+}
+
+/* Two columns once there is room: Full name | Phone, Email | Area / City;
+   the address, building and notes (fields 5 to 7) take the full width. */
+@media (min-width: 40rem) {
+  .checkout-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .checkout-fields > :nth-child(n + 5) {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Delivery zone: two choices over native radios, each showing what it costs
+   now (Free while the promotion runs). Chosen: a Cocoa border and blush fill
+   beside the checked radio and a bolder name. Side by side when both fit,
+   stacked on the narrowest phones. */
+.checkout-zones {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-xs);
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.checkout-zones > legend {
+  float: left;
+  width: 100%;
+  margin-block-end: var(--space-xs);
+  padding: 0;
+}
+
+.checkout-zones__options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: var(--space-sm);
+}
+
+.checkout-zone {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.125rem var(--space-sm);
+  min-height: 3.5rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  padding: var(--space-sm) var(--space-md);
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.checkout-zone input {
+  grid-row: span 2;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin: 0;
+  accent-color: var(--color-primary-control);
+  cursor: pointer;
+}
+
+.checkout-zone__name {
+  font-weight: var(--font-weight-medium);
+}
+
+.checkout-zone__fee {
+  color: var(--color-muted);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.checkout-zone:has(input:checked) {
+  border-color: var(--color-primary-control);
+  background: var(--color-brand-soft);
+}
+
+.checkout-zone:has(input:checked) .checkout-zone__name {
+  font-weight: var(--font-weight-semibold);
+}
+
+.checkout-zone:has(input[aria-invalid='true']) {
+  border-color: var(--color-error);
+}
+
+@media (hover: hover) {
+  .checkout-zone:not(:has(input:checked)):hover {
+    border-color: var(--color-primary);
+    background: var(--color-brand-soft);
+  }
+}
+
+/* The one payment method, stated rather than chosen, set off inside the
+   panel by a hairline (no card within the card). */
+.checkout-payment {
+  display: grid;
+  gap: var(--space-2xs);
+  border-top: 1px solid var(--color-border);
+  padding-block-start: var(--space-md);
+}
+
+.checkout-payment .type-title {
+  margin-block-end: var(--space-2xs);
+}
+
+.checkout-payment__method {
+  font-weight: var(--font-weight-semibold);
+}
+
+.checkout-payment__note {
+  color: var(--color-muted);
+  font-size: var(--font-size-sm);
+}
+
+.button.checkout__place {
+  width: 100%;
+}
+
+/* Confirmation ---------------------------------------------------------------
+   A centred .order-sheet column: the success intro, the tracking and items
+   panels (order-summary.css), then the next actions. */
+
+.confirmation__intro {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-xs);
+  text-align: center;
+}
+
+/* A long first name wraps in balanced lines, and a very long one breaks
+   rather than overflowing a phone. */
+.confirmation h1 {
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.confirmation__success {
+  color: var(--color-success);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.02em;
+}
+
+/* Green belongs to this success state only. Drawn once on arrival: the ring
+   (its soft fill fading in), then the tick. Both run one timeline with no
+   delay, so the global reduced-motion rule (0.01ms) lands straight on the
+   finished check. Decorative: "Order placed successfully" says it. */
+.success-check {
+  width: 4rem;
+  height: 4rem;
+  margin-block-end: var(--space-2xs);
+  fill: none;
+  stroke: var(--color-success);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.5;
+}
+
+/* Dash lengths are the shapes' own: 2 * pi * 24 for the ring, the two tick
+   strokes for the path. */
+.success-check circle {
+  fill: var(--color-success-soft);
+  stroke-dasharray: 151;
+  stroke-dashoffset: 151;
+  animation: success-ring 640ms ease-out forwards;
+}
+
+.success-check path {
+  stroke-dasharray: 33;
+  stroke-dashoffset: 33;
+  animation: success-tick 640ms ease-out forwards;
+}
+
+@keyframes success-ring {
+  from {
+    fill-opacity: 0;
+  }
+
+  60%,
+  to {
+    fill-opacity: 1;
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes success-tick {
+  0%,
+  50% {
+    stroke-dashoffset: 33;
+  }
+
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.confirmation__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-sm);
+}
+
+/* Responsive ------------------------------------------------------------------ */
+
+/* Phones: one 24px rhythm between the blocks; the order column's lines take
+   the confirmation's smaller thumbnail, so the name, trash button and
+   stepper get room; Place Order stands a little apart from the payment
+   note. */
+@media (max-width: 30rem) {
+  .checkout__layout {
+    gap: var(--space-lg);
+  }
+
+  .checkout__panel .cart-line {
+    grid-template-columns: 3.5rem minmax(0, 1fr);
+    gap: var(--space-sm);
+  }
+
+  .button.checkout__place {
+    margin-block-start: var(--space-xs);
+  }
+
+  .confirmation__actions .button {
+    flex: 1 1 100%;
+  }
+}
+
+/* Desktop: your details on the left, the order column beside them. */
+@media (min-width: 64rem) {
+  .checkout__layout {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 24rem);
+    align-items: start;
+    column-gap: var(--space-2xl);
+  }
+}

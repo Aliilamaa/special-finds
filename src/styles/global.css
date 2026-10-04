@@ -1,0 +1,145 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  color-scheme: light;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--color-background);
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-normal);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+img,
+picture,
+svg {
+  display: block;
+  max-width: 100%;
+}
+
+img {
+  height: auto;
+}
+
+a {
+  color: var(--color-primary-dark);
+  text-decoration-thickness: 0.08em;
+  text-underline-offset: 0.18em;
+}
+
+a:hover {
+  color: var(--color-primary-control-hover);
+}
+
+:focus-visible {
+  outline: 0.1875rem solid var(--focus-color);
+  outline-offset: 0.1875rem;
+}
+
+::selection {
+  background: var(--color-brand-soft);
+  color: var(--color-text);
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--font-heading);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-tight);
+}
+
+h1 {
+  font-size: var(--font-size-2xl);
+}
+
+h2 {
+  font-size: var(--font-size-xl);
+}
+
+/* Canonical skip link for every shell. */
+.skip-link {
+  position: absolute;
+  z-index: 40;
+  top: var(--space-xs);
+  left: var(--space-xs);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-primary-dark);
+  padding: var(--space-xs) var(--space-md);
+  font-weight: var(--font-weight-semibold);
+  box-shadow: var(--shadow-raised);
+  transform: translateY(-200%);
+  transition: transform var(--transition-fast);
+}
+
+.skip-link:focus-visible {
+  transform: translateY(0);
+}
+
+/* Until keyboard focus brings it in, also clipped to nothing (its raised
+   shadow included), so no zoom, font size, click or tap ever shows it. */
+.skip-link:not(:focus-visible) {
+  clip-path: inset(50%);
+}
+
+#root,
+.app-shell {
+  min-height: 100vh;
+}
+
+.brand-signature {
+  color: var(--color-primary);
+  font-family: var(--font-signature);
+  font-size: 1.1rem;
+}
+
+.eyebrow {
+  color: var(--color-muted);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.layout-main {
+  padding-block: var(--space-xl);
+}
+
+.page {
+  max-width: var(--text-width);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

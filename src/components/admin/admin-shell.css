@@ -1,0 +1,434 @@
+/* Admin shell (Phase 3), after the approved admin reference: a dusty-rose
+   sidebar band beside a blush workspace, a quiet Petal top bar. Mobile
+   first: below 64rem the sidebar is a left drawer opened from the top bar;
+   from 64rem it is a fixed column the same button collapses. */
+
+/* Reserve the scrollbar gutter, so a drawer's scroll lock never shifts the page. */
+html:has(.admin-shell) {
+  scrollbar-gutter: stable;
+}
+
+.admin-shell {
+  /* The sidebar band in one place: the brand band with pure-white content
+     (DESIGN.md Band Rule). A lighter blush sidebar is a swap of these two. */
+  --admin-sidebar: var(--color-brand-band);
+  --admin-sidebar-ink: var(--color-on-brand);
+  /* The lighter segment in charts, against Cocoa Rose. */
+  --admin-chart-soft: var(--color-border);
+
+  display: grid;
+  min-height: 100vh;
+  grid-template-columns: minmax(0, 1fr);
+  background: var(--color-background);
+}
+
+/* min-width: 0 lets the page column shrink to the viewport instead of
+   widening it (tables scroll inside their own region). */
+.admin-shell__column {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.admin-main {
+  width: 100%;
+  max-width: 96rem;
+  flex: 1;
+  margin-inline: auto;
+  padding: var(--space-lg) var(--space-md) var(--space-2xl);
+}
+
+/* Sidebar (and the drawer's contents) ---------------------------------------- */
+
+.admin-sidebar {
+  display: none;
+}
+
+.admin-side {
+  display: flex;
+  min-height: 100%;
+  flex-direction: column;
+  gap: var(--space-lg);
+  background: var(--admin-sidebar);
+  color: var(--admin-sidebar-ink);
+  padding: var(--space-lg) var(--space-sm);
+}
+
+.admin-side__brand {
+  display: block;
+  align-self: flex-start;
+  padding-inline: var(--space-xs);
+}
+
+.admin-side__brand img {
+  width: auto;
+  height: 3rem;
+}
+
+.admin-nav {
+  display: grid;
+  gap: var(--space-md);
+}
+
+.admin-nav__group {
+  display: grid;
+  gap: var(--space-2xs);
+}
+
+/* Group names: white like everything on the band, set apart by size,
+   weight and tracking (never dimmed). */
+.admin-nav__label {
+  padding-inline: var(--space-sm);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.admin-nav__list {
+  display: grid;
+  gap: var(--space-2xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Two-class selectors: the global a / a:hover colours (0,1,1) would turn
+   these links Cocoa on the rose band. */
+.admin-side .admin-nav__link {
+  display: flex;
+  min-height: var(--control-height);
+  align-items: center;
+  gap: var(--space-sm);
+  border-radius: var(--radius-sm);
+  color: inherit;
+  padding-inline: var(--space-sm);
+  font-weight: var(--font-weight-medium);
+  text-decoration: none;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.admin-side .admin-nav__link svg {
+  flex: none;
+}
+
+@media (hover: hover) {
+  .admin-side .admin-nav__link:not(.is-active):hover {
+    background: var(--color-brand-hover);
+    color: inherit;
+  }
+}
+
+/* Current page: a Petal pill with Cocoa text and heavier weight (and
+   aria-current), never colour alone. */
+.admin-side .admin-nav__link.is-active {
+  background: var(--color-surface);
+  color: var(--color-primary-dark);
+  font-weight: var(--font-weight-semibold);
+}
+
+.admin-nav__count {
+  min-width: 1.5rem;
+  margin-inline-start: auto;
+  border-radius: var(--radius-pill);
+  background: var(--color-on-brand);
+  color: var(--color-primary-dark);
+  padding-inline: 0.375rem;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
+  line-height: 1.5rem;
+  text-align: center;
+}
+
+.admin-nav__link.is-active .admin-nav__count {
+  background: var(--color-primary-control);
+  color: var(--color-on-primary);
+}
+
+.admin-side__foot {
+  margin-block-start: auto;
+  border-top: 1px solid var(--color-brand-rule);
+  padding-block-start: var(--space-sm);
+}
+
+.admin-side :focus-visible {
+  outline-color: var(--admin-sidebar-ink);
+}
+
+/* The drawer below 64rem wears the same band. */
+.admin-nav-drawer .dialog__panel {
+  border-color: transparent;
+  background: var(--admin-sidebar);
+  color: var(--admin-sidebar-ink);
+}
+
+.admin-nav-drawer .dialog__header {
+  border-bottom-color: var(--color-brand-rule);
+}
+
+.admin-nav-drawer .dialog__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  padding: 0;
+}
+
+.admin-nav-drawer .admin-side {
+  flex: 1;
+  padding-block-start: var(--space-md);
+}
+
+.admin-nav-drawer .dialog__close {
+  color: inherit;
+}
+
+.admin-nav-drawer .dialog__close:focus-visible {
+  outline-color: var(--admin-sidebar-ink);
+}
+
+@media (hover: hover) {
+  .admin-nav-drawer .dialog__close:hover {
+    background: var(--color-brand-hover);
+  }
+}
+
+/* Order details need a little more room than the standard side panel. */
+.dialog--drawer.sf-drawer.admin-drawer--wide {
+  width: min(92vw, 30rem);
+}
+
+/* Top bar ----------------------------------------------------------------------- */
+
+.admin-topbar {
+  position: sticky;
+  z-index: 20;
+  top: 0;
+  display: flex;
+  min-height: 4rem;
+  align-items: center;
+  gap: var(--space-sm);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+  padding: var(--space-xs) var(--space-md);
+}
+
+.admin-topbar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-inline-start: auto;
+}
+
+.admin-icon-button {
+  position: relative;
+  display: inline-grid;
+  width: var(--control-height);
+  height: var(--control-height);
+  flex: none;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--color-text);
+  padding: 0;
+  place-items: center;
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+@media (hover: hover) {
+  .admin-icon-button:hover {
+    background: var(--color-brand-soft);
+    color: var(--color-primary-dark);
+  }
+}
+
+.admin-bell__count {
+  position: absolute;
+  top: 0.25rem;
+  right: 0.1rem;
+  min-width: 1.15rem;
+  border-radius: var(--radius-pill);
+  background: var(--color-primary-control);
+  color: var(--color-on-primary);
+  padding-inline: 0.3rem;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
+  line-height: 1.15rem;
+  text-align: center;
+}
+
+.admin-identity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.admin-avatar {
+  display: inline-grid;
+  width: 2.5rem;
+  height: 2.5rem;
+  flex: none;
+  border-radius: 50%;
+  background: var(--color-brand-soft);
+  color: var(--color-primary-dark);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  place-items: center;
+}
+
+.admin-identity__text {
+  display: grid;
+  line-height: 1.3;
+}
+
+.admin-identity__name {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.admin-identity__role {
+  color: var(--color-muted);
+  font-size: var(--font-size-xs);
+}
+
+@media (max-width: 30rem) {
+  .admin-identity__text {
+    display: none;
+  }
+}
+
+/* Desktop ------------------------------------------------------------------------- */
+
+@media (min-width: 64rem) {
+  .admin-shell {
+    grid-template-columns: 16rem minmax(0, 1fr);
+  }
+
+  .admin-shell.is-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Sticky needs an explicit height and align-self: start to travel. */
+  .admin-sidebar {
+    position: sticky;
+    top: 0;
+    display: block;
+    height: 100dvh;
+    align-self: start;
+    overflow-y: auto;
+    scrollbar-color: var(--color-brand-rule) transparent;
+    scrollbar-width: thin;
+  }
+
+  .admin-shell.is-collapsed .admin-sidebar {
+    display: none;
+  }
+
+  .admin-topbar {
+    padding-inline: var(--space-lg);
+  }
+
+  .admin-main {
+    padding: var(--space-xl) var(--space-lg) var(--space-2xl);
+  }
+}
+
+/* Success toast (after Cosmic Beauty) ------------------------------------------
+   One floating Petal card at the top right, over the top bar: a green check
+   on its soft disc, the message, Close, and the green timer line along its
+   foot (scaled down by AdminToast; it pauses while hovered or focused). It
+   floats, so it takes the raised shadow. In from just above, out by fading. */
+.admin-toast {
+  position: fixed;
+  z-index: 60;
+  top: var(--space-sm);
+  right: var(--space-md);
+  display: flex;
+  width: min(calc(100vw - 2 * var(--space-md)), 26rem);
+  align-items: center;
+  gap: var(--space-sm);
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  padding: var(--space-xs) var(--space-xs) var(--space-xs) var(--space-md);
+  box-shadow: var(--shadow-raised);
+  animation: admin-toast-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.admin-toast.is-leaving {
+  animation: admin-toast-out 160ms ease-in forwards;
+}
+
+.admin-toast__icon {
+  display: inline-grid;
+  width: 2rem;
+  height: 2rem;
+  flex: none;
+  border-radius: 50%;
+  background: var(--color-success-soft);
+  color: var(--color-success);
+  place-items: center;
+}
+
+.admin-toast__message {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.admin-toast__close {
+  display: inline-grid;
+  width: var(--control-height);
+  height: var(--control-height);
+  flex: none;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--color-muted);
+  padding: 0;
+  place-items: center;
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+@media (hover: hover) {
+  .admin-toast__close:hover {
+    background: var(--color-brand-soft);
+    color: var(--color-text);
+  }
+}
+
+.admin-toast__close:focus-visible {
+  outline-offset: -0.1875rem;
+}
+
+.admin-toast__line {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 3px;
+  background: var(--color-success);
+  transform-origin: left center;
+}
+
+@keyframes admin-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-0.5rem);
+  }
+}
+
+@keyframes admin-toast-out {
+  to {
+    opacity: 0;
+    transform: translateY(-0.25rem);
+  }
+}

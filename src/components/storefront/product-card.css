@@ -1,0 +1,157 @@
+/* Storefront product card. Flat at rest (DESIGN.md Float-Only Rule): the
+   image and the type carry it, no container chrome and no shadow. Hover and
+   keyboard focus lift the whole card onto a Petal Surface card, so it reads
+   as one clickable object. */
+
+/* Photo, details, Add to Cart. The card fills its grid or rail cell and the
+   details take any spare height, so Add to Cart lines up along a row. A size
+   container, so the details can lay out by the card's own width. */
+.product-card {
+  display: grid;
+  height: 100%;
+  grid-template-rows: auto 1fr auto;
+  gap: var(--space-sm);
+  container: product-card / inline-size;
+}
+
+/* Raised above the stretched link: it is its own target (the same page). */
+.product-card__add {
+  position: relative;
+  z-index: 1;
+  justify-self: start;
+}
+
+/* The card surface itself is the shared .tile-surface (utilities.css). */
+
+.product-card__media {
+  overflow: hidden;
+  aspect-ratio: 4 / 5;
+  border-radius: var(--radius-sm);
+  background: var(--color-media-placeholder);
+}
+
+/* Empty slot: the same unfilled-mat keyline as the home hero, at card scale.
+   Only while there is no <img>, so real photos stay clean. */
+.product-card__media:empty {
+  outline: 1px solid var(--color-media-placeholder-line);
+  outline-offset: calc(-1 * var(--space-xs));
+}
+
+.product-card__media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.product-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+}
+
+/* Name left, price group right (sale and "From" prices stay one group), the
+   brand still above. Cards too narrow for both (two-up on phones) keep the
+   price under the name instead of squeezing it. */
+@container product-card (min-width: 12.5rem) {
+  .product-card__body {
+    flex-flow: row wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    column-gap: var(--space-sm);
+  }
+
+  .product-card__brand,
+  .product-card__stock {
+    flex-basis: 100%;
+  }
+
+  .product-card__name {
+    min-width: 0;
+    flex: 1 1 0;
+  }
+
+  .product-card__price {
+    flex: none;
+  }
+}
+
+.product-card__brand {
+  order: -1;
+  color: var(--color-muted);
+  font-size: var(--font-size-sm);
+}
+
+.product-card__name {
+  font-family: var(--font-ui);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-medium);
+  line-height: 1.35;
+}
+
+.product-card__price {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--space-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.product-card__current {
+  font-weight: var(--font-weight-semibold);
+}
+
+.product-card__original {
+  color: var(--color-muted);
+  font-size: var(--font-size-sm);
+}
+
+.product-card__stock {
+  color: var(--color-warning);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* Sits over the image, inside the placeholder keyline; DOM order keeps it
+   after the name for screen readers. Clicks pass through to the card link. */
+.product-card__badge {
+  position: absolute;
+  top: var(--space-sm);
+  left: var(--space-sm);
+  pointer-events: none;
+}
+
+/* Stretched link: the name's ::after covers the card and its surface, so the
+   whole visible card is one target. */
+.product-card__link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.product-card__link::after {
+  position: absolute;
+  inset: calc(-1 * var(--space-xs));
+  border-radius: calc(var(--radius-sm) + var(--space-xs));
+  content: "";
+}
+
+/* Keyboard focus shows the same surface with the focus ring on its edge
+   (inset, so the rail's scrollport never clips it). */
+.product-card__link:focus-visible {
+  outline: none;
+}
+
+.product-card:has(.product-card__link:focus-visible)::before {
+  opacity: 1;
+  outline: 0.1875rem solid var(--focus-color);
+  outline-offset: -0.1875rem;
+}
+
+@media (hover: hover) {
+  .product-card:hover::before {
+    opacity: 1;
+  }
+
+  .product-card:hover .product-card__link {
+    color: var(--color-primary-dark);
+  }
+}

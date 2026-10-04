@@ -1,0 +1,37 @@
+/* Public Track Order (Phase 2F): a centred, contained lookup on the shared
+   .order-panel surface, then the order in the confirmation's centred order
+   column (order-summary.css). Fields are the shared .field controls. */
+
+.track {
+  display: grid;
+  gap: var(--space-lg);
+}
+
+.track__heading {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-xs);
+  text-align: center;
+}
+
+.track__form {
+  width: min(100%, 30rem);
+  margin-inline: auto;
+}
+
+.button.track__submit {
+  width: 100%;
+}
+
+/* One neutral answer for any mismatch, in the site's error colour. */
+.track__notice {
+  color: var(--color-error);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+}
+
+/* The found order: the shared centred order column (order-summary.css). */
+.track-result__actions {
+  display: flex;
+  justify-content: center;
+}

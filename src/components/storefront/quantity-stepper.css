@@ -1,0 +1,45 @@
+/* Quantity: one framed control, full 44px buttons, the value between them.
+   The frame is an inset outline rather than a border, so the buttons keep
+   their whole 44px and hover fills never paint over it. */
+.qty {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  outline: 1px solid var(--color-border-strong);
+  outline-offset: -1px;
+}
+
+.qty__button {
+  display: inline-grid;
+  width: var(--control-height);
+  height: var(--control-height);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text);
+  padding: 0;
+  place-items: center;
+  cursor: pointer;
+}
+
+.qty__button[aria-disabled="true"] {
+  color: var(--color-muted);
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) {
+  .qty__button:not([aria-disabled="true"]):hover {
+    background: var(--color-brand-soft);
+    color: var(--color-primary-dark);
+  }
+}
+
+.qty__value {
+  min-width: 2rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--font-weight-semibold);
+  text-align: center;
+}

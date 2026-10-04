@@ -1,0 +1,634 @@
+/* Storefront shell: header, primary navigation, category tree, footer. */
+
+/* Sticky header height (bar + nav row, or bar + search row on phones; 124 to
+   129px measured across breakpoints), for scroll-margin on in-page anchors. */
+.storefront-shell {
+  --sf-sticky-header: 8.125rem;
+
+  display: flex;
+  min-height: 100vh;
+  flex-direction: column;
+}
+
+.storefront-shell > .layout-main {
+  flex: 1;
+}
+
+/* Announcement bar -------------------------------------------------------- */
+
+/* Warm ink, the palette's near-black, in small type: clearly secondary to the
+   rose band below it. White on #302c2a is about 13:1. */
+.sf-announcement {
+  background: var(--color-text);
+  color: var(--color-on-brand);
+  padding-block: var(--space-xs);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  letter-spacing: 0.02em;
+  text-align: center;
+}
+
+/* Header ------------------------------------------------------------------ */
+
+.sf-header {
+  position: sticky;
+  z-index: 20;
+  top: 0;
+  background: var(--color-brand-band);
+}
+
+/* Colour is set on the bar, not on .sf-header: the menu and cart <dialog>
+   elements are children of <header>, and would otherwise inherit white text
+   onto their near-white panels. */
+.sf-header__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-lg);
+  padding-block: var(--space-md);
+  color: var(--color-on-brand);
+}
+
+.sf-brand {
+  display: grid;
+  justify-items: center;
+  color: inherit;
+  text-decoration: none;
+}
+
+/* Supplied logo artwork, used in both the header and the footer. Intrinsic
+   size is 1200x286 (aspect 4.1958); width:auto keeps that ratio exactly.
+   Renders ~36px tall on mobile, up to ~52px on desktop. */
+.sf-brand__logo {
+  display: block;
+  height: clamp(2.25rem, 1.4rem + 2.6vw, 3.25rem);
+  width: auto;
+}
+
+.sf-footer .sf-brand__logo {
+  margin-block-end: var(--space-xs);
+}
+
+/* Header search: a long pill in the bar's free space (row 2 on phones). */
+/* The row holds the search and, on phones, Shop Now. min-width: 0 on both
+   flex levels lets the search shrink to whatever width is left instead of
+   pushing the row past the viewport. */
+.sf-search-row {
+  display: flex;
+  min-width: 0;
+  max-width: 40rem;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-xs);
+  margin-inline: auto;
+}
+
+.sf-search {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+}
+
+/* Phones only; pill-shaped to sit with the search, never wrapping. Scoped
+   selector: base-components.css loads later and .button sets display. */
+.sf-search-row .sf-shop-now {
+  display: none;
+  flex: none;
+  border-radius: var(--radius-pill);
+  padding-inline: var(--space-md);
+  white-space: nowrap;
+}
+
+.sf-search input {
+  width: 100%;
+  min-height: var(--control-height);
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-text);
+  padding-block: 0;
+  padding-inline: var(--space-lg) calc(var(--control-height) + var(--space-2xs));
+}
+
+.sf-search input::placeholder {
+  color: var(--color-muted);
+  opacity: 1;
+}
+
+.sf-search__button {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  display: inline-grid;
+  width: var(--control-height);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--color-primary-dark);
+  padding: 0;
+  place-items: center;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .sf-search__button:hover {
+    background: var(--color-brand-soft);
+  }
+}
+
+/* Inset cocoa ring: the band's white ring would vanish against the input. */
+.sf-search .sf-search__button:focus-visible {
+  outline-color: var(--focus-color);
+  outline-offset: -0.1875rem;
+}
+
+/* Navigation row under the bar, divided by the band's own hairline. */
+.sf-header__nav {
+  border-top: 1px solid var(--color-brand-rule);
+  color: var(--color-on-brand);
+}
+
+.sf-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--space-lg);
+}
+
+.sf-nav__list {
+  display: flex;
+  align-items: center;
+  gap: var(--space-lg);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sf-nav__item {
+  position: relative;
+}
+
+.sf-nav__link,
+.sf-nav__trigger {
+  display: inline-flex;
+  min-height: var(--control-height);
+  align-items: center;
+  gap: var(--space-2xs);
+  border: 0;
+  background: none;
+  color: inherit;
+  padding: 0;
+  font: inherit;
+  font-weight: var(--font-weight-medium);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.sf-nav__link::after,
+.sf-nav__trigger::after {
+  position: absolute;
+  bottom: 0.35rem;
+  left: 0;
+  width: 100%;
+  height: 0.125rem;
+  border-radius: var(--radius-pill);
+  background: currentColor;
+  content: "";
+  transform: scaleX(0);
+  transition: transform var(--transition-fast);
+}
+
+.sf-nav__link.is-active::after,
+.sf-nav__trigger[aria-expanded="true"]::after {
+  transform: scaleX(1);
+}
+
+/* The underline carries hover and active state. A colour shift is not used:
+   white is already the highest-contrast value available on the rose band. */
+@media (hover: hover) {
+  .sf-nav__link:hover::after,
+  .sf-nav__trigger:hover::after {
+    transform: scaleX(1);
+  }
+}
+
+.sf-nav__panel {
+  position: absolute;
+  z-index: 25;
+  top: calc(100% + var(--space-xs));
+  left: 50%;
+  width: max-content;
+  min-width: 15rem;
+  max-width: 20rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  /* Reset the band's white text for this light panel. */
+  color: var(--color-text);
+  padding: var(--space-sm);
+  box-shadow: var(--shadow-raised);
+  transform: translateX(-50%);
+}
+
+.sf-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  margin-inline-start: auto;
+}
+
+.sf-icon-button {
+  position: relative;
+  display: inline-grid;
+  width: var(--control-height);
+  height: var(--control-height);
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  padding: 0;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+@media (hover: hover) {
+  .sf-icon-button:hover {
+    background: var(--color-brand-hover);
+  }
+}
+
+/* White fill reads at 4.51:1 against the band; the dark-rose fill it replaced
+   was only 1.29:1. */
+.sf-cart__count {
+  position: absolute;
+  top: 0.25rem;
+  right: 0.1rem;
+  min-width: 1.15rem;
+  border-radius: var(--radius-pill);
+  background: var(--color-on-brand);
+  color: var(--color-primary-control);
+  padding-inline: 0.3rem;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
+  line-height: 1.15rem;
+  text-align: center;
+}
+
+.sf-menu-button {
+  display: none;
+}
+
+/* Instagram CTA: icon and label as one unit, in the nav and the drawer. */
+.sf-dm {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+/* Category tree (shared by desktop panel and mobile drawer) ---------------- */
+
+.sf-cat,
+.sf-cat__children {
+  display: grid;
+  gap: var(--space-2xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sf-cat__children {
+  margin-inline-start: var(--space-md);
+  border-inline-start: 1px solid var(--color-border);
+  padding-inline-start: var(--space-sm);
+}
+
+.sf-cat__children[hidden] {
+  display: none;
+}
+
+.sf-cat__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xs);
+}
+
+.sf-cat__link {
+  flex: 1;
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  padding: var(--space-xs) var(--space-sm);
+  text-decoration: none;
+}
+
+@media (hover: hover) {
+  .sf-cat__link:hover {
+    background: var(--color-brand-soft);
+    color: var(--color-primary-dark);
+  }
+}
+
+.sf-cat__caret {
+  display: inline-grid;
+  width: 2rem;
+  height: 2rem;
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--color-muted);
+  padding: 0;
+  place-items: center;
+  cursor: pointer;
+}
+
+.sf-cat__caret svg {
+  transition: transform var(--transition-fast);
+}
+
+.sf-cat__caret[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+@media (hover: hover) {
+  .sf-cat__caret:hover {
+    background: var(--color-surface-subtle);
+    color: var(--color-primary-dark);
+  }
+}
+
+/* Mobile drawer navigation ------------------------------------------------ */
+
+.sf-mobile-nav__list {
+  display: grid;
+  gap: var(--space-2xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sf-mobile-nav__link,
+.sf-mobile-nav__trigger {
+  display: flex;
+  width: 100%;
+  min-height: var(--control-height);
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text);
+  padding: var(--space-xs) var(--space-sm);
+  font: inherit;
+  font-weight: var(--font-weight-medium);
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.sf-mobile-nav__link.is-active {
+  background: var(--color-brand-soft);
+  color: var(--color-primary-dark);
+}
+
+.sf-mobile-nav__trigger svg {
+  transition: transform var(--transition-fast);
+}
+
+.sf-mobile-nav__trigger[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.sf-mobile-nav__panel {
+  padding-block: var(--space-2xs);
+}
+
+.sf-mobile-nav__panel[hidden] {
+  display: none;
+}
+
+/* Footer ------------------------------------------------------------------ */
+
+.sf-footer {
+  background: var(--color-brand-band);
+  color: var(--color-on-brand);
+  padding-block: var(--space-xl) var(--space-lg);
+}
+
+/* The global focus ring is --focus-color (#825B55), which drops to 1.29:1 on
+   the rose band. White restores it to 4.51:1. */
+.sf-header__bar :focus-visible,
+.sf-header__nav :focus-visible,
+.sf-footer :focus-visible {
+  outline-color: var(--color-on-brand);
+}
+
+/* Keep band links white through hover. The global `a:hover` rule is (0,1,1)
+   and would otherwise outrank the single-class selectors these elements use.
+   Deliberately narrow: the category panel and mobile drawer are light
+   surfaces and must keep their dark text. */
+.sf-header__bar .sf-brand,
+.sf-header__bar .sf-brand:hover,
+.sf-nav .sf-nav__link,
+.sf-nav .sf-nav__link:hover,
+.sf-footer .sf-footer__list a,
+.sf-footer .sf-footer__list a:hover {
+  color: inherit;
+}
+
+.sf-footer__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--space-lg);
+}
+
+.sf-footer__heading {
+  color: inherit;
+  font-family: var(--font-ui);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* Hierarchy on the band comes from size and weight, never from dimming: white
+   is already the ceiling, so muting text would only reduce contrast. */
+.sf-footer .text-muted {
+  color: inherit;
+}
+
+.sf-footer__list {
+  display: grid;
+  gap: var(--space-xs);
+  margin: var(--space-sm) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sf-footer__list a {
+  text-decoration: none;
+  text-underline-offset: 0.2em;
+}
+
+@media (hover: hover) {
+  .sf-footer__list a:hover {
+    text-decoration: underline;
+    text-decoration-thickness: 0.1em;
+  }
+}
+
+.sf-footer__bottom {
+  margin-block-start: var(--space-lg);
+  border-top: 1px solid var(--color-brand-rule);
+  padding-block-start: var(--space-md);
+  color: inherit;
+  font-size: var(--font-size-sm);
+}
+
+/* Storefront drawers (menu, cart, shop filters) --------------------------- */
+
+/* Side panels, not full-screen sheets: part of the page always stays visible
+   beside the backdrop. Scoped by class, so Admin drawers keep their size. */
+.dialog--drawer.sf-drawer {
+  width: min(86vw, 22rem);
+}
+
+/* The cart is a little wider from tablet up, and reserves its scrollbar
+   gutter, so Quantity and Remove share one row whether it holds one line or
+   many (a scrollbar would otherwise push Remove under the stepper). Phones
+   keep the approved 86vw layout. */
+@media (min-width: 48rem) {
+  .dialog--drawer.sf-drawer--cart {
+    width: 24rem;
+  }
+
+  .sf-drawer--cart .dialog__body {
+    scrollbar-gutter: stable;
+  }
+}
+
+/* Motion: the drawer slides in from its side and the backdrop fades. Only
+   transform and opacity move, so nothing reflows and the off-screen panel
+   (fixed, in the top layer) never widens the page. display/overlay are
+   transitioned discretely so closing animates too before the dialog leaves
+   the top layer; browsers without that support simply close instantly.
+   Closing is a little quicker than opening, and nothing overshoots. */
+.dialog--drawer.sf-drawer {
+  transform: translateX(100%);
+  transition:
+    transform 220ms cubic-bezier(0.4, 0, 1, 1),
+    overlay 220ms allow-discrete,
+    display 220ms allow-discrete;
+}
+
+.dialog--drawer.sf-drawer.dialog--left {
+  transform: translateX(-100%);
+}
+
+.dialog--drawer.sf-drawer[open] {
+  transform: translateX(0);
+  transition-duration: 300ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@starting-style {
+  .dialog--drawer.sf-drawer[open] {
+    transform: translateX(100%);
+  }
+
+  .dialog--drawer.sf-drawer.dialog--left[open] {
+    transform: translateX(-100%);
+  }
+}
+
+.sf-drawer::backdrop {
+  opacity: 0;
+  transition:
+    opacity 220ms ease,
+    overlay 220ms allow-discrete,
+    display 220ms allow-discrete;
+}
+
+.sf-drawer[open]::backdrop {
+  opacity: 1;
+  transition-duration: 300ms;
+}
+
+@starting-style {
+  .sf-drawer[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+/* Lock page scroll behind an open storefront drawer. The gutter is always
+   reserved on storefront pages, so locking never shifts the layout. */
+html:has(.storefront-shell) {
+  scrollbar-gutter: stable;
+}
+
+html:has(.sf-drawer[open]) {
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dialog--drawer.sf-drawer,
+  .dialog--drawer.sf-drawer[open],
+  .sf-drawer::backdrop {
+    transition: none;
+  }
+}
+
+@media (max-width: 30rem) {
+  .dialog--drawer.sf-drawer .dialog__panel {
+    border-inline-start: 1px solid var(--color-border);
+    border-radius: var(--radius-lg) 0 0 var(--radius-lg);
+  }
+
+  .dialog--drawer.sf-drawer.dialog--left .dialog__panel {
+    border-inline-start: 0;
+    border-inline-end: 1px solid var(--color-border);
+    border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
+  }
+}
+
+/* Responsive -------------------------------------------------------------- */
+
+@media (max-width: 48rem) {
+  .sf-header__nav {
+    display: none;
+  }
+
+  /* Row 1: logo + cart + menu. Row 2: the full-width search. */
+  .sf-header__bar {
+    flex-wrap: wrap;
+  }
+
+  .sf-search-row {
+    max-width: none;
+    flex-basis: 100%;
+    order: 3;
+    margin-inline: 0;
+  }
+
+  /* Scoped: page-order CSS would otherwise lose to .button's display. */
+  .sf-search-row .sf-shop-now {
+    display: inline-flex;
+  }
+
+  .sf-menu-button {
+    display: inline-grid;
+  }
+
+  .sf-header__bar {
+    gap: var(--space-sm);
+    padding-block: var(--space-sm);
+  }
+
+  /* The logo scales with clamp(), so no size override is needed here.
+     min-width:0 lets it shrink rather than push the icons off a 320px bar. */
+  .sf-brand {
+    min-width: 0;
+    justify-items: start;
+  }
+}

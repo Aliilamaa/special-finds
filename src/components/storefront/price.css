@@ -1,0 +1,16 @@
+.price {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--space-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.price__current {
+  font-weight: var(--font-weight-semibold);
+}
+
+.price__original {
+  color: var(--color-muted);
+  font-size: 0.85em;
+}

@@ -1,0 +1,244 @@
+import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import ProductCard from '../../components/storefront/ProductCard.jsx'
+import SignatureHeading from '../../components/storefront/SignatureHeading.jsx'
+import { STOREFRONT_COPY, useStorefrontCatalog } from '../../data/mock-store.js'
+import { kdRecommendations } from '../../utils/catalog.js'
+import './home.css'
+
+function ArrowIcon({ flip }) {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      style={flip ? { transform: 'scaleX(-1)' } : undefined}
+    >
+      <path
+        d="M9 5l7 7-7 7"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+/* One horizontal rail (native scrolling, so touch swipe and momentum are the
+   browser's own): tracks whether either end is reached and pages by exactly
+   one visible width, so four cards move as four cards. */
+function useRail(trackRef, items) {
+  const [edges, setEdges] = useState({ start: true, end: true })
+
+  useEffect(() => {
+    const track = trackRef.current
+
+    function measure() {
+      const max = track.scrollWidth - track.clientWidth
+      setEdges({ start: track.scrollLeft <= 1, end: track.scrollLeft >= max - 1 })
+    }
+
+    // Observe the track and its items, so a resize or a changed item set
+    // (admin data later) re-measures without waiting for a scroll.
+    const observer = new ResizeObserver(measure)
+    observer.observe(track)
+    for (const item of track.children) observer.observe(item)
+    track.addEventListener('scroll', measure, { passive: true })
+    return () => {
+      observer.disconnect()
+      track.removeEventListener('scroll', measure)
+    }
+  }, [trackRef, items])
+
+  function page(direction) {
+    const track = trackRef.current
+    const style = getComputedStyle(track)
+    const gap = parseFloat(style.columnGap) || 0
+    // A padded track (room for the card hover surface) shows one view of
+    // its content box, not of its whole clientWidth.
+    const view =
+      track.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    track.scrollBy({
+      left: direction * (view + gap),
+      behavior: reduce ? 'auto' : 'smooth',
+    })
+  }
+
+  return { edges, page, scrollable: !(edges.start && edges.end) }
+}
+
+/* Rendered only when the rail can scroll. aria-disabled, not disabled: a
+   button that disables itself under the keyboard would drop focus to <body>
+   at the end of the track. */
+function RailArrows({ rail, label, className }) {
+  if (!rail.scrollable) return null
+
+  return (
+    <div className={`home-rail__arrows ${className}`}>
+      <button
+        className="home-rail__arrow"
+        type="button"
+        aria-label={`Previous ${label}`}
+        aria-disabled={rail.edges.start}
+        onClick={() => !rail.edges.start && rail.page(-1)}
+      >
+        <ArrowIcon flip />
+      </button>
+      <button
+        className="home-rail__arrow"
+        type="button"
+        aria-label={`Next ${label}`}
+        aria-disabled={rail.edges.end}
+        onClick={() => !rail.edges.end && rail.page(1)}
+      >
+        <ArrowIcon />
+      </button>
+    </div>
+  )
+}
+
+/* A product carousel (New arrivals, KD Recommendation): 4 visible on
+   desktop, 3 on tablet, about 1.4 on phones so the next card peeks in. The
+   track is focusable, so keyboard users can scroll it with the arrow keys as
+   well as the buttons. `label` names the arrows ("Next new arrivals");
+   `heading` replaces the default title (it must carry `titleId`). */
+function ProductRail({
+  titleId,
+  title,
+  label,
+  products,
+  action,
+  heading = <SignatureHeading id={titleId}>{title}</SignatureHeading>,
+}) {
+  const trackRef = useRef(null)
+  const rail = useRail(trackRef, products)
+
+  return (
+    <section aria-labelledby={titleId}>
+      <div className="home-section__header">
+        {heading}
+        <div className="home-section__actions">
+          {action}
+          <RailArrows rail={rail} label={label} className="home-rail__arrows--tablet" />
+        </div>
+      </div>
+      <ul
+        className="home-products"
+        ref={trackRef}
+        tabIndex={rail.scrollable ? 0 : undefined}
+        aria-label={`${title}, scrollable`}
+      >
+        {products.map((product) => (
+          <li key={product.id}>
+            <ProductCard product={product} />
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+/* Top-level categories as compact image cards in one horizontal track:
+   swipe on touch, arrows on desktop once there is somewhere to scroll. */
+function CategoryCards({ categories, title }) {
+  const trackRef = useRef(null)
+  const rail = useRail(trackRef, categories)
+
+  return (
+    <>
+      <div className="home-section__header">
+        <SignatureHeading id="home-categories-title">{title}</SignatureHeading>
+        <RailArrows rail={rail} label="categories" />
+      </div>
+      <ul className="home-cats" ref={trackRef}>
+        {categories.map((category) => (
+          <li key={category.slug}>
+            <Link className="home-cat tile-surface" to={`/shop?category=${category.slug}`}>
+              <span className="home-cat__media">
+                {category.image && (
+                  // The name below is the link text; the photo is decorative.
+                  <img src={category.image.src} alt="" loading="lazy" />
+                )}
+              </span>
+              <span className="home-cat__name">{category.name}</span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </>
+  )
+}
+
+function HomePage() {
+  const { products, categories, brands } = useStorefrontCatalog()
+  const copy = STOREFRONT_COPY
+  // Every new arrival, in catalogue order; the carousel shows four at a time.
+  const newArrivals = products.filter((product) => product.isNewArrival)
+  const kdPicks = kdRecommendations(products)
+
+  return (
+    <div className="home">
+      {/* No hero: the page opens on the catalogue. The h1 names the page for
+          assistive tech without adding visible copy. */}
+      <h1 className="visually-hidden">Special Finds</h1>
+
+      {newArrivals.length > 0 && (
+        <ProductRail
+          titleId="home-new-title"
+          title={copy.newArrivalsTitle}
+          label="new arrivals"
+          products={newArrivals}
+          action={
+            <Link className="button button--secondary home-view-all" to="/shop">
+              {copy.viewAllLabel}
+            </Link>
+          }
+        />
+      )}
+
+      {/* Every in-stock product with KD Recommendation on (Admin product details), in kd's order. */}
+      {kdPicks.length > 0 && (
+        <ProductRail
+          titleId="home-kd-title"
+          title={`KD ${copy.kdTitle}`}
+          label="KD recommendations"
+          products={kdPicks}
+          heading={
+            <SignatureHeading kd id="home-kd-title">
+              {copy.kdTitle}
+            </SignatureHeading>
+          }
+        />
+      )}
+
+      <section aria-labelledby="home-categories-title">
+        <CategoryCards categories={categories} title={copy.categoriesTitle} />
+      </section>
+
+      <section aria-labelledby="home-brands-title">
+        <div className="home-section__header">
+          <SignatureHeading id="home-brands-title">{copy.brandsTitle}</SignatureHeading>
+        </div>
+        <ul className="home-brands">
+          {brands.map((brand) => (
+            <li key={brand.slug}>
+              <Link className="home-brand" to={`/shop?brand=${brand.slug}`}>
+                {brand.logo ? (
+                  <img src={brand.logo} alt={brand.name} />
+                ) : (
+                  <span className="home-brand__placeholder">{brand.name}</span>
+                )}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  )
+}
+
+export default HomePage

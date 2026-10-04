@@ -1,0 +1,110 @@
+/* Product option groups (text chips over native radios) and the add
+   message, used by the product page. */
+
+.option-group {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.option-group__legend {
+  margin-block-end: var(--space-sm);
+  padding: 0;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.option-group__chosen {
+  color: var(--color-muted);
+  font-weight: var(--font-weight-regular);
+}
+
+.option-group.is-missing .option-group__legend {
+  color: var(--color-error);
+}
+
+.option-group__values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.option-chip {
+  position: relative;
+  display: inline-flex;
+  min-width: var(--control-height);
+  min-height: var(--control-height);
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  padding-inline: var(--space-sm);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.option-chip input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.option-chip:has(input:focus-visible) {
+  outline: 0.1875rem solid var(--focus-color);
+  outline-offset: 0.125rem;
+}
+
+@media (hover: hover) {
+  .option-chip:not(.is-soldout):not(:has(input:checked)):hover {
+    border-color: var(--color-primary);
+    background: var(--color-brand-soft);
+  }
+}
+
+/* Selected: the filled chip (and the legend repeats the choice in text). */
+.option-chip:has(input:checked) {
+  border-color: var(--color-primary-control);
+  background: var(--color-primary-control);
+  color: var(--color-on-primary);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* Only unavailable with the other current choices: still selectable. */
+.option-chip.is-unavailable {
+  border-style: dashed;
+  color: var(--color-muted);
+}
+
+.option-chip.is-unavailable .option-chip__text,
+.option-chip.is-soldout .option-chip__text {
+  text-decoration: line-through;
+}
+
+.option-chip.is-unavailable:has(input:checked) {
+  border-color: var(--color-primary-control);
+  background: var(--color-brand-soft);
+  color: var(--color-primary-dark);
+}
+
+/* Sold out everywhere: never selectable. */
+.option-chip.is-soldout {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.option-message {
+  color: var(--color-error);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+}
