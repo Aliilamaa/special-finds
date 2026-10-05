@@ -19,8 +19,8 @@ import {
 import { STATUS, formatWhen, usePaged, useQueryParam } from '../../components/admin/admin-helpers.js'
 import Badge from '../../components/common/Badge.jsx'
 import Button from '../../components/common/Button.jsx'
-import { Input, Select, Toggle } from '../../components/common/FormControls.jsx'
-import { ConfirmDialog, Modal } from '../../components/common/Overlays.jsx'
+import { Input, Select, Textarea, Toggle } from '../../components/common/FormControls.jsx'
+import { Modal } from '../../components/common/Overlays.jsx'
 import Price from '../../components/storefront/Price.jsx'
 import {
   brandProductCount,
@@ -34,16 +34,19 @@ import {
   totalStock,
 } from '../../data/mock-admin.js'
 import {
-  MEDIA_LIBRARY,
+  IMAGE_TYPES,
   adjustStock,
   deleteBrand,
+  deleteCategory,
   flattenTree,
   isActive,
+  productName,
   saveBrand,
   saveCategory,
   setBrandActive,
   setCategoryActive,
   setStockThreshold,
+  uploadImage,
   useCatalog,
 } from '../../data/mock-store.js'
 import { effectivePriceCents } from '../../utils/catalog.js'
@@ -71,7 +74,7 @@ const SORTS = [
   { value: 'stock', label: 'Stock: Low to High' },
 ]
 const SORTERS = {
-  name: (a, b) => a.name.localeCompare(b.name),
+  name: (a, b) => productName(a).localeCompare(productName(b)),
   'price-asc': (a, b) => effectivePriceCents(a) - effectivePriceCents(b),
   'price-desc': (a, b) => effectivePriceCents(b) - effectivePriceCents(a),
   stock: (a, b) => totalStock(a) - totalStock(b),
@@ -83,7 +86,9 @@ const PRODUCT_STATUS_OPTIONS = [
 
 /**
  * The filters live in the address, so the editor's Back to Products returns
- * to the list as it was left. Each row's one action is Edit.
+ * to the list as it was left; Clear all filters drops search, category and
+ * status at once (the sort stays: it orders the list, it does not narrow it).
+ * Each row's one action is Edit.
  */
 export function ProductsPage() {
   const { products, categories } = useCatalog()
@@ -99,10 +104,19 @@ export function ProductsPage() {
     (product) =>
       inCategory(categories, category)(product) &&
       (!status || productStatus(product) === status) &&
-      (!text || `${product.name} ${product.brand}`.toLowerCase().includes(text)),
+      (!text || `${productName(product)} ${product.brand}`.toLowerCase().includes(text)),
   )
   if (SORTERS[sort]) results.sort(SORTERS[sort])
   const paged = usePaged(results, `${query}|${category}|${status}|${sort}`)
+
+  function clearFilters(event) {
+    // The button leaves with the filters: the search box takes the focus.
+    const search = event.currentTarget.closest('.admin-toolbar').querySelector('input')
+    setQuery('')
+    setCategory('')
+    setStatus('')
+    search.focus()
+  }
 
   return (
     <div className="admin-page">
@@ -119,6 +133,11 @@ export function ProductsPage() {
           <FilterSelect label="Category" value={category} onChange={setCategory} options={categoryOptions(categories)} />
           <FilterSelect label="Status" value={status} onChange={setStatus} options={PRODUCT_STATUS_OPTIONS} />
           <FilterSelect label="Sort" value={sort} onChange={setSort} options={SORTS} />
+          {(query || category || status) && (
+            <button className="admin-clear" type="button" onClick={clearFilters}>
+              Clear all filters
+            </button>
+          )}
         </Toolbar>
 
         <TableScroll label="Products">
@@ -149,21 +168,26 @@ export function ProductsPage() {
                       <span className="admin-item">
                         <Thumb image={product.images?.[0]} />
                         <span className="admin-item__text">
-                          <span className="admin-item__name">{product.name}</span>
-                          {product.isNewArrival && (
-                            <span className="admin-item__flags">
-                              <Badge tone="new-arrival" className="badge--sm">
-                                New arrival
+                          <span className="admin-item__name">
+                            {productName(product)}
+                            {product.isNewArrival && (
+                              <Badge tone="new-arrival" className="admin-item__badge">
+                                New Arrival
                               </Badge>
-                            </span>
-                          )}
+                            )}
+                          </span>
                         </span>
                       </span>
                     </th>
                     <td>{categoryPath(categories, product.category)}</td>
                     <td>{product.brand}</td>
                     <td>
-                      <Price item={product} from={product.hasPriceRange} className="admin-price" />
+                      {/* A Draft may not have its base price yet. */}
+                      {product.basePriceCents === null ? (
+                        <span className="text-muted">No price yet</span>
+                      ) : (
+                        <Price item={product} from={product.hasPriceRange} className="admin-price" />
+                      )}
                     </td>
                     <td className="is-num">{totalStock(product)}</td>
                     <td>
@@ -171,7 +195,7 @@ export function ProductsPage() {
                     </td>
                     <td className="is-action">
                       <EditButton
-                        name={product.name}
+                        name={productName(product)}
                         onClick={() => navigate(`/admin/products/${product.id}`, { state: { back: location.search } })}
                       />
                     </td>
@@ -184,6 +208,113 @@ export function ProductsPage() {
         <TableFooter paged={paged} noun="products" />
       </Card>
     </div>
+  )
+}
+
+// Category images and brand logos ----------------------------------------------------------
+
+/**
+ * An image from the Admin's own device (laptop, phone): its preview, Upload
+ * or Replace (a file input), Remove, a hint, and a wrong-type error.
+ * `uploadImage` stands in for the media API, so `onChange` gets a session
+ * URL, or null once removed.
+ */
+function ImageUpload({ id, label, noun, src, slot, hint, onChange }) {
+  const [error, setError] = useState('')
+
+  async function pick(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    const url = await uploadImage(file)
+    setError(url ? '' : 'Choose a JPEG, PNG or WebP image.')
+    if (url) onChange(url)
+  }
+
+  return (
+    <div className="admin-image-field">
+      <p className="field__label">
+        {label} <span className="field__optional">(optional)</span>
+      </p>
+      <div className="admin-image-field__row">
+        <span className={slot}>
+          {src ? <img src={src} alt="" /> : <span>No {noun}</span>}
+          {src && <span className="visually-hidden">Current {noun}</span>}
+        </span>
+        <div className="admin-image-field__actions">
+          <label className="button button--secondary button--compact admin-upload">
+            <input
+              id={id}
+              className="visually-hidden"
+              type="file"
+              accept={IMAGE_TYPES.join(',')}
+              aria-describedby={error ? `${id}-message` : `${id}-hint`}
+              onChange={pick}
+            />
+            <Icon name="upload" size={16} />
+            {src ? `Replace ${noun}` : `Upload ${noun}`}
+          </label>
+          {src && (
+            <Button variant="secondary" className="button--compact" onClick={() => onChange(null)}>
+              Remove {noun}
+            </Button>
+          )}
+        </div>
+      </div>
+      <p className="admin-hint" id={`${id}-hint`}>
+        {hint} JPEG, PNG or WebP from this device, kept for this session until uploads arrive with the backend.
+      </p>
+      {error && (
+        <p className="field__message field__message--error" id={`${id}-message`}>
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Delete for an archived category or brand: a confirm, or, while anything
+ * still depends on it (`blockers`, a sentence each), why it cannot go yet.
+ */
+function DeleteDialog({ item, noun, blockers, onConfirm, onClose }) {
+  const blocked = blockers.length > 0
+  return (
+    <Modal
+      className="admin-modal admin-form-dialog"
+      open={Boolean(item)}
+      onClose={onClose}
+      title={!item ? `Delete ${noun}?` : blocked ? `${item.name} can’t be deleted yet` : `Delete ${item.name}?`}
+      actions={
+        blocked ? (
+          <Button variant="secondary" onClick={onClose}>
+            Close
+          </Button>
+        ) : (
+          <>
+            <Button variant="secondary" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button variant="danger" onClick={onConfirm}>
+              Delete {noun}
+            </Button>
+          </>
+        )
+      }
+    >
+      {blocked ? (
+        <>
+          <p>{item.name} is still in use:</p>
+          <ul className="admin-reasons">
+            {blockers.map((text) => (
+              <li key={text}>{text}</li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p>It is deleted for this session and cannot be undone.</p>
+      )}
+    </Modal>
   )
 }
 
@@ -211,9 +342,8 @@ function withAncestors(categories, slug) {
 }
 
 /**
- * After the Cosmic Beauty category editor: name, image, parent, display
- * order, status. A new category is saved first; its image is added from
- * Edit category (as uploads will need the saved category).
+ * After the Cosmic Beauty category editor: name, image (from the Admin's
+ * device), parent, display order, status.
  */
 function CategoryForm({ categories, editing, onSaved }) {
   const node = editing.node
@@ -221,14 +351,13 @@ function CategoryForm({ categories, editing, onSaved }) {
   const [values, setValues] = useState(() => ({
     name: node?.name ?? '',
     parent: startParent,
-    image: node?.image?.src ?? '',
+    image: node?.image?.src ?? null,
     isActive: node ? isActive(node) : true,
     order: String(
       node ? siblingsOf(categories, startParent).indexOf(node) + 1 : siblingsOf(categories, startParent).length + 1,
     ),
   }))
   const [errors, setErrors] = useState({})
-  const [picking, setPicking] = useState(false)
   const siblings = siblingsOf(categories, values.parent).filter((item) => item.slug !== node?.slug)
   const maxOrder = siblings.length + 1
   const set = (key, value) => setValues((current) => ({ ...current, [key]: value }))
@@ -253,19 +382,16 @@ function CategoryForm({ categories, editing, onSaved }) {
       document.getElementById(first)?.focus()
       return
     }
-    const image = MEDIA_LIBRARY.find((item) => item.src === values.image)
-    const slug = saveCategory({
+    saveCategory({
       slug: node?.slug,
       name,
       parent: values.parent || null,
-      image: image ? { src: image.src, alt: name } : null,
+      image: values.image ? { src: values.image, alt: name } : null,
       isActive: values.isActive,
       order: Number(values.order),
     })
-    onSaved(slug, values.parent)
+    onSaved(values.parent)
   }
-
-  const image = MEDIA_LIBRARY.find((item) => item.src === values.image)
 
   return (
     <form id="category-form" className="admin-fields" onSubmit={submit} noValidate>
@@ -280,59 +406,15 @@ function CategoryForm({ categories, editing, onSaved }) {
         onChange={(event) => set('name', event.target.value)}
         required
       />
-      <div className="admin-image-field">
-        <p className="field__label">Image</p>
-        {node ? (
-          <>
-            <div className="admin-image-field__row">
-              <span className="admin-image-field__preview admin-image-field__preview--wide">
-                {image ? <img src={image.src} alt="" /> : <span>No image</span>}
-                {image && <span className="visually-hidden">Current image: {image.alt}</span>}
-              </span>
-              <div className="admin-image-field__actions">
-                <Button
-                  variant="secondary"
-                  className="button--compact"
-                  aria-expanded={picking}
-                  aria-controls="category-library"
-                  onClick={() => setPicking((open) => !open)}
-                >
-                  <Icon name="image" size={16} />
-                  {image ? 'Replace image' : 'Choose image'}
-                </Button>
-                {image && (
-                  <Button variant="secondary" className="button--compact" onClick={() => set('image', '')}>
-                    Remove image
-                  </Button>
-                )}
-              </div>
-            </div>
-            <p className="admin-hint">The photo on its card, here and on Home. From the mock photo library until uploads arrive.</p>
-            {picking && (
-              <fieldset className="admin-library" id="category-library">
-                <legend className="visually-hidden">Choose the category image</legend>
-                <div className="admin-library__grid">
-                  {MEDIA_LIBRARY.map((item) => (
-                    <label className="admin-library__item" key={item.src}>
-                      <input
-                        type="radio"
-                        name="category-image"
-                        value={item.src}
-                        checked={values.image === item.src}
-                        onChange={() => set('image', item.src)}
-                      />
-                      <img src={item.src} alt="" loading="lazy" />
-                      <span className="visually-hidden">{item.alt}</span>
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-            )}
-          </>
-        ) : (
-          <p className="admin-hint">Save the category first, then add its image from Edit category.</p>
-        )}
-      </div>
+      <ImageUpload
+        id="category-image"
+        label="Image"
+        noun="image"
+        src={values.image}
+        slot="admin-image-field__preview"
+        hint="The photo on its card, here and on Home."
+        onChange={(src) => set('image', src)}
+      />
       <Select
         id="category-parent"
         label="Parent category"
@@ -377,15 +459,20 @@ function CategoryForm({ categories, editing, onSaved }) {
   )
 }
 
-/** A category's menu: Edit, Add subcategory, then Archive or Reactivate. */
-function categoryActions(node, parent, { onEdit, onStatus }) {
-  return [
-    { label: 'Edit', icon: 'edit', onSelect: () => onEdit({ node, parent: parent?.slug ?? null }) },
-    { label: 'Add subcategory', icon: 'plus', onSelect: () => onEdit({ node: null, parent: node.slug }) },
-    isActive(node)
-      ? { label: 'Archive', icon: 'archive', onSelect: () => onStatus(node, false) }
-      : { label: 'Reactivate', icon: 'power', onSelect: () => onStatus(node, true) },
-  ]
+/** A category's menu: Edit, Add subcategory and Archive while active; Edit, Reactivate and Delete once archived. */
+function categoryActions(node, parent, { onEdit, onStatus, onDelete }) {
+  const edit = { label: 'Edit', icon: 'edit', onSelect: () => onEdit({ node, parent: parent?.slug ?? null }) }
+  return isActive(node)
+    ? [
+        edit,
+        { label: 'Add subcategory', icon: 'plus', onSelect: () => onEdit({ node: null, parent: node.slug }) },
+        { label: 'Archive', icon: 'archive', tone: 'warning', onSelect: () => onStatus(node, false) },
+      ]
+    : [
+        edit,
+        { label: 'Reactivate', icon: 'check', tone: 'success', onSelect: () => onStatus(node, true) },
+        { label: 'Delete', icon: 'trash', tone: 'danger', onSelect: () => onDelete(node) },
+      ]
 }
 
 /** Subcategories inside a card, any depth: each level nests (and indents) under its parent's row. */
@@ -477,30 +564,44 @@ function CategoryCard({ node, view }) {
         <p className="cat-card__none">No subcategories yet</p>
       )}
       {open && children.length > 0 && <CategoryTree nodes={children} parent={node} id={listId} view={view} />}
-      <div className="cat-card__foot">
-        <Button className="button--compact" onClick={() => onEdit({ node: null, parent: node.slug })}>
-          <Icon name="plus" size={16} />
-          Add subcategory<span className="visually-hidden"> to {node.name}</span>
-        </Button>
-      </div>
+      {isActive(node) && (
+        <div className="cat-card__foot">
+          <Button className="button--compact" onClick={() => onEdit({ node: null, parent: node.slug })}>
+            <Icon name="plus" size={16} />
+            Add subcategory<span className="visually-hidden"> to {node.name}</span>
+          </Button>
+        </div>
+      )}
     </li>
   )
+}
+
+/** Why a category cannot be deleted yet: its subcategories, then the products filed under it. */
+function categoryBlockers(catalog, node) {
+  const children = node.children?.length ?? 0
+  const products = catalog.products.filter((product) => product.category === node.slug).length
+  return [
+    ...(children ? [`It still has ${subcategories(children)}: delete or move ${children === 1 ? 'it' : 'them'} first.`] : []),
+    ...(products
+      ? [`${plural(products, 'product')} still ${products === 1 ? 'uses' : 'use'} it: move ${products === 1 ? 'it' : 'them'} to another category first.`]
+      : []),
+  ]
 }
 
 /**
  * After the Cosmic Beauty categories page: a heading card, then one card per
  * top-level category; its subcategories (any depth) open inside the card.
- * Add and Edit category share one centred dialog. Saving keeps it open on
- * the category as stored (a new one turns into its Edit form, where its
- * image can be added) until it is closed; the toast confirms.
+ * Add and Edit category share one centred dialog; a successful save closes
+ * it and the toast confirms. An archived category can be deleted once nothing
+ * depends on it (the dialog says what still does).
  */
 export function CategoriesPage() {
   const catalog = useCatalog()
   const { categories } = catalog
   const [expanded, setExpanded] = useState(() => new Set())
-  // { slug (null while adding), parent (for a new one), saved }.
+  // { slug (null while adding), parent (for a new one) }.
   const [editing, setEditing] = useState(null)
-  const [formKey, setFormKey] = useState(0)
+  const [deleting, setDeleting] = useState(null)
 
   function toggle(slug) {
     setExpanded((current) => {
@@ -511,15 +612,16 @@ export function CategoriesPage() {
     })
   }
 
-  function onEdit({ node, parent }) {
-    setEditing({ slug: node?.slug ?? null, parent, saved: false })
-    setFormKey((key) => key + 1)
-  }
-
+  const onEdit = ({ node, parent }) => setEditing({ slug: node?.slug ?? null, parent })
   const onStatus = (node, active) => setCategoryActive(node.slug, active)
-  const view = { catalog, expanded, toggle, onEdit, onStatus }
+  const view = { catalog, expanded, toggle, onEdit, onStatus, onDelete: setDeleting }
   const entry = editing?.slug && flattenTree(categories).find(({ node }) => node.slug === editing.slug)
   const target = editing && (entry ? { node: entry.node, parent: entry.parent?.slug ?? null } : { node: null, parent: editing.parent })
+
+  function remove() {
+    deleteCategory(deleting.slug)
+    setDeleting(null)
+  }
 
   return (
     <div className="admin-page">
@@ -547,32 +649,34 @@ export function CategoriesPage() {
         formId="category-form"
         submitLabel="Save category"
         firstField="category-name"
-        cancelLabel={editing?.saved ? 'Close' : 'Cancel'}
       >
         {target && (
           <CategoryForm
-            key={formKey}
             categories={categories}
             editing={target}
-            onSaved={(slug, parent) => {
-              setEditing({ slug, parent, saved: true })
-              setFormKey((key) => key + 1)
+            onSaved={(parent) => {
+              setEditing(null)
               // Open the cards and rows above it, so the saved category is in view.
               if (parent) setExpanded((current) => new Set([...current, ...withAncestors(categories, parent)]))
             }}
           />
         )}
       </FormDialog>
+
+      <DeleteDialog
+        item={deleting}
+        noun="category"
+        blockers={deleting ? categoryBlockers(catalog, deleting) : []}
+        onConfirm={remove}
+        onClose={() => setDeleting(null)}
+      />
     </div>
   )
 }
 
 // Brands ---------------------------------------------------------------------------------
 
-/**
- * After the Cosmic Beauty brand editor: name, logo, display order, status.
- * A new brand is saved first; its logo is uploaded from Edit brand.
- */
+/** After the Cosmic Beauty brand editor: name, logo (from the Admin's device), display order, status. */
 function BrandForm({ brands, brand, onSaved }) {
   const [values, setValues] = useState(() => ({
     name: brand?.name ?? '',
@@ -583,19 +687,6 @@ function BrandForm({ brands, brand, onSaved }) {
   const [errors, setErrors] = useState({})
   const maxOrder = brand ? brands.length : brands.length + 1
   const set = (key, value) => setValues((current) => ({ ...current, [key]: value }))
-
-  function pickLogo(event) {
-    const file = event.target.files?.[0]
-    event.target.value = ''
-    if (!file) return
-    if (!file.type.startsWith('image/')) {
-      setErrors((current) => ({ ...current, 'brand-logo': 'Choose an image file: PNG, JPG, SVG or WebP.' }))
-      return
-    }
-    setErrors((current) => ({ ...current, 'brand-logo': undefined }))
-    // ponytail: a session object URL stands in for the upload; the media API replaces it (never revoked, the mock resets on reload).
-    set('logo', URL.createObjectURL(file))
-  }
 
   function submit(event) {
     event.preventDefault()
@@ -614,7 +705,8 @@ function BrandForm({ brands, brand, onSaved }) {
       document.getElementById(first)?.focus()
       return
     }
-    onSaved(saveBrand({ slug: brand?.slug, name, logo: values.logo, isActive: values.isActive, order: Number(values.order) }))
+    saveBrand({ slug: brand?.slug, name, logo: values.logo, isActive: values.isActive, order: Number(values.order) })
+    onSaved()
   }
 
   return (
@@ -630,54 +722,15 @@ function BrandForm({ brands, brand, onSaved }) {
         onChange={(event) => set('name', event.target.value)}
         required
       />
-      <div className="admin-image-field">
-        <p className="field__label">Logo</p>
-        <div className="admin-image-field__row">
-          <span className="admin-logo-slot">
-            {values.logo ? (
-              <img src={values.logo} alt="" />
-            ) : (
-              <span className="admin-logo-slot__empty">
-                <Icon name="image" size={22} />
-              </span>
-            )}
-            <span className="visually-hidden">{values.logo ? 'Current logo' : 'No logo yet'}</span>
-          </span>
-          {brand ? (
-            <div className="admin-image-field__actions">
-              <label className="button button--secondary button--compact admin-upload">
-                <input
-                  id="brand-logo"
-                  className="visually-hidden"
-                  type="file"
-                  accept="image/*"
-                  aria-describedby={errors['brand-logo'] ? 'brand-logo-message' : 'brand-logo-hint'}
-                  onChange={pickLogo}
-                />
-                <Icon name="upload" size={16} />
-                {values.logo ? 'Replace logo' : 'Upload logo'}
-              </label>
-              {values.logo && (
-                <Button variant="secondary" className="button--compact" onClick={() => set('logo', null)}>
-                  Remove logo
-                </Button>
-              )}
-            </div>
-          ) : (
-            <p className="admin-hint admin-image-field__note">Save the brand first, then upload its logo.</p>
-          )}
-        </div>
-        {brand && (
-          <p className="admin-hint" id="brand-logo-hint">
-            Shown on its card and Home’s brand wall. Kept for this session until uploads arrive with the backend.
-          </p>
-        )}
-        {errors['brand-logo'] && (
-          <p className="field__message field__message--error" id="brand-logo-message">
-            {errors['brand-logo']}
-          </p>
-        )}
-      </div>
+      <ImageUpload
+        id="brand-logo"
+        label="Logo"
+        noun="logo"
+        src={values.logo}
+        slot="admin-logo-slot"
+        hint="Shown on its card and Home’s brand wall."
+        onChange={(src) => set('logo', src)}
+      />
       <Input
         id="brand-order"
         label="Display order"
@@ -701,6 +754,9 @@ function BrandForm({ brands, brand, onSaved }) {
   )
 }
 
+const brandBlocker = (carried) =>
+  `${plural(carried, 'product')} still ${carried === 1 ? 'carries' : 'carry'} it: choose another brand for ${carried === 1 ? 'it' : 'them'} first.`
+
 const BRAND_TABS = [
   { value: 'all', label: 'All brands', test: () => true },
   { value: 'active', label: 'Active', test: isActive },
@@ -717,19 +773,18 @@ const BRAND_SORTS = [
 /**
  * After the Cosmic Beauty brands page: a heading card, All / Active /
  * Archived, search and sort, then a grid of brand cards (logo, name,
- * product count, status, menu). A brand no product carries can be deleted.
- * Saving keeps the brand dialog open on the brand as stored (a new one turns
- * into its Edit form, where its logo can be uploaded); the toast confirms.
+ * product count, status, menu). Add and Edit share one centred dialog; a
+ * successful save closes it and the toast confirms. An archived brand can be
+ * deleted once no product carries it (the dialog says when one still does).
  */
 export function BrandsPage() {
   const { brands, products } = useCatalog()
   const [tab, setTab] = useState('all')
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState('order')
-  // { slug (null while adding), saved }.
+  // { slug (null while adding) }.
   const [editing, setEditing] = useState(null)
   const [deleting, setDeleting] = useState(null)
-  const [formKey, setFormKey] = useState(0)
   const count = (brand) => brandProductCount(products, brand.slug)
   const text = query.trim().toLowerCase()
   const filter = BRAND_TABS.find((item) => item.value === tab)
@@ -738,11 +793,7 @@ export function BrandsPage() {
   if (sort === 'name-desc') results.sort((a, b) => b.name.localeCompare(a.name))
   if (sort === 'products') results.sort((a, b) => count(b) - count(a))
 
-  function open(slug, saved = false) {
-    setEditing({ slug, saved })
-    setFormKey((key) => key + 1)
-  }
-
+  const open = (slug) => setEditing({ slug })
   const setStatus = (brand, active) => setBrandActive(brand.slug, active)
 
   function remove() {
@@ -804,10 +855,12 @@ export function BrandsPage() {
                     label={`Actions for ${brand.name}`}
                     items={[
                       { label: 'Edit', icon: 'edit', onSelect: () => open(brand.slug) },
-                      isActive(brand)
-                        ? { label: 'Archive', icon: 'archive', onSelect: () => setStatus(brand, false) }
-                        : { label: 'Reactivate', icon: 'power', onSelect: () => setStatus(brand, true) },
-                      ...(carried === 0 ? [{ label: 'Delete', icon: 'trash', danger: true, onSelect: () => setDeleting(brand) }] : []),
+                      ...(isActive(brand)
+                        ? [{ label: 'Archive', icon: 'archive', tone: 'warning', onSelect: () => setStatus(brand, false) }]
+                        : [
+                            { label: 'Reactivate', icon: 'check', tone: 'success', onSelect: () => setStatus(brand, true) },
+                            { label: 'Delete', icon: 'trash', tone: 'danger', onSelect: () => setDeleting(brand) },
+                          ]),
                     ]}
                   />
                 </div>
@@ -825,21 +878,16 @@ export function BrandsPage() {
         formId="brand-form"
         submitLabel="Save"
         firstField="brand-name"
-        cancelLabel={editing?.saved ? 'Close' : 'Cancel'}
       >
-        {editing && (
-          <BrandForm key={formKey} brands={brands} brand={editingBrand} onSaved={(slug) => open(slug, true)} />
-        )}
+        {editing && <BrandForm brands={brands} brand={editingBrand} onSaved={() => setEditing(null)} />}
       </FormDialog>
 
-      <ConfirmDialog
-        open={Boolean(deleting)}
-        onCancel={() => setDeleting(null)}
+      <DeleteDialog
+        item={deleting}
+        noun="brand"
+        blockers={deleting && count(deleting) ? [brandBlocker(count(deleting))] : []}
         onConfirm={remove}
-        title={deleting ? `Delete ${deleting.name}?` : 'Delete brand?'}
-        message="No product carries this brand. It is deleted for this session and cannot be undone."
-        confirmLabel="Delete brand"
-        danger
+        onClose={() => setDeleting(null)}
       />
     </div>
   )
@@ -847,24 +895,26 @@ export function BrandsPage() {
 
 // Inventory ------------------------------------------------------------------------------
 
-/** Why stock moves, and which way: Restock and Returned add, Damaged and Lost remove, corrections either. */
-const REASONS = [
-  { value: 'restock', label: 'Restock', sign: 1 },
-  { value: 'sale-correction', label: 'Sale correction', sign: 0 },
-  { value: 'damaged', label: 'Damaged', sign: -1 },
-  { value: 'lost', label: 'Lost', sign: -1 },
-  { value: 'returned', label: 'Returned', sign: 1 },
-  { value: 'manual', label: 'Manual correction', sign: 0 },
-]
-const reasonLabel = (value) => REASONS.find((item) => item.value === value)?.label ?? value
+/** What moved stock, as history names it: Adjust, product editor saves (manual), and the sample entries' reasons. */
+const REASONS = {
+  adjustment: 'Stock adjustment',
+  manual: 'Manual correction',
+  restock: 'Restock',
+  'sale-correction': 'Sale correction',
+  damaged: 'Damaged',
+  lost: 'Lost',
+  returned: 'Returned',
+}
+const reasonLabel = (value) => REASONS[value] ?? value
 const signed = (change) => (change > 0 ? `+${change}` : `−${Math.abs(change)}`)
 
-/** Focuses `id` once the modal has opened (it focuses its Close button first). */
-function useFocusOnOpen(id) {
+/** Focuses `id` once its modal has opened (it focuses its Close button first). */
+function useFocusOnOpen(id, open = true) {
   useEffect(() => {
+    if (!open) return undefined
     const frame = requestAnimationFrame(() => document.getElementById(id)?.focus())
     return () => cancelAnimationFrame(frame)
-  }, [id])
+  }, [id, open])
 }
 
 /** The variant a Threshold, History or Adjust panel is about. */
@@ -873,7 +923,7 @@ function VariantFacts({ row, children }) {
     <dl className="order-facts admin-adjust__facts">
       <div>
         <dt>Product</dt>
-        <dd>{row.product.name}</dd>
+        <dd>{productName(row.product)}</dd>
       </div>
       <div>
         <dt>Option</dt>
@@ -895,7 +945,7 @@ function VariantFacts({ row, children }) {
 /**
  * One variant's explicit low-stock threshold. Without one the variant is
  * never Low stock (no default is assumed); Remove threshold returns it there.
- * Saving keeps the panel open on the variant as stored.
+ * Saving or removing closes the panel; the toast confirms.
  */
 function ThresholdForm({ row, onDone }) {
   const [value, setValue] = useState(row.threshold == null ? '' : String(row.threshold))
@@ -912,16 +962,12 @@ function ThresholdForm({ row, onDone }) {
       return
     }
     setStockThreshold(row.product.id, row.variant.id, Number(text))
-    setValue(String(Number(text)))
     onDone()
   }
 
   function remove() {
     setStockThreshold(row.product.id, row.variant.id, null)
-    setValue('')
     onDone()
-    // Remove threshold leaves with the threshold: focus goes back to the field.
-    requestAnimationFrame(() => document.getElementById('threshold-value')?.focus())
   }
 
   return (
@@ -994,68 +1040,100 @@ function StockHistory({ row, stockLog }) {
   )
 }
 
+/**
+ * A signed change to one variant's stock. Adding applies at once; deducting
+ * first asks why in a small dialog, where the reason is optional (kept in the
+ * stock history only when written). Either way the panel closes and the toast
+ * confirms.
+ */
 function AdjustStockForm({ row, onDone }) {
-  const [reason, setReason] = useState('restock')
   const [change, setChange] = useState('')
   const [error, setError] = useState('')
-  const rule = REASONS.find((item) => item.value === reason)
+  const [deducting, setDeducting] = useState(false)
+  const [note, setNote] = useState('')
   const parsed = /^[+-]?\d+$/.test(change.trim()) ? Number(change.trim()) : null
   const result = parsed === null ? null : row.stock + parsed
-  useFocusOnOpen('adjust-reason')
+  useFocusOnOpen('adjust-change')
+  useFocusOnOpen('adjust-note', deducting)
 
   function submit(event) {
     event.preventDefault()
     let message = ''
     if (parsed === null || parsed === 0) message = 'Enter a whole number other than zero, like 5 or -2.'
-    else if (rule.sign === 1 && parsed < 0) message = `${rule.label} adds stock: enter a positive number.`
-    else if (rule.sign === -1 && parsed > 0) message = `${rule.label} removes stock: enter a negative number, like -1.`
     else if (result < 0) message = `That would leave ${result} in stock. Stock cannot go below zero (${row.stock} on hand).`
     setError(message)
     if (message) {
       document.getElementById('adjust-change')?.focus()
       return
     }
-    adjustStock(row.product.id, row.variant.id, parsed, reason)
-    // The facts above now show the new stock; the next adjustment starts empty.
-    setChange('')
+    if (parsed < 0) setDeducting(true)
+    else apply()
+  }
+
+  function apply(text = '') {
+    adjustStock(row.product.id, row.variant.id, parsed, text.trim() || undefined)
     onDone()
   }
 
   return (
-    <form id="adjust-form" className="admin-fields" onSubmit={submit} noValidate>
-      <VariantFacts row={row} />
-      <Select
-        id="adjust-reason"
-        label="Reason"
-        value={reason}
-        helperText="Restock and Returned add stock; Damaged and Lost remove it; corrections go either way."
-        onChange={(event) => setReason(event.target.value)}
+    <>
+      <form id="adjust-form" className="admin-fields" onSubmit={submit} noValidate>
+        <VariantFacts row={row} />
+        <Input
+          id="adjust-change"
+          label="Quantity change"
+          value={change}
+          inputMode="numeric"
+          placeholder="e.g. 5 or -2"
+          error={error}
+          helperText="A positive number adds stock; a negative one deducts it."
+          onChange={(event) => {
+            setChange(event.target.value)
+            setError('')
+          }}
+          required
+        />
+        <p className="admin-adjust__result" aria-live="polite">
+          Resulting stock: <strong>{result === null ? '—' : `${row.stock} → ${result}`}</strong>
+          {result !== null && result < 0 && <span className="admin-adjust__warn"> (below zero, not allowed)</span>}
+        </p>
+      </form>
+
+      <Modal
+        className="admin-modal admin-form-dialog admin-reason-dialog"
+        open={deducting}
+        onClose={() => setDeducting(false)}
+        title="Reason for deduction"
+        actions={
+          <>
+            <Button variant="secondary" onClick={() => setDeducting(false)}>
+              Cancel
+            </Button>
+            <Button onClick={() => apply(note)}>Confirm deduction</Button>
+          </>
+        }
       >
-        {REASONS.map((item) => (
-          <option key={item.value} value={item.value}>
-            {item.label}
-          </option>
-        ))}
-      </Select>
-      <Input
-        id="adjust-change"
-        label="Quantity change"
-        value={change}
-        inputMode="numeric"
-        placeholder={rule.sign === -1 ? 'e.g. -1' : 'e.g. 5'}
-        error={error}
-        helperText="A positive number adds stock, a negative one removes it."
-        onChange={(event) => {
-          setChange(event.target.value)
-          setError('')
-        }}
-        required
-      />
-      <p className="admin-adjust__result" aria-live="polite">
-        Resulting stock: <strong>{result === null ? '—' : `${row.stock} → ${result}`}</strong>
-        {result !== null && result < 0 && <span className="admin-adjust__warn"> (below zero, not allowed)</span>}
-      </p>
-    </form>
+        <div className="admin-fields">
+          <p className="admin-adjust__result">
+            Deducting {parsed === null ? 0 : Math.abs(parsed)} from {productName(row.product)}, {row.options}:{' '}
+            <strong>{result === null ? '—' : `${row.stock} → ${result}`}</strong>
+          </p>
+          <Textarea
+            id="adjust-note"
+            label={
+              <>
+                Reason <span className="field__optional">(optional)</span>
+              </>
+            }
+            value={note}
+            maxLength={200}
+            placeholder="e.g. Damaged in storage"
+            helperText="Kept with this change in the variant’s stock history."
+            onChange={(event) => setNote(event.target.value)}
+          />
+        </div>
+      </Modal>
+    </>
   )
 }
 
@@ -1090,7 +1168,7 @@ export function InventoryPage() {
   const [query, setQuery] = useQueryParam('q')
   const [category, setCategory] = useQueryParam('category')
   const [status, setStatus] = useQueryParam('status')
-  // { kind, id (the variant row), saved }: the panel follows the row as stored, so a save keeps it open.
+  // { kind, id (the variant row) }: a successful save closes it.
   const [panel, setPanel] = useState(null)
 
   const rows = inventoryRows(products)
@@ -1100,13 +1178,12 @@ export function InventoryPage() {
     (row) =>
       inCategory(categories, category)(row.product) &&
       (!STOCK_FILTERS[status] || STOCK_FILTERS[status].test(row)) &&
-      words.every((word) => `${row.product.name} ${row.options} ${row.sku}`.toLowerCase().includes(word)),
+      words.every((word) => `${productName(row.product)} ${row.options} ${row.sku}`.toLowerCase().includes(word)),
   )
   const paged = usePaged(results, `${query}|${category}|${status}`)
   const shown = panel && PANELS[panel.kind]
   const row = panel && rows.find((item) => item.id === panel.id)
   const close = () => setPanel(null)
-  const done = () => setPanel((current) => ({ ...current, saved: true }))
 
   return (
     <div className="admin-page">
@@ -1155,7 +1232,7 @@ export function InventoryPage() {
                       <span className="admin-item">
                         <Thumb image={row.product.images?.[0]} />
                         <span className="admin-item__text">
-                          <span className="admin-item__name">{row.product.name}</span>
+                          <span className="admin-item__name">{productName(row.product)}</span>
                           <span className="admin-item__meta">{row.options}</span>
                           <span className="admin-item__meta">
                             SKU <span className="admin-sku">{row.sku}</span>
@@ -1170,7 +1247,7 @@ export function InventoryPage() {
                     </td>
                     <td className="is-action">
                       <RowMenu
-                        label={`Actions for ${row.product.name}, ${row.options}`}
+                        label={`Actions for ${productName(row.product)}, ${row.options}`}
                         items={[
                           { label: 'Threshold', icon: 'threshold', onSelect: () => setPanel({ kind: 'threshold', id: row.id }) },
                           { label: 'History', icon: 'history', onSelect: () => setPanel({ kind: 'history', id: row.id }) },
@@ -1196,7 +1273,7 @@ export function InventoryPage() {
           shown?.form ? (
             <>
               <Button variant="secondary" onClick={close}>
-                {panel.saved ? 'Close' : 'Cancel'}
+                Cancel
               </Button>
               <Button type="submit" form={shown.form}>
                 {shown.submit}
@@ -1209,9 +1286,9 @@ export function InventoryPage() {
           )
         }
       >
-        {row && panel.kind === 'threshold' && <ThresholdForm key={row.id} row={row} onDone={done} />}
+        {row && panel.kind === 'threshold' && <ThresholdForm key={row.id} row={row} onDone={close} />}
         {row && panel.kind === 'history' && <StockHistory row={row} stockLog={stockLog} />}
-        {row && panel.kind === 'adjust' && <AdjustStockForm key={row.id} row={row} onDone={done} />}
+        {row && panel.kind === 'adjust' && <AdjustStockForm key={row.id} row={row} onDone={close} />}
       </Modal>
     </div>
   )

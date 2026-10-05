@@ -1,14 +1,15 @@
 import { Link, NavLink } from 'react-router-dom'
 import logoUrl from '../../assets/special-finds-logo.png'
 import { ADMIN_NAV } from '../../data/admin-navigation.js'
-import { MOCK_ORDERS } from '../../data/mock-admin.js'
 import { Icon } from './AdminIcons.jsx'
-
-const AWAITING = MOCK_ORDERS.filter((order) => order.status === 'reserved').length
 
 const linkClass = ({ isActive }) => (isActive ? 'admin-nav__link is-active' : 'admin-nav__link')
 
-/** The grouped links, shared by the desktop sidebar and the phone/tablet drawer. */
+/**
+ * The grouped links, shared by the desktop sidebar and the phone/tablet
+ * drawer. Navigation only: new orders and their unread count belong to the
+ * top bar's bell.
+ */
 export function AdminNav() {
   return (
     <nav className="admin-nav" aria-label="Admin">
@@ -26,13 +27,6 @@ export function AdminNav() {
                 <NavLink className={linkClass} to={link.to} end={link.end}>
                   <Icon name={link.icon} />
                   <span>{link.label}</span>
-                  {link.to === '/admin/orders' && AWAITING > 0 && (
-                    <span className="admin-nav__count">
-                      <span className="visually-hidden">, </span>
-                      {AWAITING}
-                      <span className="visually-hidden"> awaiting confirmation</span>
-                    </span>
-                  )}
                 </NavLink>
               </li>
             ))}

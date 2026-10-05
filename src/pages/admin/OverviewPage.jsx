@@ -14,7 +14,7 @@ import {
   soldIn,
   topProducts,
 } from '../../data/mock-admin.js'
-import { inventoryLink, useCatalog } from '../../data/mock-store.js'
+import { inventoryLink, productName, useCatalog } from '../../data/mock-store.js'
 import { formatPrice } from '../../utils/money.js'
 import { OrdersTable } from './OrdersPage.jsx'
 
@@ -152,7 +152,7 @@ function OverviewPage() {
                     >
                       <Thumb image={row.product.images?.[0]} />
                       <span className="ov-list__text">
-                        <span className="ov-list__name">{row.product.name}</span>
+                        <span className="ov-list__name">{productName(row.product)}</span>
                         <span className="text-muted">
                           {row.options} · {row.stock === 0 ? 'none left' : `${row.stock} left`}
                         </span>

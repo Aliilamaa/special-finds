@@ -129,24 +129,6 @@ html:has(.admin-shell) {
   font-weight: var(--font-weight-semibold);
 }
 
-.admin-nav__count {
-  min-width: 1.5rem;
-  margin-inline-start: auto;
-  border-radius: var(--radius-pill);
-  background: var(--color-on-brand);
-  color: var(--color-primary-dark);
-  padding-inline: 0.375rem;
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-bold);
-  line-height: 1.5rem;
-  text-align: center;
-}
-
-.admin-nav__link.is-active .admin-nav__count {
-  background: var(--color-primary-control);
-  color: var(--color-on-primary);
-}
-
 .admin-side__foot {
   margin-block-start: auto;
   border-top: 1px solid var(--color-brand-rule);
@@ -337,10 +319,12 @@ html:has(.admin-shell) {
   }
 }
 
-/* Success toast (after Cosmic Beauty) ------------------------------------------
+/* Toast (after Cosmic Beauty) --------------------------------------------------
    One floating Petal card at the top right, over the top bar: a green check
    on its soft disc, the message, Close, and the green timer line along its
-   foot (scaled down by AdminToast; it pauses while hovered or focused). It
+   foot (scaled down by AdminToast; it pauses while hovered or focused). An
+   error wears the error ink instead: a red edge, a crossed disc and a red
+   line. It
    floats, so it takes the raised shadow. In from just above, out by fading. */
 .admin-toast {
   position: fixed;
@@ -417,6 +401,19 @@ html:has(.admin-shell) {
   height: 3px;
   background: var(--color-success);
   transform-origin: left center;
+}
+
+.admin-toast.is-error {
+  border-color: var(--color-error);
+}
+
+.admin-toast.is-error .admin-toast__icon {
+  background: var(--color-error-soft);
+  color: var(--color-error);
+}
+
+.admin-toast.is-error .admin-toast__line {
+  background: var(--color-error);
 }
 
 @keyframes admin-toast-in {

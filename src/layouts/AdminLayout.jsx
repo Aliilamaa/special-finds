@@ -106,11 +106,12 @@ function NotificationList({ items }) {
 }
 
 /**
- * The one success toast (after Cosmic Beauty): a floating card at the top
- * right with a green check, the message, Close, and a green line that runs
- * down while it shows; hovering or focusing it pauses the line, and with it
- * the dismissal. Any Admin save calls showToast(); a polite live region
- * speaks the message.
+ * The one toast (after Cosmic Beauty): a floating card at the top right with
+ * a green check, the message, Close, and a green line that runs down while it
+ * shows; hovering or focusing it pauses the line, and with it the dismissal.
+ * Any Admin save calls showToast(); an error toast (a failed save or
+ * activation) wears the error ink. A live region speaks the message: politely
+ * for success, at once for an error.
  */
 function AdminToast() {
   const toast = useToast()
@@ -141,15 +142,20 @@ function AdminToast() {
     else if (run?.playState === 'paused') run.play()
   }
 
+  const error = toast?.tone === 'error'
+
   return (
     <>
       <p className="visually-hidden" role="status">
-        {toast && <span key={toast.id}>{toast.message}</span>}
+        {toast && !error && <span key={toast.id}>{toast.message}</span>}
+      </p>
+      <p className="visually-hidden" role="alert">
+        {error && <span key={toast.id}>{toast.message}</span>}
       </p>
       {toast && (
         <div
           key={toast.id}
-          className={`admin-toast${leaving === toast.id ? ' is-leaving' : ''}`}
+          className={`admin-toast${error ? ' is-error' : ''}${leaving === toast.id ? ' is-leaving' : ''}`}
           onMouseEnter={() => hold('hover', true)}
           onMouseLeave={() => hold('hover', false)}
           onFocus={() => hold('focus', true)}
@@ -157,7 +163,7 @@ function AdminToast() {
           onAnimationEnd={(event) => event.animationName === 'admin-toast-out' && dismissToast(toast.id)}
         >
           <span className="admin-toast__icon">
-            <Icon name="check" size={18} />
+            <Icon name={error ? 'error' : 'check'} size={18} />
           </span>
           <p className="admin-toast__message">{toast.message}</p>
           <button className="admin-toast__close" type="button" aria-label="Dismiss message" onClick={() => setLeaving(toast.id)}>

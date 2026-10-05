@@ -10,6 +10,12 @@ import { INSTAGRAM_URL } from './navigation.js'
 // in memory for the session: a reload restores the mock. Replaced by the
 // catalogue, settings and content APIs later.
 
+// An edit to this file (or to the mock data it starts from) reloads the page in
+// development: hot-swapping it would leave the old and new copies of these
+// stores running side by side, so one part of Admin could publish (a toast, a
+// save) where another never reads.
+if (import.meta.hot) import.meta.hot.accept(() => window.location.reload())
+
 function createStore(initial) {
   let value = initial
   const listeners = new Set()
@@ -43,14 +49,17 @@ export const seedNotifications = (entries) =>
   notifications.set((list) => newestFirst([...list, ...entries.filter((entry) => !list.some((item) => item.id === entry.id))]))
 
 // Toast ---------------------------------------------------------------------------------
-// One short success message at a time ("Product saved."), shown by the Admin
-// shell's toast; a new one replaces the last. Every Admin save below calls it.
+// One short message at a time, shown by the Admin shell's toast; a new one
+// replaces the last. Every Admin save below confirms with a success toast
+// ("Product saved."); a page whose save or check fails sends an error one
+// ("Product can't be activated. Fix the highlighted fields.").
 
 const toast = createStore(null)
 let toastSeq = 0
 
 export const useToast = () => useSyncExternalStore(toast.subscribe, toast.get)
-export const showToast = (message) => toast.set(() => ({ id: ++toastSeq, message }))
+/** `tone`: 'success' (the default) or 'error'. */
+export const showToast = (message, tone = 'success') => toast.set(() => ({ id: ++toastSeq, message, tone }))
 export const dismissToast = (id) => toast.set((current) => (current?.id === id ? null : current))
 
 export const setNotificationsUnread = (ids, unread) =>
@@ -138,7 +147,8 @@ function resequenceKd(products, pinned) {
 /**
  * Adds or replaces a product (matched by id) and returns it as stored. Stock
  * the editor changed is logged as a manual correction, so a variant's history
- * always ends at its stock.
+ * always ends at its stock. The editor's Activate saves through here too
+ * (`status: 'active'`, after its activation check), in this one write.
  */
 export function saveProduct(input) {
   const before = catalog.get().products.find((item) => item.id === input.id)
@@ -157,7 +167,8 @@ export function saveProduct(input) {
     })
     return { ...state, products: resequenceKd(products, pinned), stockLog: [...state.stockLog, ...moves] }
   })
-  showToast(before ? 'Product saved.' : 'Product created.')
+  const activated = before && input.status === 'active' && productLifecycle(before) !== 'active'
+  showToast(activated ? 'Product activated.' : before ? 'Product saved.' : 'Product created.')
   return catalog.get().products.find((item) => item.id === input.id)
 }
 
@@ -176,9 +187,12 @@ function updateVariant(productId, variantId, change) {
   return found
 }
 
-const MOVED = { active: 'Product activated.', draft: 'Product returned to draft.', archived: 'Product archived.' }
+const MOVED = { draft: 'Product returned to draft.', archived: 'Product archived.' }
 
-/** Moves a product to `status` (draft, active or archived) at once, apart from any unsaved edits. */
+/**
+ * Moves a product to Draft or Archived at once, apart from any unsaved
+ * edits. Activating goes through the editor's activation check and saveProduct.
+ */
 export function setProductStatus(id, status) {
   catalog.set((state) => ({
     ...state,
@@ -198,21 +212,30 @@ const SEED_SKUS = new Map(MOCK_PRODUCTS.map((product, index) => [product.id, `SF
 
 export const productSku = (product) => product.sku ?? SEED_SKUS.get(product.id) ?? ''
 
-/** "SF-002-ROS-38": the product SKU, then each option's first letters. */
+/** A product as Admin names it: a Draft saved before it had a name is "Untitled product". */
+export const productName = (product) => product.name || 'Untitled product'
+
+/** "SF-002-ROS-38": the product SKU (a Draft may not have one yet), then each option's first letters. */
 export const variantSku = (product, variant) =>
   variant.sku ??
-  [productSku(product), ...Object.values(variant.options).map((value) => value.slice(0, 3).toUpperCase())].join('-')
+  [productSku(product), ...Object.values(variant.options).map((value) => value.slice(0, 3).toUpperCase())].filter(Boolean).join('-')
 
 /** Inventory, searched for this variant's SKU. */
 export const inventoryLink = (product, variant) => `/admin/inventory?q=${encodeURIComponent(variantSku(product, variant))}`
 
-/** Moves one variant's stock by `change` (never below zero) and logs why (an Adjust reason). */
-export function adjustStock(productId, variantId, change, reason = 'manual') {
-  const { before, variant } = updateVariant(productId, variantId, (item) => ({ ...item, stock: Math.max(0, item.stock + change) }))
-  catalog.set((state) => ({
-    ...state,
-    stockLog: [...state.stockLog, { at: new Date().toISOString(), productId, variantId, reason, change: variant.stock - before.stock, from: before.stock, to: variant.stock }],
+/**
+ * Inventory's Adjust: moves one variant's stock by `change` (never below
+ * zero; a Draft variant whose stock was never entered now has one) and logs
+ * it, with the Admin's note if one was written.
+ */
+export function adjustStock(productId, variantId, change, note) {
+  const { before, variant } = updateVariant(productId, variantId, (item) => ({
+    ...item,
+    stock: Math.max(0, item.stock + change),
+    stockUnset: undefined,
   }))
+  const entry = { at: new Date().toISOString(), productId, variantId, reason: 'adjustment', change: variant.stock - before.stock, from: before.stock, to: variant.stock }
+  catalog.set((state) => ({ ...state, stockLog: [...state.stockLog, { ...entry, ...(note && { note }) }] }))
   showToast('Stock adjusted.')
 }
 
@@ -296,6 +319,12 @@ export function setCategoryActive(slug, active) {
   showToast(active ? 'Category reactivated.' : 'Category archived.')
 }
 
+/** Session only, for an archived category with no subcategories and no products (Admin says why otherwise). */
+export function deleteCategory(slug) {
+  catalog.set((state) => ({ ...state, categories: removeNode(state.categories, slug)[0] }))
+  showToast('Category deleted.')
+}
+
 // Brands ---------------------------------------------------------------------------------
 
 /**
@@ -334,13 +363,28 @@ export function setBrandActive(slug, active) {
   showToast(active ? 'Brand reactivated.' : 'Brand archived.')
 }
 
-/** Session only, and only for a brand no product carries (Admin offers Delete for those alone). */
+/** Session only, for an archived brand no product carries (Admin says why otherwise). */
 export function deleteBrand(slug) {
   catalog.set((state) => ({ ...state, brands: state.brands.filter((brand) => brand.slug !== slug) }))
   showToast('Brand deleted.')
 }
 
-// The photos Admin can pick from until uploads exist: every mock product and category photo.
+/** The image files Admin uploads take (category images, brand logos). */
+export const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
+
+/**
+ * Stands in for the media upload API: an image picked on the Admin's own
+ * device becomes a session object URL to preview and keep. Nothing reaches a
+ * server and a reload drops it. Resolves to null for any other file type.
+ * Async like the real upload, so its callers already wait for one.
+ */
+export async function uploadImage(file) {
+  if (!IMAGE_TYPES.includes(file.type)) return null
+  // ponytail: object URLs are never revoked (the mock resets on reload); the media API returns a stored URL instead.
+  return URL.createObjectURL(file)
+}
+
+// The photos the product editor picks from until uploads exist: every mock product and category photo.
 export const MEDIA_LIBRARY = [
   ...new Map(
     [...MOCK_PRODUCTS.flatMap((product) => product.images ?? []), ...MOCK_CATEGORIES.map((category) => category.image)]

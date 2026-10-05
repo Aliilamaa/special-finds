@@ -231,6 +231,39 @@
   max-width: 100%;
 }
 
+/* Clear all filters: a quiet text button at the end of the toolbar, shown
+   while any filter narrows the list. */
+.admin-clear {
+  min-height: var(--control-height);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-primary-dark);
+  padding-inline: var(--space-sm);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+@media (hover: hover) {
+  .admin-clear:hover {
+    background: var(--color-brand-soft);
+  }
+}
+
+/* An open select list sits below its box. The browser's own choice is the
+   roomier side, so a select low on the screen opened upward with room to
+   spare; here it goes above only when it cannot show its options (up to
+   15rem of them) below. */
+@supports (appearance: base-select) {
+  .admin-shell .field__select::picker(select) {
+    min-block-size: calc-size(fit-content, min(size, 15rem));
+    position-try-order: normal;
+  }
+}
+
 /* Status filters (toggle buttons) and Website Content's sections (a tab
    list) share one look: the current one is underlined, bolder and Cocoa. */
 .admin-tabs {
@@ -465,12 +498,16 @@
   font-size: var(--font-size-lg);
 }
 
-/* The three-dot menu: a Petal sheet fixed to the viewport, above the table. */
+/* The three-dot menu: a Petal sheet fixed to the viewport, above the table
+   (RowMenu places it below its button, or above when only that fits; it
+   scrolls when neither side has room). */
 .admin-menu {
   position: fixed;
   z-index: 40;
   display: grid;
   width: 13rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
   background: var(--color-surface);
@@ -517,7 +554,24 @@
   color: inherit;
 }
 
-/* A destructive item (Delete): the error ink, and its soft wash on hover. */
+/* Items toned by what they do: putting live (Activate, Reactivate,
+   Restore) a green icon; Archive the warning ink; a destructive item
+   (Delete), after a rule, the error ink; each keeps its ink on hover. */
+.admin-menu__item.is-success svg {
+  color: var(--color-success);
+}
+
+.admin-menu__item.is-warning,
+.admin-menu__item.is-warning svg {
+  color: var(--color-warning);
+}
+
+.admin-menu__item.is-warning:focus-visible,
+.admin-menu__item.is-warning:hover {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+
 .admin-menu__item.is-danger,
 .admin-menu__item.is-danger svg {
   color: var(--color-error);
@@ -527,6 +581,12 @@
 .admin-menu__item.is-danger:hover {
   background: var(--color-error-soft);
   color: var(--color-error);
+}
+
+.admin-menu__rule {
+  height: 1px;
+  margin: 0.25rem 0.375rem;
+  background: var(--color-border);
 }
 
 .admin-row-action {
@@ -575,10 +635,15 @@
   font-size: var(--font-size-xs);
 }
 
-.admin-item__flags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2xs);
+/* New Arrival beside a product's name: a small pill, lifted a little to sit
+   on the name's line without making the row taller. */
+.badge.admin-item__badge {
+  margin-inline-start: 0.375rem;
+  padding: 0 0.375rem;
+  font-size: 0.625rem;
+  line-height: 1.4;
+  vertical-align: 0.0625rem;
+  white-space: nowrap;
 }
 
 .admin-thumb {
@@ -618,16 +683,38 @@
   font-size: var(--font-size-sm);
 }
 
-/* The one row action on Products. */
+/* The one row action on Products: a quiet text button, no border or fill
+   until hovered (a blush wash) or focused (the wash and an inset ring). */
+.admin-edit {
+  display: inline-flex;
+  min-height: var(--control-height);
+  align-items: center;
+  gap: var(--space-xs);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text);
+  padding-inline: var(--space-sm);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
 .admin-edit svg {
   flex: none;
 }
 
-/* A smaller pill where it sits beside a name. */
-.badge.badge--sm {
-  padding: 0.0625rem 0.4375rem;
-  font-size: 0.6875rem;
-  line-height: 1.4;
+@media (hover: hover) {
+  .admin-edit:hover {
+    background: var(--color-brand-soft);
+  }
+}
+
+.admin-edit:focus-visible {
+  outline-offset: -0.1875rem;
+  background: var(--color-brand-soft);
 }
 
 /* Badges: the one tone the storefront has no use for (out for delivery). */
@@ -1184,7 +1271,7 @@
   padding: 0;
 }
 
-/* A category's image: the current photo, Replace and Remove, then the library. */
+/* A category's image or a brand's logo: the current one, Upload (or Replace) and Remove, then the hint. */
 .admin-image-field {
   display: grid;
   gap: var(--space-xs);
@@ -1353,18 +1440,18 @@
 /* Product editor ------------------------------------------------------------------------ */
 
 /* The product editor family (the page and its dialogs) uses compact buttons:
-   36px to the eye, with an invisible extension that keeps a 44px target. The
+   32px to the eye, with an invisible extension that keeps a 44px target. The
    rest of Admin keeps its buttons. */
 .pe-page .button {
   position: relative;
-  min-height: 2.25rem;
-  padding: 0.375rem 0.875rem;
-  font-size: var(--font-size-sm);
+  min-height: 2rem;
+  padding: 0.25rem 0.75rem;
+  font-size: 0.8125rem;
 }
 
 .pe-page .button::after {
   position: absolute;
-  inset: -0.25rem 0;
+  inset: -0.375rem 0;
   content: "";
 }
 
@@ -1378,6 +1465,45 @@
    photo, and give the name the full width beneath. */
 .pe-top {
   display: flex;
+}
+
+/* Back to Products: a quiet text link, 28px to the eye and 44px to the touch. */
+.pe-back {
+  position: relative;
+  display: inline-flex;
+  min-height: 1.75rem;
+  align-items: center;
+  gap: 0.25rem;
+  margin-inline-start: -0.375rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-muted);
+  padding-inline: 0.375rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.pe-back::after {
+  position: absolute;
+  inset: -0.5rem 0;
+  content: "";
+}
+
+.pe-back svg {
+  flex: none;
+}
+
+@media (hover: hover) {
+  .pe-back:hover {
+    background: var(--color-brand-soft);
+    color: var(--color-text);
+  }
 }
 
 .pe-head {
@@ -1460,8 +1586,8 @@
 /* The lifecycle menu's button: a bordered square beside Save, as compact. */
 .pe-head__actions .admin-row-action {
   position: relative;
-  width: 2.25rem;
-  height: 2.25rem;
+  width: 2rem;
+  height: 2rem;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-sm);
   background: var(--color-surface);
@@ -1470,7 +1596,7 @@
 
 .pe-head__actions .admin-row-action::after {
   position: absolute;
-  inset: -0.25rem;
+  inset: -0.375rem;
   content: "";
 }
 
@@ -1594,6 +1720,20 @@
   flex-basis: 100%;
 }
 
+/* A module card or variant card holding a problem: the error ink on its
+   edge; its own lines say exactly what (Activate's or Save's check). */
+.admin-card.has-error,
+.pe-variant.has-error {
+  border-color: var(--color-error);
+  box-shadow: inset 0 0 0 1px var(--color-error);
+}
+
+.admin-reasons.pe-module__error {
+  margin: var(--space-xs) 0 0;
+  color: var(--color-error);
+  font-size: var(--font-size-sm);
+}
+
 /* Options and variants side by side where they fit. */
 .pe-modules {
   display: grid;
@@ -1617,16 +1757,13 @@
   font-weight: var(--font-weight-semibold);
 }
 
-.pe-module__error {
-  margin-block-start: var(--space-xs);
-}
 
 /* "Manage options ›": a full-width soft row button at the module's foot,
    compact like the editor's buttons. */
 .pe-module__manage {
   position: relative;
   display: flex;
-  min-height: 2.25rem;
+  min-height: 2rem;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-xs);
@@ -1646,7 +1783,7 @@
 
 .pe-module__manage::after {
   position: absolute;
-  inset: -0.25rem 0;
+  inset: -0.375rem 0;
   content: "";
 }
 
@@ -1711,11 +1848,11 @@
 }
 
 /* A quiet text action (Add value, a value's Archive): Cocoa ink, a blush
-   wash on hover; 32px to the eye, 44px to the touch. */
+   wash on hover; 28px to the eye, 44px to the touch. */
 .pe-text-button {
   position: relative;
   display: inline-flex;
-  min-height: 2rem;
+  min-height: 1.75rem;
   flex: none;
   align-items: center;
   gap: var(--space-2xs);
@@ -1725,7 +1862,7 @@
   color: var(--color-primary-dark);
   padding-inline: var(--space-xs);
   font: inherit;
-  font-size: var(--font-size-sm);
+  font-size: 0.8125rem;
   font-weight: var(--font-weight-semibold);
   cursor: pointer;
   transition: background-color var(--transition-fast);
@@ -1733,7 +1870,7 @@
 
 .pe-text-button::after {
   position: absolute;
-  inset: -0.375rem 0;
+  inset: -0.5rem 0;
   content: "";
 }
 
@@ -1752,21 +1889,21 @@
   }
 }
 
-/* A small blush button (an option's Archive, Reset to calculated price):
-   32px to the eye, 44px to the touch. */
+/* A small blush button (an option's Archive or Remove): 28px to the eye,
+   44px to the touch. */
 .pe-soft-button {
   position: relative;
   display: inline-flex;
-  min-height: 2rem;
+  min-height: 1.75rem;
   flex: none;
   align-items: center;
   border: 0;
   border-radius: var(--radius-sm);
   background: var(--color-brand-soft);
   color: var(--color-text);
-  padding-inline: var(--space-sm);
+  padding-inline: 0.625rem;
   font: inherit;
-  font-size: var(--font-size-sm);
+  font-size: 0.8125rem;
   font-weight: var(--font-weight-semibold);
   cursor: pointer;
   transition: background-color var(--transition-fast);
@@ -1774,7 +1911,7 @@
 
 .pe-soft-button::after {
   position: absolute;
-  inset: -0.375rem 0;
+  inset: -0.5rem 0;
   content: "";
 }
 
@@ -2011,7 +2148,8 @@
   font-size: var(--font-size-xs);
 }
 
-.pe-media-full {
+.pe-media-full,
+.pe-media-error {
   margin-block-start: var(--space-sm);
 }
 
@@ -2242,20 +2380,43 @@
   }
 }
 
-/* Product variants (Cosmic Beauty): one compact card per combination, titled
-   by its options with its SKU and stock state; the pricing strip (calculated
-   regular price, pricing mode); its option selections, read-only, in a
-   titled box; then SKU | Regular price | Sale price and Stock | Gallery
-   image, labels on one line so the boxes line up. */
+/* Product variants (Cosmic Beauty), as dense as Product options: one card
+   per combination, titled by its options with its SKU and stock state; a
+   slim strip with its option selections (read-only chips) and its pricing
+   (calculated price, mode, Reset); then SKU | Regular price | Sale price and
+   Stock | Gallery image in 36px boxes, labels on one line so the boxes line
+   up. A narrow card stacks the fields. */
+.dialog.dialog--modal.pe-dialog--variants {
+  width: min(calc(100% - 2rem), 44rem);
+}
+
+.pe-dialog--variants .dialog__header {
+  padding: var(--space-sm) var(--space-md);
+}
+
+.pe-dialog--variants .dialog__body {
+  padding: var(--space-xs) var(--space-sm) var(--space-sm);
+}
+
+.pe-dialog--variants .pe-dialog__bar {
+  margin-block-end: var(--space-xs);
+  padding-block-end: var(--space-xs);
+}
+
+/* A problem for the whole set (no variant in stock), above the cards. */
+.pe-variants__error {
+  margin-block-end: var(--space-xs);
+}
+
 .pe-variants__note {
-  margin-block-end: var(--space-sm);
+  margin-block-end: var(--space-xs);
   color: var(--color-muted);
   font-size: var(--font-size-xs);
 }
 
 .pe-variants {
   display: grid;
-  gap: var(--space-sm);
+  gap: var(--space-xs);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -2264,22 +2425,26 @@
 .pe-variant {
   display: grid;
   min-width: 0;
-  gap: var(--space-sm);
+  gap: 0.375rem;
   container-type: inline-size;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
   background: var(--color-surface);
-  padding: var(--space-sm) var(--space-md) var(--space-md);
+  padding: 0.375rem 0.625rem 0.625rem;
 }
 
 .pe-variant__head {
-  display: grid;
-  gap: 0.125rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.125rem var(--space-sm);
 }
 
 .pe-variant__title {
+  min-width: 0;
   font-family: var(--font-ui);
-  font-size: var(--font-size-md);
+  font-size: var(--font-size-sm);
   font-weight: var(--font-weight-semibold);
   overflow-wrap: anywhere;
 }
@@ -2288,39 +2453,79 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2xs) var(--space-sm);
+  gap: var(--space-2xs) var(--space-xs);
   color: var(--color-muted);
   font-size: var(--font-size-xs);
   font-weight: var(--font-weight-semibold);
   letter-spacing: 0.02em;
 }
 
+.pe-variant__strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: var(--color-background);
+  padding: 0.125rem var(--space-xs);
+  font-size: var(--font-size-xs);
+}
+
+.pe-variant__strip .pe-text-button {
+  margin-inline-start: auto;
+}
+
+.pe-selections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2xs);
+  margin: 0;
+}
+
+/* Read-only: a chip on the paper, unlike the editable boxes below. */
+.pe-selection {
+  display: inline-flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 0.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  padding: 0.0625rem 0.5rem;
+}
+
+.pe-selection dt {
+  color: var(--color-muted);
+  font-weight: var(--font-weight-medium);
+}
+
+.pe-selection dd {
+  margin: 0;
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
 .pe-variant__pricing {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--space-2xs) var(--space-lg);
+  gap: 0 var(--space-sm);
   margin: 0;
-  border-radius: var(--radius-sm);
-  background: var(--color-background);
-  padding: var(--space-sm) var(--space-md);
 }
 
 .pe-variant__pricing > div {
   display: flex;
   align-items: baseline;
-  gap: var(--space-xs);
+  gap: 0.25rem;
 }
 
 .pe-variant__pricing dt {
   color: var(--color-muted);
-  font-size: var(--font-size-xs);
   font-weight: var(--font-weight-medium);
 }
 
 .pe-variant__pricing dd {
   margin: 0;
-  font-size: var(--font-size-sm);
   font-variant-numeric: tabular-nums;
   font-weight: var(--font-weight-semibold);
 }
@@ -2329,79 +2534,40 @@
 .pe-override {
   border-radius: 0.25rem;
   background: var(--color-warning-soft);
-  padding: 0.0625rem 0.375rem;
-}
-
-.pe-selections {
-  min-width: 0;
-  margin: 0;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  padding: var(--space-2xs) var(--space-sm) var(--space-sm);
-}
-
-.pe-selections > legend {
-  padding-inline: var(--space-2xs);
-  color: var(--color-muted);
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-semibold);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.pe-selections__list {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
-  gap: var(--space-xs) var(--space-sm);
-  margin: 0;
-}
-
-.pe-selection {
-  display: grid;
-  min-width: 0;
-  gap: var(--space-2xs);
-}
-
-.pe-selection dt {
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-semibold);
-}
-
-/* Read-only: the value on the blush paper with a soft hairline, unlike the
-   editable boxes below. */
-.pe-selection dd {
-  display: flex;
-  min-height: var(--control-height);
-  align-items: center;
-  margin: 0;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-background);
-  padding-inline: 0.75rem;
-  overflow-wrap: anywhere;
+  padding: 0 0.375rem;
 }
 
 .pe-variant__fields {
   display: grid;
   min-width: 0;
   align-items: start;
-  gap: var(--space-sm);
+  gap: 0.375rem;
 }
 
-.pe-variant__price {
-  display: grid;
-  min-width: 0;
-  justify-items: start;
-  gap: var(--space-xs);
+.pe-variant__fields .field {
+  gap: 0.1875rem;
 }
 
-.pe-variant__price > .field {
-  width: 100%;
+.pe-variant__fields .field__label {
+  color: var(--color-muted);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
 }
 
-@container (min-width: 32rem) {
+.pe-variant__fields .field__control {
+  min-height: 2.125rem;
+  padding-block: 0.3125rem;
+  font-size: var(--font-size-sm);
+}
+
+.pe-variant__fields .field__message {
+  font-size: var(--font-size-xs);
+}
+
+@container (min-width: 30rem) {
   .pe-variant__fields {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr);
+    gap: 0.375rem var(--space-sm);
   }
 
   .pe-variant__fields .field__label {
@@ -2410,13 +2576,27 @@
     white-space: nowrap;
   }
 
-  .pe-variant__image {
+  /* Gallery image beside Stock, under the two prices. */
+  .pe-variant__fields > :last-child {
     grid-column: span 2;
   }
 }
 
-/* The mock photo library: a grid of toggles (product photos) or radios
-   (a category's one image); the chosen ones carry a Cocoa ring and tick. */
+/* Why something cannot happen yet (Activate's drawer, a blocked Delete):
+   one reason per line, each marked in the error ink. */
+.admin-reasons {
+  display: grid;
+  gap: var(--space-xs);
+  margin: var(--space-sm) 0 0;
+  padding-inline-start: 1.25rem;
+}
+
+.admin-reasons li::marker {
+  color: var(--color-error);
+}
+
+/* The mock photo library (product media): a grid of toggles; the chosen
+   ones carry a Cocoa ring and tick. */
 .admin-library {
   min-width: 0;
   margin: 0;
@@ -2455,19 +2635,7 @@
   object-fit: cover;
 }
 
-.admin-library__item input {
-  position: absolute;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.admin-library__item:has(input:focus-visible) {
-  outline: 0.1875rem solid var(--focus-color);
-  outline-offset: 0.1875rem;
-}
-
-.admin-library__item[aria-pressed='true'],
-.admin-library__item:has(input:checked) {
+.admin-library__item[aria-pressed='true'] {
   border-color: var(--color-primary-control);
 }
 
@@ -2482,8 +2650,7 @@
   opacity: 0.45;
 }
 
-.admin-library__item[aria-pressed='true']::after,
-.admin-library__item:has(input:checked)::after {
+.admin-library__item[aria-pressed='true']::after {
   position: absolute;
   top: 0.25rem;
   right: 0.25rem;
@@ -2504,7 +2671,12 @@
   width: min(calc(100% - 2rem), 32rem);
 }
 
-/* A brand's logo slot: the logo on a soft panel, or the empty mark. */
+/* Inventory's Reason for deduction: smaller still, over the Adjust dialog. */
+.dialog.dialog--modal.admin-reason-dialog {
+  width: min(calc(100% - 2rem), 26rem);
+}
+
+/* A brand's logo slot: the logo on a soft panel, or "No logo". */
 .admin-logo-slot {
   display: grid;
   width: 7.5rem;
@@ -2514,7 +2686,10 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
   background: var(--color-background);
+  color: var(--color-muted);
   padding: var(--space-xs);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
   place-items: center;
 }
 
@@ -2524,24 +2699,8 @@
   object-fit: contain;
 }
 
-.admin-logo-slot__empty {
-  display: grid;
-  width: 2.75rem;
-  height: 2.75rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  color: var(--color-muted);
-  place-items: center;
-}
-
-.admin-image-field__note {
-  min-width: 0;
-  flex: 1 1 10rem;
-}
-
-/* Upload logo: a label styled as a button around its file input, which
-   keeps the keyboard focus (shown on the label). */
+/* Upload image or logo: a label styled as a button around its file input,
+   which keeps the keyboard focus (shown on the label). */
 .admin-upload {
   position: relative;
 }

@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import Badge from '../common/Badge.jsx'
 import Button from '../common/Button.jsx'
 import { Modal } from '../common/Overlays.jsx'
@@ -239,37 +239,62 @@ export function StatCard({ icon, label, value, children, series, to }) {
   )
 }
 
-/** "Edit", named for what it edits ("Edit Bags"): the one row action on Products, Categories and Brands. */
+/** "Edit", named for what it edits ("Edit Luna Shoulder Bag"): the one row action on Products, a quiet text button. */
 export function EditButton({ name, onClick }) {
   return (
-    <Button variant="secondary" className="button--compact admin-edit" onClick={onClick}>
+    <button className="admin-edit" type="button" onClick={onClick}>
       <Icon name="edit" size={16} />
       Edit<span className="visually-hidden"> {name}</span>
-    </Button>
+    </button>
   )
 }
 
 /**
- * The three-dot menu: a menu button, then a menu fixed to the viewport
- * (so a scrolling table never clips it). Opening focuses the first item;
- * arrows, Home and End move; Escape closes back to the button; Tab, a click
- * outside, scrolling or resizing close it. Items: { label, icon } plus
- * `onSelect`, `to` (an Admin route) or `href` (a new tab); `danger` sets a
- * destructive item (Delete) in the error ink.
+ * The three-dot menu: a menu button, then a menu fixed to the viewport (so a
+ * scrolling table or a dialog's body never clips it), measured once it
+ * renders: it opens below the button and goes above only when it does not
+ * fit below and above has more room; with room on neither side it scrolls.
+ * Opening focuses the first item; arrows, Home and End move; Escape closes
+ * back to the button; Tab, a click outside, scrolling or resizing close it.
+ * Items: { label, icon, onSelect, tone }. `tone` colours the item by what it
+ * does: 'success' (Activate, Reactivate, Restore) its icon, 'warning'
+ * (Archive) and 'danger' (Delete, set apart by a rule) the whole item.
  */
 export function RowMenu({ label, items }) {
-  const [menu, setMenu] = useState(null)
+  const [open, setOpen] = useState(false)
   const triggerRef = useRef(null)
   const menuRef = useRef(null)
   const menuId = useId()
 
+  // Placed before it paints, from its real size.
+  useLayoutEffect(() => {
+    const menu = menuRef.current
+    if (!open || !menu) return
+    const edge = 8
+    const gap = 4
+    const bounds = triggerRef.current.getBoundingClientRect()
+    const below = window.innerHeight - bounds.bottom - gap - edge
+    const above = bounds.top - gap - edge
+    const up = menu.offsetHeight > below && above > below
+    const height = Math.min(menu.offsetHeight, up ? above : below)
+    // Inside a sliding drawer (transformed), the drawer, not the viewport, places a fixed menu.
+    const host = triggerRef.current.closest('dialog')
+    const origin = host && getComputedStyle(host).transform !== 'none' ? host.getBoundingClientRect() : { left: 0, top: 0 }
+    const left = Math.max(edge, Math.min(bounds.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - edge))
+    menu.style.maxHeight = `${height}px`
+    menu.style.left = `${left - origin.left}px`
+    menu.style.top = `${(up ? bounds.top - gap - height : bounds.bottom + gap) - origin.top}px`
+  }, [open])
+
   useEffect(() => {
-    if (!menu) return undefined
-    menuRef.current?.querySelector('[role="menuitem"]')?.focus()
+    if (!open) return undefined
+    menuRef.current?.querySelector('[role="menuitem"]')?.focus({ preventScroll: true })
     function close(event) {
       const inside = menuRef.current?.contains(event.target) || triggerRef.current?.contains(event.target)
       if (event.type === 'pointerdown' && inside) return
-      setMenu(null)
+      // The menu's own scroll (a long menu in a short window) keeps it open.
+      if (event.type === 'scroll' && menuRef.current?.contains(event.target)) return
+      setOpen(false)
     }
     document.addEventListener('pointerdown', close)
     window.addEventListener('resize', close)
@@ -279,27 +304,7 @@ export function RowMenu({ label, items }) {
       window.removeEventListener('resize', close)
       window.removeEventListener('scroll', close, true)
     }
-  }, [menu])
-
-  function toggle() {
-    if (menu) {
-      setMenu(null)
-      return
-    }
-    const bounds = triggerRef.current.getBoundingClientRect()
-    const width = 208
-    const height = items.length * 44 + 12
-    // Inside a sliding drawer (transformed), the drawer, not the viewport, places a fixed menu.
-    const host = triggerRef.current.closest('dialog')
-    const origin = host && getComputedStyle(host).transform !== 'none' ? host.getBoundingClientRect() : { left: 0, top: 0 }
-    setMenu({
-      left: Math.max(8, Math.min(bounds.right - width, window.innerWidth - width - 8)) - origin.left,
-      top:
-        (bounds.bottom + 4 + height <= window.innerHeight - 8
-          ? bounds.bottom + 4
-          : Math.max(8, bounds.top - height - 4)) - origin.top,
-    })
-  }
+  }, [open])
 
   function onKeyDown(event) {
     const entries = [...menuRef.current.querySelectorAll('[role="menuitem"]')]
@@ -310,15 +315,15 @@ export function RowMenu({ label, items }) {
       entries[(move + entries.length) % entries.length].focus()
     } else if (event.key === 'Escape') {
       event.preventDefault()
-      setMenu(null)
+      setOpen(false)
       triggerRef.current.focus()
     } else if (event.key === 'Tab') {
-      setMenu(null)
+      setOpen(false)
     }
   }
 
   function choose(item) {
-    setMenu(null)
+    setOpen(false)
     // Focus returns to the button first, so a dialog the item opens hands it back there.
     triggerRef.current.focus()
     item.onSelect()
@@ -332,64 +337,28 @@ export function RowMenu({ label, items }) {
         type="button"
         aria-label={label}
         aria-haspopup="menu"
-        aria-expanded={Boolean(menu)}
-        aria-controls={menu ? menuId : undefined}
-        onClick={toggle}
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => setOpen((value) => !value)}
       >
         <Icon name="more" />
       </button>
-      {menu && (
-        <div
-          ref={menuRef}
-          id={menuId}
-          className="admin-menu"
-          role="menu"
-          aria-label={label}
-          style={{ left: menu.left, top: menu.top }}
-          onKeyDown={onKeyDown}
-        >
-          {items.map((item) => {
-            const content = (
-              <>
-                <Icon name={item.icon} size={18} />
-                {item.label}
-              </>
-            )
-            if (item.to) {
-              return (
-                <Link key={item.label} className="admin-menu__item" role="menuitem" to={item.to}>
-                  {content}
-                </Link>
-              )
-            }
-            if (item.href) {
-              return (
-                <a
-                  key={item.label}
-                  className="admin-menu__item"
-                  role="menuitem"
-                  href={item.href}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={() => setMenu(null)}
-                >
-                  {content}
-                  <span className="visually-hidden"> (opens in a new tab)</span>
-                </a>
-              )
-            }
-            return (
+      {open && (
+        <div ref={menuRef} id={menuId} className="admin-menu" role="menu" aria-label={label} onKeyDown={onKeyDown}>
+          {items.map((item, index) => (
+            <Fragment key={item.label}>
+              {item.tone === 'danger' && index > 0 && <div className="admin-menu__rule" role="separator" />}
               <button
-                key={item.label}
-                className={`admin-menu__item${item.danger ? ' is-danger' : ''}`}
+                className={`admin-menu__item${item.tone ? ` is-${item.tone}` : ''}`}
                 role="menuitem"
                 type="button"
                 onClick={() => choose(item)}
               >
-                {content}
+                <Icon name={item.icon} size={18} />
+                {item.label}
               </button>
-            )
-          })}
+            </Fragment>
+          ))}
         </div>
       )}
     </>
@@ -493,11 +462,10 @@ export function Donut({ parts, center, label }) {
 
 /**
  * A form in a compact centred dialog (Add and Edit Category or Brand, after
- * Cosmic Beauty): Cancel (Close once something was saved: a save keeps the
- * dialog open) and the submit button sit in its footer; the form's first
- * field takes focus.
+ * Cosmic Beauty): Cancel and the submit button sit in its footer; the form's
+ * first field takes focus. A successful save closes it (the page decides).
  */
-export function FormDialog({ open, onClose, title, formId, submitLabel, firstField, cancelLabel = 'Cancel', children }) {
+export function FormDialog({ open, onClose, title, formId, submitLabel, firstField, children }) {
   useEffect(() => {
     if (!open) return undefined
     // After the dialog has opened (it focuses its Close button first).
@@ -514,7 +482,7 @@ export function FormDialog({ open, onClose, title, formId, submitLabel, firstFie
       actions={
         <>
           <Button variant="secondary" onClick={onClose}>
-            {cancelLabel}
+            Cancel
           </Button>
           <Button type="submit" form={formId}>
             {submitLabel}
