@@ -145,7 +145,7 @@
   gap: var(--space-xs);
 }
 
-/* Name and New arrival as one title line. The badge stays beside the name's
+/* Name and Best Seller as one title line. The badge stays beside the name's
    first line however many lines the name wraps to: it is a compact 1.25rem
    tall and the line box is 1.15x the name size, so this margin centres it on
    the caps. */

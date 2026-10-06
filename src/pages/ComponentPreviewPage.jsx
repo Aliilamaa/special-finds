@@ -95,7 +95,7 @@ function ComponentPreviewPage() {
             <Badge tone="success">Success</Badge>
             <Badge tone="warning">Warning</Badge>
             <Badge tone="error">Error</Badge>
-            <Badge tone="new-arrival">New arrival</Badge>
+            <Badge tone="best-seller">Best Seller</Badge>
           </div>
         </section>
 

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { CASH_ON_DELIVERY, CUSTOMER_STATUS, formatOrderDate, zoneLabel } from '../../orders/orders.js'
+import { CUSTOMER_STATUS, formatOrderDate, zoneLabel } from '../../orders/orders.js'
 import { formatPrice } from '../../utils/money.js'
 import Badge from '../common/Badge.jsx'
 import Button from '../common/Button.jsx'
@@ -41,8 +41,9 @@ export function OrderTotals({ subtotalCents, deliveryFeeCents, totalCents, zone,
 
 /**
  * A placed order's tracking ID and key facts, from its saved snapshot (the
- * confirmation and Track Order): status, placed, delivery and payment, then
- * any rows the caller adds as children. `copyable` adds Copy tracking ID;
+ * confirmation and Track Order): status, placed and delivery, then any rows
+ * the caller adds as children. Never payment state: the confirmation adds its
+ * own Cash on Delivery row; Track Order shows none. `copyable` adds Copy tracking ID;
  * `headingRef` lets the caller move focus to the heading.
  */
 export function OrderOverview({ order, copyable = false, headingRef, children }) {
@@ -101,10 +102,6 @@ export function OrderOverview({ order, copyable = false, headingRef, children })
         <div>
           <dt>Delivery</dt>
           <dd>{deliveryLabel(order.deliveryFeeCents)}</dd>
-        </div>
-        <div>
-          <dt>Payment</dt>
-          <dd>{CASH_ON_DELIVERY.label}</dd>
         </div>
         {children}
       </dl>

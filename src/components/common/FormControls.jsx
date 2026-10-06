@@ -5,7 +5,7 @@ import { useId, useLayoutEffect, useRef } from 'react'
    name, so keeping the message inside it would name the input
    "Email address Used for order updates." and then announce the same text
    again via aria-describedby. Association is by htmlFor/id only. */
-function FieldMessage({ id, error, helperText }) {
+export function FieldMessage({ id, error, helperText }) {
   const message = error || helperText
 
   return message ? (

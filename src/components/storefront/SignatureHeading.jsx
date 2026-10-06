@@ -4,7 +4,7 @@ import './signature-heading.css'
 /**
  * The storefront's signature heading: words in kd's script and signature
  * colour (the Home section titles). With `kd`, it opens with kd's own
- * signature artwork ("KD Recommendations", the cart's "KD would recommend");
+ * signature artwork ("KD Recommendations");
  * the artwork's alt keeps the heading's name readable. Size comes from where
  * it is used.
  */

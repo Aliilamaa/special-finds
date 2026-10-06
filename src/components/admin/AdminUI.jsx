@@ -2,6 +2,7 @@ import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'r
 import { useNavigate } from 'react-router-dom'
 import Badge from '../common/Badge.jsx'
 import Button from '../common/Button.jsx'
+import { FieldMessage } from '../common/FormControls.jsx'
 import { Modal } from '../common/Overlays.jsx'
 import Pagination from '../common/Pagination.jsx'
 import { formatPrice } from '../../utils/money.js'
@@ -126,9 +127,8 @@ export function FilterSelect({ label, value, onChange, options, showLabel = fals
 export const StatusBadge = ({ status }) => <Badge tone={STATUS[status].tone}>{STATUS[status].label}</Badge>
 
 /**
- * An amount in its money state: collected reads as earned, pending as
- * waiting, not collected is struck through. The row's status pill says the
- * same in words.
+ * An amount in its money state: paid reads as earned, reversed is struck
+ * through. The row's status pill says the same in words.
  */
 export const Money = ({ cents, state }) => <span className={`admin-money is-${state}`}>{formatPrice(cents)}</span>
 
@@ -250,10 +250,57 @@ export function EditButton({ name, onClick }) {
 }
 
 /**
- * The three-dot menu: a menu button, then a menu fixed to the viewport (so a
- * scrolling table or a dialog's body never clips it), measured once it
- * renders: it opens below the button and goes above only when it does not
- * fit below and above has more room; with room on neither side it scrolls.
+ * Places a popup fixed to the viewport (so a scrolling table or a dialog's
+ * body never clips it) by its trigger, from its real size, before it paints:
+ * below the trigger, above only when it does not fit below and above has
+ * more room; with room on neither side it scrolls. `stretch` makes it the
+ * trigger's width from its left edge (a select's list); otherwise it ends at
+ * the trigger's right edge (a menu).
+ */
+function placePopup(trigger, popup, stretch = false) {
+  const edge = 8
+  const gap = 4
+  const bounds = trigger.getBoundingClientRect()
+  if (stretch) popup.style.width = `${bounds.width}px`
+  const below = window.innerHeight - bounds.bottom - gap - edge
+  const above = bounds.top - gap - edge
+  const up = popup.offsetHeight > below && above > below
+  const height = Math.min(popup.offsetHeight, up ? above : below)
+  // Inside a sliding drawer (transformed), the drawer, not the viewport, places a fixed popup.
+  const host = trigger.closest('dialog')
+  const origin = host && getComputedStyle(host).transform !== 'none' ? host.getBoundingClientRect() : { left: 0, top: 0 }
+  const start = stretch ? bounds.left : bounds.right - popup.offsetWidth
+  const left = Math.max(edge, Math.min(start, window.innerWidth - popup.offsetWidth - edge))
+  popup.style.maxHeight = `${height}px`
+  popup.style.left = `${left - origin.left}px`
+  popup.style.top = `${(up ? bounds.top - gap - height : bounds.bottom + gap) - origin.top}px`
+}
+
+/** Closes an open popup on a press outside it and its trigger, on resizing, and on any scroll but its own. */
+function useDismiss(open, setOpen, triggerRef, popupRef) {
+  useEffect(() => {
+    if (!open) return undefined
+    function close(event) {
+      // A resize's target is the window, not a node: only a press is checked for where it landed.
+      const inside = event.type === 'pointerdown' && (popupRef.current?.contains(event.target) || triggerRef.current?.contains(event.target))
+      if (inside) return
+      // The popup's own scroll (a long list in a short window) keeps it open.
+      if (event.type === 'scroll' && popupRef.current?.contains(event.target)) return
+      setOpen(false)
+    }
+    document.addEventListener('pointerdown', close)
+    window.addEventListener('resize', close)
+    window.addEventListener('scroll', close, true)
+    return () => {
+      document.removeEventListener('pointerdown', close)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('scroll', close, true)
+    }
+  }, [open, setOpen, triggerRef, popupRef])
+}
+
+/**
+ * The three-dot menu: a menu button, then a menu placed by placePopup.
  * Opening focuses the first item; arrows, Home and End move; Escape closes
  * back to the button; Tab, a click outside, scrolling or resizing close it.
  * Items: { label, icon, onSelect, tone }. `tone` colours the item by what it
@@ -266,44 +313,12 @@ export function RowMenu({ label, items }) {
   const menuRef = useRef(null)
   const menuId = useId()
 
-  // Placed before it paints, from its real size.
   useLayoutEffect(() => {
-    const menu = menuRef.current
-    if (!open || !menu) return
-    const edge = 8
-    const gap = 4
-    const bounds = triggerRef.current.getBoundingClientRect()
-    const below = window.innerHeight - bounds.bottom - gap - edge
-    const above = bounds.top - gap - edge
-    const up = menu.offsetHeight > below && above > below
-    const height = Math.min(menu.offsetHeight, up ? above : below)
-    // Inside a sliding drawer (transformed), the drawer, not the viewport, places a fixed menu.
-    const host = triggerRef.current.closest('dialog')
-    const origin = host && getComputedStyle(host).transform !== 'none' ? host.getBoundingClientRect() : { left: 0, top: 0 }
-    const left = Math.max(edge, Math.min(bounds.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - edge))
-    menu.style.maxHeight = `${height}px`
-    menu.style.left = `${left - origin.left}px`
-    menu.style.top = `${(up ? bounds.top - gap - height : bounds.bottom + gap) - origin.top}px`
+    if (open && menuRef.current) placePopup(triggerRef.current, menuRef.current)
   }, [open])
-
+  useDismiss(open, setOpen, triggerRef, menuRef)
   useEffect(() => {
-    if (!open) return undefined
-    menuRef.current?.querySelector('[role="menuitem"]')?.focus({ preventScroll: true })
-    function close(event) {
-      const inside = menuRef.current?.contains(event.target) || triggerRef.current?.contains(event.target)
-      if (event.type === 'pointerdown' && inside) return
-      // The menu's own scroll (a long menu in a short window) keeps it open.
-      if (event.type === 'scroll' && menuRef.current?.contains(event.target)) return
-      setOpen(false)
-    }
-    document.addEventListener('pointerdown', close)
-    window.addEventListener('resize', close)
-    window.addEventListener('scroll', close, true)
-    return () => {
-      document.removeEventListener('pointerdown', close)
-      window.removeEventListener('resize', close)
-      window.removeEventListener('scroll', close, true)
-    }
+    if (open) menuRef.current?.querySelector('[role="menuitem"]')?.focus({ preventScroll: true })
   }, [open])
 
   function onKeyDown(event) {
@@ -362,6 +377,122 @@ export function RowMenu({ label, items }) {
         </div>
       )}
     </>
+  )
+}
+
+/**
+ * A select whose list is Admin's own, never the browser's: the closed box is
+ * a form control with the select chevron, the open list the row menu's panel,
+ * placed the same way (below unless it truly does not fit) at the box's
+ * width. A select-only combobox: focus stays on the box; Enter, Space or the
+ * arrows open the list at the chosen option; the arrows, Home and End move,
+ * Enter or Space picks; Escape closes it (not the dialog around it); Tab or a
+ * press outside closes it without picking. `options`: [{ value, label }].
+ */
+export function SelectMenu({ id, label, value, options, placeholder, onChange, error, helperText, required }) {
+  const [open, setOpen] = useState(false)
+  const [active, setActive] = useState(0)
+  const boxRef = useRef(null)
+  const listRef = useRef(null)
+  const listId = useId()
+  const messageId = error || helperText ? `${id}-message` : undefined
+  const chosen = options.findIndex((option) => option.value === value)
+
+  useLayoutEffect(() => {
+    if (open && listRef.current) placePopup(boxRef.current, listRef.current, true)
+  }, [open])
+  useDismiss(open, setOpen, boxRef, listRef)
+  // The active option stays in view when the list scrolls (a short window); only the list moves.
+  useLayoutEffect(() => {
+    const list = listRef.current
+    const option = list?.children[active]
+    if (!option) return
+    if (option.offsetTop < list.scrollTop) list.scrollTop = option.offsetTop
+    else if (option.offsetTop + option.offsetHeight > list.scrollTop + list.clientHeight) {
+      list.scrollTop = option.offsetTop + option.offsetHeight - list.clientHeight
+    }
+  }, [open, active])
+
+  function show() {
+    setActive(Math.max(chosen, 0))
+    setOpen(true)
+  }
+
+  function pick(index) {
+    onChange(options[index].value)
+    setOpen(false)
+    boxRef.current.focus()
+  }
+
+  function onKeyDown(event) {
+    const last = options.length - 1
+    const move = { ArrowDown: Math.min(active + 1, last), ArrowUp: Math.max(active - 1, 0), Home: 0, End: last }[event.key]
+    if (!open) {
+      if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) {
+        event.preventDefault()
+        show()
+      }
+    } else if (move !== undefined) {
+      event.preventDefault()
+      setActive(move)
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      pick(active)
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      setOpen(false)
+    } else if (event.key === 'Tab') {
+      setOpen(false)
+    }
+  }
+
+  return (
+    <div className="field">
+      <label className="field__label" htmlFor={id}>
+        {label}
+        {required && <span aria-hidden="true"> *</span>}
+      </label>
+      <button
+        ref={boxRef}
+        id={id}
+        className="field__control field__select admin-select"
+        type="button"
+        role="combobox"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        aria-activedescendant={open ? `${listId}-${active}` : undefined}
+        aria-required={required || undefined}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={messageId}
+        onClick={() => (open ? setOpen(false) : show())}
+        onKeyDown={onKeyDown}
+        // Space would click the box again on its way up.
+        onKeyUp={(event) => event.key === ' ' && event.preventDefault()}
+      >
+        {chosen >= 0 ? options[chosen].label : <span className="admin-select__placeholder">{placeholder}</span>}
+      </button>
+      {open && (
+        // The press stays off the list, so focus never leaves the box.
+        <ul ref={listRef} id={listId} className="admin-menu admin-select__list" role="listbox" aria-label={typeof label === 'string' ? label : undefined} onMouseDown={(event) => event.preventDefault()}>
+          {options.map((option, index) => (
+            <li
+              key={option.value}
+              id={`${listId}-${index}`}
+              className={`admin-menu__item admin-select__option${index === active ? ' is-active' : ''}`}
+              role="option"
+              aria-selected={index === chosen}
+              onPointerMove={() => setActive(index)}
+              onClick={() => pick(index)}
+            >
+              {option.label}
+              {index === chosen && <Icon name="check" size={16} />}
+            </li>
+          ))}
+        </ul>
+      )}
+      <FieldMessage id={messageId} error={error} helperText={helperText} />
+    </div>
   )
 }
 

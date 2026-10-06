@@ -147,10 +147,14 @@
   border-top: 0;
 }
 
-/* The shared signature heading (signature-heading.css), at drawer size. */
+/* A quiet section heading in the UI type (not kd's script), in the cart's
+   plum, the colour of its + buttons and links. */
 .cart-recs__title {
   margin-block-end: var(--space-md);
-  font-size: var(--font-size-xl);
+  color: var(--color-primary-dark);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-medium);
 }
 
 .cart-recs__list {

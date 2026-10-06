@@ -6,7 +6,6 @@ import { kdRecommendations } from '../../utils/catalog.js'
 import { formatPrice } from '../../utils/money.js'
 import Price from './Price.jsx'
 import QuantityStepper, { StepIcon } from './QuantityStepper.jsx'
-import SignatureHeading from './SignatureHeading.jsx'
 import './cart.css'
 
 /** "Luna Shoulder Bag, Rose" / "Strappy Heels, Rose, 38": names a line for AT. */
@@ -124,9 +123,9 @@ function CartRecommendations() {
 
   return (
     <section className="cart-recs" aria-labelledby={titleId}>
-      <SignatureHeading as="h3" kd className="cart-recs__title" id={titleId}>
+      <h3 className="cart-recs__title" id={titleId}>
         {cartKdTitle}
-      </SignatureHeading>
+      </h3>
       <ul className="cart-recs__list">
         {picks.map((product) => {
           const image = product.images?.[0]

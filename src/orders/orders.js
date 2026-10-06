@@ -13,12 +13,16 @@ export const ORDERS_STORAGE_KEY = 'special-finds:orders:v1'
 export const CASH_ON_DELIVERY = { id: 'cash-on-delivery', label: 'Cash on Delivery' }
 
 /**
- * Shopper-facing wording for internal order statuses. A new order is
- * "reserved" (the backend's status until the owner confirms it); later
- * statuses are added here once they are approved.
+ * Shopper-facing wording for internal order statuses (a new order is
+ * "reserved" until the owner confirms it). The order's status only: never
+ * its payment state, method or Whish details, which stay in Admin.
  */
 export const CUSTOMER_STATUS = {
-  reserved: 'Order received',
+  reserved: 'Pending confirmation',
+  confirmed: 'Confirmed',
+  out_for_delivery: 'Out for delivery',
+  delivery_failed: 'Delivery failed',
+  cancelled: 'Cancelled',
 }
 
 // Phone ---------------------------------------------------------------------

@@ -4,7 +4,7 @@
 // from Admin → Categories, the promotion from Store Details. The shapes below are what the UI reads, so the API
 // only has to supply the same fields.
 //
-// One catalogue feeds every surface: header categories, Home (New arrivals,
+// One catalogue feeds every surface: header categories, Home (Best Sellers,
 // brands, categories) and Shop. Do not add per-page product lists.
 //
 // Money is integer cents (USD): 4800 = $48. Never use floats for money.
@@ -136,10 +136,10 @@ function mockVariants({
 //   kdRecommendationOrder  kd's order for them, set beside the toggle
 //                   (ascending, unique). Not the catalogue order.
 //
-// Coverage: 8 new arrivals + 8 not; sale, "From", low stock and normal prices
+// Coverage: 8 best sellers + 8 not; sale, "From", low stock and normal prices
 // in both Bags and Shoes; brands spread so category → brand options differ
 // (Brand Three, Five, Six only in Shoes; Brand One, Four only in Bags).
-// Order matters for Home: it shows the first four new arrivals, chosen to
+// Order matters for Home: it shows the first four best sellers, chosen to
 // cover normal, sale, "From" and low-stock cards.
 export const MOCK_PRODUCTS = [
   {
@@ -153,7 +153,7 @@ export const MOCK_PRODUCTS = [
       { src: bag01, alt: 'Dusty rose leather shoulder bag with a curved top handle' },
     ],
     priceCents: 6800,
-    isNewArrival: true,
+    isBestSeller: true,
     ...mockVariants({
       groups: [colors('Rose', 'Ivory', 'Black')],
       priceCents: 6800,
@@ -173,7 +173,7 @@ export const MOCK_PRODUCTS = [
     ],
     priceCents: 6900,
     salePriceCents: 5500,
-    isNewArrival: true,
+    isBestSeller: true,
     ...mockVariants({
       groups: [colors('Rose', 'Ivory'), SIZES],
       priceCents: 6900,
@@ -194,7 +194,7 @@ export const MOCK_PRODUCTS = [
     ],
     priceCents: 7800,
     hasPriceRange: true,
-    isNewArrival: true,
+    isBestSeller: true,
     ...mockVariants({
       groups: [colors('Ivory', 'Blush'), SIZES],
       priceCents: 7800,
@@ -215,7 +215,7 @@ export const MOCK_PRODUCTS = [
     ],
     priceCents: 8900,
     isLowStock: true,
-    isNewArrival: true,
+    isBestSeller: true,
     ...mockVariants({
       groups: [colors('Rose', 'Black')],
       priceCents: 8900,
@@ -235,7 +235,7 @@ export const MOCK_PRODUCTS = [
       { src: bag02, alt: 'Rose leather tote bag with a hanging tag' },
     ],
     priceCents: 5900,
-    isNewArrival: true,
+    isBestSeller: true,
     ...mockVariants({
       groups: [colors('Rose', 'Taupe')],
       priceCents: 5900,
@@ -254,7 +254,7 @@ export const MOCK_PRODUCTS = [
     ],
     priceCents: 4500,
     salePriceCents: 3600,
-    isNewArrival: true,
+    isBestSeller: true,
     ...mockVariants({
       groups: [colors('Ivory', 'Black')],
       priceCents: 4500,
@@ -273,7 +273,7 @@ export const MOCK_PRODUCTS = [
       { src: shoe04, alt: 'Ivory and blush low-top leather sneaker' },
     ],
     priceCents: 7500,
-    isNewArrival: true,
+    isBestSeller: true,
     ...mockVariants({
       groups: [colors('Ivory', 'Blush'), SIZES],
       priceCents: 7500,
@@ -292,7 +292,7 @@ export const MOCK_PRODUCTS = [
       { src: shoe05, alt: 'Ivory pointed slingback flat' },
     ],
     priceCents: 5600,
-    isNewArrival: true,
+    isBestSeller: true,
     isKdRecommendation: true,
     kdRecommendationOrder: 4,
     ...mockVariants({
@@ -314,7 +314,7 @@ export const MOCK_PRODUCTS = [
     ],
     priceCents: 5400,
     salePriceCents: 4200,
-    isNewArrival: false,
+    isBestSeller: false,
     isKdRecommendation: true,
     kdRecommendationOrder: 1,
     ...mockVariants({
@@ -336,7 +336,7 @@ export const MOCK_PRODUCTS = [
     ],
     priceCents: 4800,
     hasPriceRange: true,
-    isNewArrival: false,
+    isBestSeller: false,
     ...mockVariants({
       groups: [colors('Blush', 'Taupe')],
       priceCents: 4800,
@@ -355,7 +355,7 @@ export const MOCK_PRODUCTS = [
       { src: bag03, alt: 'Small ivory crossbody bag with a flap and gold clasp' },
     ],
     priceCents: 3900,
-    isNewArrival: false,
+    isBestSeller: false,
     isKdRecommendation: true,
     kdRecommendationOrder: 5,
     ...mockVariants({
@@ -377,7 +377,7 @@ export const MOCK_PRODUCTS = [
     ],
     priceCents: 5200,
     isLowStock: true,
-    isNewArrival: false,
+    isBestSeller: false,
     isKdRecommendation: true,
     kdRecommendationOrder: 3,
     ...mockVariants({
@@ -398,7 +398,7 @@ export const MOCK_PRODUCTS = [
       { src: shoe01, alt: 'Rose ankle-strap block-heel sandal' },
     ],
     priceCents: 6200,
-    isNewArrival: false,
+    isBestSeller: false,
     isKdRecommendation: true,
     kdRecommendationOrder: 2,
     ...mockVariants({
@@ -420,7 +420,7 @@ export const MOCK_PRODUCTS = [
     ],
     priceCents: 3800,
     isLowStock: true,
-    isNewArrival: false,
+    isBestSeller: false,
     ...mockVariants({
       groups: [colors('Ivory'), SIZES],
       priceCents: 3800,
@@ -440,7 +440,7 @@ export const MOCK_PRODUCTS = [
       { src: shoe08, alt: 'Blush pointed flat with an ankle strap' },
     ],
     priceCents: 4900,
-    isNewArrival: false,
+    isBestSeller: false,
     ...mockVariants({
       groups: [colors('Blush', 'Black'), SIZES],
       priceCents: 4900,
@@ -460,7 +460,7 @@ export const MOCK_PRODUCTS = [
     ],
     priceCents: 7400,
     salePriceCents: 6100,
-    isNewArrival: false,
+    isBestSeller: false,
     isKdRecommendation: true,
     kdRecommendationOrder: 6,
     ...mockVariants({

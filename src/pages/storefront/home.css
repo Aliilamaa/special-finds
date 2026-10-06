@@ -39,7 +39,7 @@
   gap: var(--space-md);
 }
 
-/* Product rails (New arrivals, KD Recommendation): a carousel on native
+/* Product rails (Best Sellers, KD Recommendation): a carousel on native
    horizontal scrolling. Cards are exact
    fractions of the row (about 1.4 visible on phones, 3 on tablet, 4 on
    desktop) so paging by one width lands on a card edge; proximity snapping
@@ -230,7 +230,7 @@
 }
 
 /* Rail arrows: only rendered when the track can scroll; shown from desktop
-   (categories) or tablet (new arrivals) up, where touch swipe is not the
+   (categories) or tablet (best sellers) up, where touch swipe is not the
    main way in. */
 .home-rail__arrows {
   display: none;

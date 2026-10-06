@@ -101,7 +101,7 @@ function ProductDetail({ product, categoryIndex }) {
           <div className="pdp-heading">
             <div className="pdp-title">
               <h1 className="pdp-name">{product.name}</h1>
-              {product.isNewArrival && <Badge tone="new-arrival">New arrival</Badge>}
+              {product.isBestSeller && <Badge tone="best-seller">Best Seller</Badge>}
             </div>
             <p className="pdp-brand">
               <Link to={`/shop?brand=${product.brandSlug}`}>{product.brand}</Link>

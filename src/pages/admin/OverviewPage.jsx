@@ -1,18 +1,17 @@
 import { Link, useNavigate } from 'react-router-dom'
-import welcomeImage from '../../assets/mock/categories/bags.png'
-import { Icon } from '../../components/admin/AdminIcons.jsx'
 import { BarChart, Card, Donut, StatCard, StatusBadge, Thumb, Trend } from '../../components/admin/AdminUI.jsx'
 import { STATUS } from '../../components/admin/admin-helpers.js'
 import {
   ADMIN,
-  MOCK_ORDERS,
-  dailySeries,
-  inPeriod,
   inProgress,
   inventoryRows,
   revenueCents,
+  revenueSeries,
+  reversedIn,
   soldIn,
   topProducts,
+  totalOf,
+  useOrders,
 } from '../../data/mock-admin.js'
 import { inventoryLink, productName, useCatalog } from '../../data/mock-store.js'
 import { formatPrice } from '../../utils/money.js'
@@ -21,38 +20,32 @@ import { OrdersTable } from './OrdersPage.jsx'
 function OverviewPage() {
   const navigate = useNavigate()
   const { products } = useCatalog()
+  const orders = useOrders()
   const firstName = ADMIN.name.split(' ')[0]
 
-  const newOrders = MOCK_ORDERS.filter((order) => inPeriod(order.placedAt, 30)).length
-  const previousOrders = MOCK_ORDERS.filter((order) => inPeriod(order.placedAt, 30, true)).length
-  const active = MOCK_ORDERS.filter(inProgress)
-  const outForDelivery = active.filter((order) => order.status === 'out_for_delivery').length
-  const toCollect = active.reduce((sum, order) => sum + order.totalCents, 0)
-  const revenue = revenueCents(30)
-  const orderSeries = dailySeries(30, MOCK_ORDERS, (order) => order.placedAt)
-  const revenueSeries = dailySeries(30, MOCK_ORDERS, (order) => order.paidAt, (order) => order.totalCents)
+  // New orders: received and waiting for review. In progress: confirmed, not out for delivery yet.
+  const newOrders = orders.filter((order) => order.status === 'reserved').length
+  const confirmed = orders.filter(inProgress).length
+  const revenue = revenueCents(orders, 30)
+  const reversed = totalOf(reversedIn(orders, 30))
+  const moneySeries = revenueSeries(orders, 30)
   // From the live catalogue, so a stock adjustment shows here at once. Low
   // stock first (still sellable, worth restocking), then sold out. Rows and
   // "View all" open Inventory in the app (buttons: no address on hover).
   const stock = inventoryRows(products)
-  const alerts = [...stock.filter((row) => row.status === 'low_stock'), ...stock.filter((row) => row.status === 'out_of_stock')]
-  const top = topProducts(soldIn(30)).slice(0, 5)
+  const outOfStock = stock.filter((row) => row.status === 'out_of_stock')
+  const alerts = [...stock.filter((row) => row.status === 'low_stock'), ...outOfStock]
+  const top = topProducts(soldIn(orders, 30)).slice(0, 5)
 
   return (
     <div className="admin-page">
       <section className="ov-welcome" aria-labelledby="ov-title">
         <div className="ov-welcome__text">
           <h1 className="admin-title ov-welcome__title" id="ov-title">
-            Welcome back, <span className="ov-welcome__name">{firstName}</span>
+            Welcome back, {firstName}
           </h1>
           <p className="text-muted">Here’s a quick overview of your store.</p>
         </div>
-        <div className="ov-welcome__art" aria-hidden="true">
-          <img src={welcomeImage} alt="" />
-        </div>
-        <p className="ov-welcome__note" aria-hidden="true">
-          Handpicked for you, always <Icon name="heart" size={22} />
-        </p>
       </section>
 
       <section aria-labelledby="ov-stats-title">
@@ -60,34 +53,24 @@ function OverviewPage() {
           Store at a glance
         </h2>
         <ul className="admin-stats">
-          <StatCard
-            icon="orders"
-            label="New orders"
-            value={newOrders}
-            series={orderSeries.map(({ value }) => value)}
-            to="/admin/orders?period=30"
-          >
-            <Trend current={newOrders} previous={previousOrders} />
+          <StatCard icon="orders" label="New orders" value={newOrders} to="/admin/orders?status=reserved">
+            Waiting for your review
           </StatCard>
-          <StatCard icon="truck" label="Orders in progress" value={active.length} to="/admin/orders?status=in_progress">
-            {outForDelivery} out for delivery
+          <StatCard icon="truck" label="Orders in progress" value={confirmed} to="/admin/orders?status=in_progress">
+            {confirmed} confirmed {confirmed === 1 ? 'order' : 'orders'}
           </StatCard>
-          <StatCard
-            icon="cash"
-            label="Pending COD payments"
-            value={formatPrice(toCollect)}
-            to="/admin/transactions?status=pending"
-          >
-            To collect from {active.length} {active.length === 1 ? 'order' : 'orders'}
+          {/* Restock needed: Inventory's Out of stock rows (variants at 0), from the same live stock. */}
+          <StatCard icon="inventory" label="Restock needed" value={outOfStock.length} to="/admin/inventory?status=out_of_stock">
+            Out-of-stock variants
           </StatCard>
           <StatCard
             icon="revenue"
             label="Total revenue"
             value={formatPrice(revenue)}
-            series={revenueSeries.map(({ value }) => value)}
+            series={moneySeries.map(({ value }) => value)}
             to="/admin/revenue"
           >
-            <Trend current={revenue} previous={revenueCents(30, true)} />
+            <Trend current={revenue} previous={revenueCents(orders, 30, true)} />
           </StatCard>
         </ul>
       </section>
@@ -102,31 +85,31 @@ function OverviewPage() {
               </Link>
             }
           >
-            <OrdersTable orders={MOCK_ORDERS.slice(0, 5)} caption="Recent orders" />
+            <OrdersTable orders={orders.slice(0, 5)} caption="Recent orders" />
           </Card>
 
           <Card title="Revenue overview" action={<p className="admin-card__note">Last 30 days</p>}>
             <div className="ov-revenue">
               <div className="ov-revenue__total">
                 <p className="admin-figure">{formatPrice(revenue)}</p>
-                <p className="text-muted">Collected on delivery</p>
-                <Trend current={revenue} previous={revenueCents(30, true)} />
+                <p className="text-muted">Paid by COD as orders go out, or via Whish</p>
+                <Trend current={revenue} previous={revenueCents(orders, 30, true)} />
               </div>
               <Donut
-                label={`Cash on Delivery: ${formatPrice(revenue)} collected, ${formatPrice(toCollect)} pending collection`}
+                label={`Payments, last 30 days: ${formatPrice(revenue)} paid by COD or Whish, ${formatPrice(reversed)} COD reversed after failed deliveries`}
                 center={
                   <>
-                    <strong>{formatPrice(revenue + toCollect)}</strong>
-                    <span>COD total</span>
+                    <strong>{formatPrice(revenue)}</strong>
+                    <span>Revenue</span>
                   </>
                 }
                 parts={[
-                  { label: STATUS.collected.label, value: revenue, color: '--color-success' },
-                  { label: STATUS.pending.label, value: toCollect, color: '--color-warning' },
+                  { label: STATUS.paid.label, value: revenue, color: '--color-success' },
+                  { label: STATUS.reversed.label, value: reversed, color: '--color-error' },
                 ]}
               />
             </div>
-            <BarChart data={revenueSeries} label="Revenue collected per day, last 30 days" />
+            <BarChart data={moneySeries} label="Revenue per day, last 30 days" />
           </Card>
         </div>
 
@@ -166,7 +149,7 @@ function OverviewPage() {
           </Card>
 
           {/* Informational: units from the order lines of the last 30 days
-              (denied and failed deliveries left out), most first. Not links. */}
+              (cancelled orders and failed deliveries left out), most first. Not links. */}
           <Card title="Top selling products" action={<p className="admin-card__note">Last 30 days</p>}>
             {top.length === 0 ? (
               <p className="text-muted">No sales in the last 30 days.</p>

@@ -6,23 +6,54 @@
 // (a seeded random), dated relative to today, and made only of real catalogue
 // variants at their catalogue prices, snapshotted with checkout's own helpers.
 // Each order has an Admin number (#001, in the order they were placed) beside
-// the customer's tracking ID (SF-XXXXXX), which shoppers keep using. The
-// catalogue views below take the live catalogue (mock-store.js), never a copy.
+// the customer's tracking ID (SF-XXXXXX), which shoppers keep using. Orders
+// live in a session store, so Admin's status changes reach every reader (a
+// reload restores the mock). The catalogue views below take the live
+// catalogue (mock-store.js), never a copy.
+import { useSyncExternalStore } from 'react'
 import { resolveLines } from '../cart/cart.js'
 import { CASH_ON_DELIVERY, orderLineFrom, orderTotals } from '../orders/orders.js'
 import { indexCategories } from '../utils/catalog.js'
 import { formatPrice } from '../utils/money.js'
-import { productLifecycle, seedNotifications, variantSku } from './mock-store.js'
+import { createStore, productLifecycle, seedNotifications, showToast, variantSku } from './mock-store.js'
 import { MOCK_PRODUCTS } from './mock-storefront.js'
 
 /** The one Admin account (identity only; no auth yet). */
-export const ADMIN = { name: 'Ali Lamaa', role: 'Admin' }
+export const ADMIN = { name: 'Khadija Eldor', role: 'Admin' }
 
 /** Order statuses in their lifecycle order; words and tones live in admin-helpers.js (STATUS). */
-export const ORDER_STATUSES = ['reserved', 'confirmed', 'out_for_delivery', 'paid', 'delivery_failed', 'denied']
+export const ORDER_STATUSES = ['reserved', 'confirmed', 'out_for_delivery', 'delivery_failed', 'cancelled']
 
-/** Payment methods by id. Cash on Delivery only at launch. */
-export const PAYMENT_METHODS = { [CASH_ON_DELIVERY.id]: CASH_ON_DELIVERY.label }
+/**
+ * Payment is apart from the order's status. Each order carries:
+ * `paymentStatus` 'unpaid' | 'paid'; `paymentMethod`, Cash on Delivery
+ * (checkout's, the default) or Whish (a transfer Admin records, never offered
+ * at checkout or shown to shoppers); `whishPublicId` (Whish only); `paidAt`,
+ * when its money entered revenue; `reversedAt`, when a failed COD delivery
+ * gave it back (the order is unpaid again).
+ */
+export const WHISH = { id: 'whish', label: 'Whish' }
+
+/** Payment methods by id. */
+export const PAYMENT_METHODS = { [CASH_ON_DELIVERY.id]: CASH_ON_DELIVERY.label, [WHISH.id]: WHISH.label }
+
+const SHORT_METHOD = { [CASH_ON_DELIVERY.id]: 'COD', [WHISH.id]: 'Whish' }
+
+/** "Unpaid", "Paid · COD" or "Paid · Whish": an order's payment in Admin's words. */
+export const paymentLabel = (order) => (order.paymentStatus === 'paid' ? `Paid · ${SHORT_METHOD[order.paymentMethod]}` : 'Unpaid')
+
+/**
+ * What Admin can do with an order next, the move forward first. Pending
+ * confirmation: confirm or cancel. Confirmed: out for delivery, or, while
+ * unpaid, record a Whish payment ('whish'). Out for delivery: Delivery
+ * failed. Cancelled and Delivery failed end it.
+ */
+export function orderActions(order) {
+  if (order.status === 'reserved') return ['confirmed', 'cancelled']
+  if (order.status === 'confirmed') return order.paymentStatus === 'paid' ? ['out_for_delivery'] : ['out_for_delivery', 'whish']
+  if (order.status === 'out_for_delivery') return ['delivery_failed']
+  return []
+}
 
 // Generated orders ------------------------------------------------------------
 
@@ -58,18 +89,22 @@ const NOTES = ['Call before arriving', 'Leave it with the concierge', 'Please de
 const PREFIXES = ['3', '70', '71', '76', '78', '79', '81']
 const REF_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 
-/** Newer orders are still moving; older ones have mostly been paid. */
+/** Newer orders are still waiting on Admin; older ones went out for delivery (paid), a few failed or were cancelled. */
 function statusFor(ageDays) {
   const roll = random()
-  if (ageDays < 1) return roll < 0.75 ? 'reserved' : 'confirmed'
-  if (ageDays < 3) {
-    if (roll < 0.2) return 'reserved'
-    if (roll < 0.6) return 'confirmed'
-    return roll < 0.9 ? 'out_for_delivery' : 'denied'
+  if (ageDays < 2) return roll < 0.6 ? 'reserved' : 'confirmed'
+  if (ageDays < 4) {
+    if (roll < 0.15) return 'reserved'
+    if (roll < 0.5) return 'confirmed'
+    return roll < 0.9 ? 'out_for_delivery' : 'cancelled'
   }
-  if (ageDays < 5) return roll < 0.3 ? 'out_for_delivery' : roll < 0.88 ? 'paid' : 'delivery_failed'
-  return roll < 0.86 ? 'paid' : roll < 0.93 ? 'delivery_failed' : 'denied'
+  if (ageDays < 6) return roll < 0.88 ? 'out_for_delivery' : 'delivery_failed'
+  return roll < 0.86 ? 'out_for_delivery' : roll < 0.93 ? 'delivery_failed' : 'cancelled'
 }
+
+/** `hours` after `from`, or halfway to now when now comes sooner: every step stays in the past. */
+const after = (from, hours) => Math.min(from + hours * 36e5, from + (NOW - from) / 2)
+const iso = (time) => (time ? new Date(time).toISOString() : null)
 
 function mockOrders(days) {
   const inStock = MOCK_PRODUCTS.flatMap((product) =>
@@ -95,14 +130,18 @@ function mockOrders(days) {
       while (references.has(reference))
       references.add(reference)
       const status = statusFor(age)
-      const paidAt =
-        status === 'paid' ? Math.min(placed + (20 + Math.floor(random() * 40)) * 3600000, NOW - 3600000) : null
+      // When each step happened: confirmed within hours, out the next day or so, a failure hours later.
+      const confirmed = ['confirmed', 'out_for_delivery', 'delivery_failed'].includes(status) ? after(placed, 1 + random() * 5) : null
+      const dispatched = ['out_for_delivery', 'delivery_failed'].includes(status) ? after(confirmed, 12 + random() * 30) : null
       orders.push({
         reference,
         placedAt: new Date(placed).toISOString(),
         status,
         paymentMethod: CASH_ON_DELIVERY.id,
-        paidAt: paidAt && new Date(paidAt).toISOString(),
+        confirmedAt: iso(confirmed),
+        dispatchedAt: iso(dispatched),
+        failedAt: iso(status === 'delivery_failed' && after(dispatched, 6)),
+        cancelledAt: iso(status === 'cancelled' && after(placed, 3)),
         contact: {
           name,
           email: `${first}.${last[0]}@example.com`.toLowerCase(),
@@ -119,16 +158,96 @@ function mockOrders(days) {
   orders.sort((a, b) => a.placedAt.localeCompare(b.placedAt)).forEach((order, index) => {
     order.number = index + 1
   })
-  return orders.reverse()
+  // Newest first. Payments, so every case shows: COD paid as the order went out (reversed if that
+  // delivery failed); the newest confirmed order, the newest failed delivery and every fourth order out
+  // for delivery were paid via Whish instead.
+  const newest = orders.reverse()
+  const whish = new Set([
+    newest.find((order) => order.status === 'confirmed'),
+    newest.find((order) => order.status === 'delivery_failed'),
+    ...newest.filter((order) => order.status === 'out_for_delivery' && order.number % 4 === 0),
+  ])
+  return newest.map((order) => withPayment(order, whish.has(order)))
+}
+
+/** A seeded order's payment (`whish`: paid by a Whish transfer after it was confirmed). */
+function withPayment(order, whish) {
+  if (whish) {
+    const confirmed = Date.parse(order.confirmedAt)
+    const paid = order.dispatchedAt ? (confirmed + Date.parse(order.dispatchedAt)) / 2 : after(confirmed, 2)
+    // A mock Public ID, unique per order (never a real one).
+    const publicId = String(10000000 + ((order.number * 7919) % 90000000))
+    return { ...order, paymentStatus: 'paid', paymentMethod: WHISH.id, whishPublicId: publicId, paidAt: iso(paid) }
+  }
+  if (!order.dispatchedAt) return { ...order, paymentStatus: 'unpaid' }
+  const failed = order.status === 'delivery_failed'
+  return { ...order, paymentStatus: failed ? 'unpaid' : 'paid', paidAt: order.dispatchedAt, reversedAt: failed ? order.failedAt : null }
 }
 
 /** Newest first. Sixty days, so every 30-day figure has a previous period. */
-export const MOCK_ORDERS = mockOrders(60)
+const orders = createStore(mockOrders(60))
+
+/** Every order, newest first; a status change re-renders every reader. */
+export const useOrders = () => useSyncExternalStore(orders.subscribe, orders.get)
 
 /** "#001": the Admin's number for an order (shoppers see its SF- tracking ID). */
 export const formatOrderNumber = (number) => `#${String(number).padStart(3, '0')}`
 
-export const orderByNumber = (number) => MOCK_ORDERS.find((order) => order.number === Number(number)) ?? null
+export const orderByNumber = (list, number) => list.find((order) => order.number === Number(number)) ?? null
+
+const STAMPS = { confirmed: 'confirmedAt', out_for_delivery: 'dispatchedAt', delivery_failed: 'failedAt', cancelled: 'cancelledAt' }
+
+function updateOrder(order, changes) {
+  orders.set((list) => list.map((item) => (item === order ? { ...item, ...changes } : item)))
+}
+
+/**
+ * Moves an order to `status` when orderActions allows it (anything else is
+ * refused) and notes when. Out for delivery while unpaid is the COD path: it
+ * is paid by COD at that moment and enters revenue. Delivery failed gives a
+ * COD payment back (the order is unpaid again, out of revenue); a Whish
+ * payment stays paid and counted: Special Finds does not refund it.
+ */
+export function moveOrder(number, status) {
+  const order = orderByNumber(orders.get(), number)
+  if (!order || status === 'whish' || !orderActions(order).includes(status)) return
+  const at = new Date().toISOString()
+  const cod = order.paymentMethod !== WHISH.id
+  const changes = { status, [STAMPS[status]]: at }
+  let note = ''
+  if (status === 'out_for_delivery' && order.paymentStatus !== 'paid') {
+    Object.assign(changes, { paymentStatus: 'paid', paymentMethod: CASH_ON_DELIVERY.id, paidAt: at })
+    note = ' and paid by COD'
+  }
+  if (status === 'delivery_failed') {
+    if (cod) Object.assign(changes, { paymentStatus: 'unpaid', reversedAt: at })
+    note = cod ? ': its COD payment was reversed' : ': its Whish payment stays recorded'
+  }
+  updateOrder(order, changes)
+  const done = { confirmed: 'confirmed', cancelled: 'cancelled', out_for_delivery: 'is out for delivery', delivery_failed: 'marked Delivery failed' }
+  showToast(`Order ${formatOrderNumber(order.number)} ${done[status]}${note}.`)
+}
+
+/** Why a Whish Public ID can't be recorded ('' when it can): it is required, and once per session. */
+export function whishIdProblem(list, value) {
+  const id = value.trim()
+  if (!id) return 'Enter the Whish Public ID.'
+  const used = list.find((order) => order.whishPublicId === id)
+  return used ? `This Public ID is already recorded on order ${formatOrderNumber(used.number)}.` : ''
+}
+
+/**
+ * Mark as paid via Whish: a confirmed, unpaid order is paid by Whish (its
+ * Public ID kept as entered, trimmed) and enters revenue now. It stays
+ * Confirmed; going out for delivery later adds nothing more.
+ */
+export function recordWhishPayment(number, value) {
+  const order = orderByNumber(orders.get(), number)
+  if (!order || !orderActions(order).includes('whish') || whishIdProblem(orders.get(), value)) return false
+  updateOrder(order, { paymentStatus: 'paid', paymentMethod: WHISH.id, whishPublicId: value.trim(), paidAt: new Date().toISOString() })
+  showToast('Whish payment recorded.')
+  return true
+}
 
 /** "Sarah Haddad" -> "Sarah H." for lists; the full name shows in details. */
 export function shortName(name) {
@@ -138,8 +257,21 @@ export function shortName(name) {
 
 export const itemCount = (order) => order.lines.reduce((sum, line) => sum + line.quantity, 0)
 
-/** Confirmed or out for delivery: accepted, cash not collected yet. */
-export const inProgress = (order) => order.status === 'confirmed' || order.status === 'out_for_delivery'
+/** In progress: confirmed, not out for delivery yet. */
+export const inProgress = (order) => order.status === 'confirmed'
+
+/**
+ * Reserved: units of one variant (an Inventory row id, "productId::variantId",
+ * as order lines are keyed) in orders that have not gone out for delivery:
+ * pending confirmation or confirmed. Informational: the mock never takes
+ * them off the stock on hand.
+ */
+export const reservedUnits = (list, rowId) =>
+  list
+    .filter((order) => order.status === 'reserved' || order.status === 'confirmed')
+    .flatMap((order) => order.lines)
+    .filter((line) => line.id === rowId)
+    .reduce((sum, line) => sum + line.quantity, 0)
 
 // Periods ------------------------------------------------------------------------
 
@@ -179,15 +311,35 @@ export function dailySeries(days, orders, at, valueOf = () => 1) {
   return buckets
 }
 
-/** Cash collected (paid orders) in the period. */
-export const revenueCents = (days, previous = false) =>
-  MOCK_ORDERS.filter((order) => inPeriod(order.paidAt, days, previous)).reduce((sum, order) => sum + order.totalCents, 0)
+// Money -------------------------------------------------------------------------------
+// Revenue is every paid order, counted from the moment it was paid (`paidAt`).
+// COD: paid as the order goes out for delivery (the delivery company pays the
+// shop then); if that delivery fails the shop pays it back, so it leaves
+// revenue (reversed). Whish: paid when Admin records the transfer, and kept
+// through Out for delivery and even Delivery failed (no refunds). Unpaid and
+// cancelled orders never count.
 
-/** Orders placed in the period that still stand: not denied, delivery not failed. */
-export const soldIn = (days) =>
-  MOCK_ORDERS.filter(
-    (order) => inPeriod(order.placedAt, days) && order.status !== 'denied' && order.status !== 'delivery_failed',
-  )
+export const isPaid = (order) => order.paymentStatus === 'paid'
+export const isReversed = (order) => Boolean(order.reversedAt)
+export const totalOf = (list) => list.reduce((sum, order) => sum + order.totalCents, 0)
+
+/** Paid orders whose money arrived in the period. */
+export const paidIn = (list, days, previous = false) =>
+  list.filter((order) => isPaid(order) && inPeriod(order.paidAt, days, previous))
+
+/** Revenue: what paid orders brought in during the period, reversed COD payments already taken out. */
+export const revenueCents = (list, days, previous = false) => totalOf(paidIn(list, days, previous))
+
+/** COD payments reversed in the period (failed deliveries): out of revenue. */
+export const reversedIn = (list, days) => list.filter((order) => isReversed(order) && inPeriod(order.reversedAt, days))
+
+/** Revenue per day, by the day each paid order was paid. */
+export const revenueSeries = (list, days) =>
+  dailySeries(days, list, (order) => isPaid(order) && order.paidAt, (order) => order.totalCents)
+
+/** Orders placed in the period that still stand: not cancelled, delivery not failed. */
+export const soldIn = (list, days) =>
+  list.filter((order) => inPeriod(order.placedAt, days) && order.status !== 'cancelled' && order.status !== 'delivery_failed')
 
 /** Units and revenue per product across `orders`, best sellers first. */
 export function topProducts(orders) {
@@ -207,7 +359,7 @@ export function topProducts(orders) {
 
 /** New-order notifications: orders from the last three days; unread while unconfirmed. */
 seedNotifications(
-  MOCK_ORDERS.filter((order) => NOW - Date.parse(order.placedAt) < 3 * DAY).map((order) => {
+  orders.get().filter((order) => NOW - Date.parse(order.placedAt) < 3 * DAY).map((order) => {
     const count = itemCount(order)
     return {
       id: `order-${order.number}`,
@@ -222,24 +374,25 @@ seedNotifications(
 )
 
 /**
- * Cash on Delivery money per order, once the order is accepted: collected
- * (paid), pending collection (confirmed or out for delivery), or not
- * collected (delivery failed). Denied and unconfirmed orders never owed money.
+ * One transaction per payment, newest first, its state read from the order:
+ * Paid (dated when paid: COD as it went out for delivery, Whish when
+ * recorded) or Reversed (a failed COD delivery, dated then). A Whish order
+ * going out later is the same payment, never a second one. Numbered in the
+ * order the money arrived, so a new one never renumbers the others.
  */
-const MONEY_STATE = { paid: 'collected', confirmed: 'pending', out_for_delivery: 'pending', delivery_failed: 'not_collected' }
-
-export const TRANSACTIONS = MOCK_ORDERS.filter((order) => MONEY_STATE[order.status])
-  .map((order) => ({ order, at: order.paidAt ?? order.placedAt }))
-  .sort((a, b) => a.at.localeCompare(b.at))
-  .map(({ order, at }, index) => ({
-    id: `TR-${String(index + 1).padStart(4, '0')}`,
-    orderNumber: order.number,
-    method: order.paymentMethod,
-    amountCents: order.totalCents,
-    status: MONEY_STATE[order.status],
-    at,
-  }))
-  .reverse()
+export const transactionsOf = (list) =>
+  list
+    .filter((order) => order.paidAt)
+    .sort((a, b) => a.paidAt.localeCompare(b.paidAt))
+    .map((order, index) => ({
+      id: `TR-${String(index + 1).padStart(4, '0')}`,
+      orderNumber: order.number,
+      method: order.paymentMethod,
+      amountCents: order.totalCents,
+      status: isReversed(order) ? 'reversed' : 'paid',
+      at: order.reversedAt ?? order.paidAt,
+    }))
+    .sort((a, b) => b.at.localeCompare(a.at))
 
 // Catalogue views: functions of the live catalogue ----------------------------------------
 

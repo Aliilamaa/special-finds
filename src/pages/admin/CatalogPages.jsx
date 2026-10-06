@@ -10,6 +10,7 @@ import {
   PageHeading,
   RowMenu,
   SearchField,
+  SelectMenu,
   StatusBadge,
   TableFooter,
   TableScroll,
@@ -30,8 +31,10 @@ import {
   inventoryRows,
   productStatus,
   stockHistory,
+  reservedUnits,
   stockStatus,
   totalStock,
+  useOrders,
 } from '../../data/mock-admin.js'
 import {
   IMAGE_TYPES,
@@ -49,7 +52,6 @@ import {
   uploadImage,
   useCatalog,
 } from '../../data/mock-store.js'
-import { effectivePriceCents } from '../../utils/catalog.js'
 
 // Catalog (Phase 3, mock): Products, Categories, Brands and Inventory read
 // and edit the one session catalogue the storefront shows (mock-store.js).
@@ -66,19 +68,6 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`
 
 // Products -------------------------------------------------------------------------------
 
-const SORTS = [
-  { value: 'default', label: 'Catalogue order' },
-  { value: 'name', label: 'Name A–Z' },
-  { value: 'price-asc', label: 'Price: Low to High' },
-  { value: 'price-desc', label: 'Price: High to Low' },
-  { value: 'stock', label: 'Stock: Low to High' },
-]
-const SORTERS = {
-  name: (a, b) => productName(a).localeCompare(productName(b)),
-  'price-asc': (a, b) => effectivePriceCents(a) - effectivePriceCents(b),
-  'price-desc': (a, b) => effectivePriceCents(b) - effectivePriceCents(a),
-  stock: (a, b) => totalStock(a) - totalStock(b),
-}
 const PRODUCT_STATUS_OPTIONS = [
   { value: '', label: 'All statuses' },
   ...['active', 'low_stock', 'out_of_stock', 'draft', 'archived'].map((value) => ({ value, label: STATUS[value].label })),
@@ -87,7 +76,7 @@ const PRODUCT_STATUS_OPTIONS = [
 /**
  * The filters live in the address, so the editor's Back to Products returns
  * to the list as it was left; Clear all filters drops search, category and
- * status at once (the sort stays: it orders the list, it does not narrow it).
+ * status at once. The list keeps catalogue order (newest products first).
  * Each row's one action is Edit.
  */
 export function ProductsPage() {
@@ -97,7 +86,6 @@ export function ProductsPage() {
   const [query, setQuery] = useQueryParam('q')
   const [category, setCategory] = useQueryParam('category')
   const [status, setStatus] = useQueryParam('status')
-  const [sort, setSort] = useQueryParam('sort', 'default')
 
   const text = query.trim().toLowerCase()
   const results = products.filter(
@@ -106,8 +94,7 @@ export function ProductsPage() {
       (!status || productStatus(product) === status) &&
       (!text || `${productName(product)} ${product.brand}`.toLowerCase().includes(text)),
   )
-  if (SORTERS[sort]) results.sort(SORTERS[sort])
-  const paged = usePaged(results, `${query}|${category}|${status}|${sort}`)
+  const paged = usePaged(results, `${query}|${category}|${status}`)
 
   function clearFilters(event) {
     // The button leaves with the filters: the search box takes the focus.
@@ -132,7 +119,6 @@ export function ProductsPage() {
           <SearchField label="Search products" placeholder="Search by product or brand" value={query} onChange={setQuery} />
           <FilterSelect label="Category" value={category} onChange={setCategory} options={categoryOptions(categories)} />
           <FilterSelect label="Status" value={status} onChange={setStatus} options={PRODUCT_STATUS_OPTIONS} />
-          <FilterSelect label="Sort" value={sort} onChange={setSort} options={SORTS} />
           {(query || category || status) && (
             <button className="admin-clear" type="button" onClick={clearFilters}>
               Clear all filters
@@ -170,9 +156,9 @@ export function ProductsPage() {
                         <span className="admin-item__text">
                           <span className="admin-item__name">
                             {productName(product)}
-                            {product.isNewArrival && (
-                              <Badge tone="new-arrival" className="admin-item__badge">
-                                New Arrival
+                            {product.isBestSeller && (
+                              <Badge tone="best-seller" className="admin-item__badge">
+                                Best Seller
                               </Badge>
                             )}
                           </span>
@@ -895,14 +881,22 @@ export function BrandsPage() {
 
 // Inventory ------------------------------------------------------------------------------
 
-/** What moved stock, as history names it: Adjust, product editor saves (manual), and the sample entries' reasons. */
+/** Adjust inventory's reasons, in its Reason list. */
+const ADJUST_REASONS = [
+  { value: 'received', label: 'New stock received' },
+  { value: 'damaged', label: 'Damaged item' },
+  { value: 'lost', label: 'Lost item' },
+  { value: 'correction', label: 'Inventory correction' },
+  { value: 'other', label: 'Other' },
+]
+
+/** What moved stock, as history names it: Adjust's reasons (the product editor's Stock field logs a correction), then older ones. */
 const REASONS = {
+  ...Object.fromEntries(ADJUST_REASONS.map(({ value, label }) => [value, label])),
   adjustment: 'Stock adjustment',
   manual: 'Manual correction',
   restock: 'Restock',
   'sale-correction': 'Sale correction',
-  damaged: 'Damaged',
-  lost: 'Lost',
   returned: 'Returned',
 }
 const reasonLabel = (value) => REASONS[value] ?? value
@@ -1040,104 +1034,108 @@ function StockHistory({ row, stockLog }) {
   )
 }
 
+/** "Luna Shoulder Bag / Rose", or the product's name when it has no options: what the Adjust title names. */
+const variantName = (row) =>
+  Object.keys(row.variant.options).length ? `${productName(row.product)} / ${row.options}` : productName(row.product)
+
 /**
- * A signed change to one variant's stock. Adding applies at once; deducting
- * first asks why in a small dialog, where the reason is optional (kept in the
- * stock history only when written). Either way the panel closes and the toast
+ * Adjust inventory (after Cosmic Beauty), in this one dialog: the variant's
+ * On hand and Reserved, a signed quantity change, its reason (Admin's own
+ * list, never the browser's) and an optional note. Apply adjustment changes
+ * the one shared stock (never below zero: refused, not clamped), logs it in
+ * the variant's history (the note only when written) and closes; the toast
  * confirms.
  */
-function AdjustStockForm({ row, onDone }) {
+function AdjustStockForm({ row, reserved, onDone }) {
   const [change, setChange] = useState('')
-  const [error, setError] = useState('')
-  const [deducting, setDeducting] = useState(false)
+  const [reason, setReason] = useState('')
   const [note, setNote] = useState('')
+  const [errors, setErrors] = useState({})
   const parsed = /^[+-]?\d+$/.test(change.trim()) ? Number(change.trim()) : null
   const result = parsed === null ? null : row.stock + parsed
   useFocusOnOpen('adjust-change')
-  useFocusOnOpen('adjust-note', deducting)
 
   function submit(event) {
     event.preventDefault()
-    let message = ''
-    if (parsed === null || parsed === 0) message = 'Enter a whole number other than zero, like 5 or -2.'
-    else if (result < 0) message = `That would leave ${result} in stock. Stock cannot go below zero (${row.stock} on hand).`
-    setError(message)
-    if (message) {
-      document.getElementById('adjust-change')?.focus()
+    const found = {}
+    if (parsed === null || parsed === 0) found.change = 'Enter a whole number other than zero, like +5 or -2.'
+    else if (result < 0) found.change = `That would leave ${result}: stock cannot go below 0 (${row.stock} on hand).`
+    if (!reason) found.reason = 'Choose a reason.'
+    setErrors(found)
+    const first = Object.keys(found)[0]
+    if (first) {
+      document.getElementById(`adjust-${first}`)?.focus()
       return
     }
-    if (parsed < 0) setDeducting(true)
-    else apply()
-  }
-
-  function apply(text = '') {
-    adjustStock(row.product.id, row.variant.id, parsed, text.trim() || undefined)
-    onDone()
+    if (adjustStock(row.product.id, row.variant.id, parsed, reason, note.trim() || undefined)) onDone()
   }
 
   return (
-    <>
-      <form id="adjust-form" className="admin-fields" onSubmit={submit} noValidate>
-        <VariantFacts row={row} />
-        <Input
-          id="adjust-change"
-          label="Quantity change"
-          value={change}
-          inputMode="numeric"
-          placeholder="e.g. 5 or -2"
-          error={error}
-          helperText="A positive number adds stock; a negative one deducts it."
-          onChange={(event) => {
-            setChange(event.target.value)
-            setError('')
-          }}
-          required
-        />
-        <p className="admin-adjust__result" aria-live="polite">
-          Resulting stock: <strong>{result === null ? '—' : `${row.stock} → ${result}`}</strong>
-          {result !== null && result < 0 && <span className="admin-adjust__warn"> (below zero, not allowed)</span>}
-        </p>
-      </form>
-
-      <Modal
-        className="admin-modal admin-form-dialog admin-reason-dialog"
-        open={deducting}
-        onClose={() => setDeducting(false)}
-        title="Reason for deduction"
-        actions={
+    <form id="adjust-form" className="admin-fields" onSubmit={submit} noValidate>
+      <dl className="admin-adjust__stock">
+        <div>
+          <dt>On hand</dt>
+          <dd>{row.stock}</dd>
+        </div>
+        <div>
+          <dt>Reserved</dt>
+          <dd>{reserved}</dd>
+        </div>
+      </dl>
+      <Input
+        id="adjust-change"
+        label="Signed quantity change"
+        value={change}
+        placeholder="e.g. +5 or -2"
+        autoComplete="off"
+        error={errors.change}
+        helperText={
+          result === null
+            ? 'A positive number adds stock; a negative one deducts it.'
+            : result < 0
+              ? `Resulting stock: ${result}. Stock cannot go below 0.`
+              : `Resulting stock: ${row.stock} → ${result}`
+        }
+        onChange={(event) => {
+          setChange(event.target.value)
+          setErrors({ ...errors, change: '' })
+        }}
+        required
+      />
+      <SelectMenu
+        id="adjust-reason"
+        label="Reason"
+        value={reason}
+        options={ADJUST_REASONS}
+        placeholder="Choose a reason"
+        error={errors.reason}
+        onChange={(value) => {
+          setReason(value)
+          setErrors({ ...errors, reason: '' })
+        }}
+        required
+      />
+      <Textarea
+        id="adjust-note"
+        label={
           <>
-            <Button variant="secondary" onClick={() => setDeducting(false)}>
-              Cancel
-            </Button>
-            <Button onClick={() => apply(note)}>Confirm deduction</Button>
+            Note <span className="field__optional">(optional)</span>
           </>
         }
-      >
-        <div className="admin-fields">
-          <p className="admin-adjust__result">
-            Deducting {parsed === null ? 0 : Math.abs(parsed)} from {productName(row.product)}, {row.options}:{' '}
-            <strong>{result === null ? '—' : `${row.stock} → ${result}`}</strong>
-          </p>
-          <Textarea
-            id="adjust-note"
-            label={
-              <>
-                Reason <span className="field__optional">(optional)</span>
-              </>
-            }
-            value={note}
-            maxLength={200}
-            placeholder="e.g. Damaged in storage"
-            helperText="Kept with this change in the variant’s stock history."
-            onChange={(event) => setNote(event.target.value)}
-          />
-        </div>
-      </Modal>
-    </>
+        value={note}
+        maxLength={200}
+        placeholder="e.g. Supplier delivery reference, or how it was damaged"
+        helperText="Kept with this change in the variant’s stock history."
+        onChange={(event) => setNote(event.target.value)}
+      />
+    </form>
   )
 }
 
-/** "Low or out of stock" first: Overview's Inventory alerts open on it (?status=alerts). */
+/**
+ * "Low or out of stock" first: Overview's Inventory alerts open on it
+ * (?status=alerts); its Restock needed opens Out of stock.
+ */
 const STOCK_FILTERS = {
   alerts: { label: 'Low or out of stock', test: (row) => row.status !== 'in_stock' },
   ...Object.fromEntries(
@@ -1153,9 +1151,9 @@ const stockOptions = (rows) => [
 ]
 
 const PANELS = {
-  threshold: { title: 'Low-stock threshold', form: 'threshold-form', submit: 'Save threshold' },
-  history: { title: 'Stock history' },
-  adjust: { title: 'Adjust stock', form: 'adjust-form', submit: 'Save adjustment' },
+  threshold: { title: () => 'Low-stock threshold', form: 'threshold-form', submit: 'Save threshold' },
+  history: { title: () => 'Stock history' },
+  adjust: { title: (row) => `Adjust inventory: ${variantName(row)}, SKU ${row.sku}`, form: 'adjust-form', submit: 'Apply adjustment' },
 }
 
 /**
@@ -1165,6 +1163,7 @@ const PANELS = {
  */
 export function InventoryPage() {
   const { products, categories, stockLog } = useCatalog()
+  const orders = useOrders()
   const [query, setQuery] = useQueryParam('q')
   const [category, setCategory] = useQueryParam('category')
   const [status, setStatus] = useQueryParam('status')
@@ -1265,10 +1264,10 @@ export function InventoryPage() {
       </Card>
 
       <Modal
-        className="admin-modal"
+        className={`admin-modal${panel?.kind === 'adjust' ? ' admin-adjust-dialog' : ''}`}
         open={Boolean(panel)}
         onClose={close}
-        title={shown?.title ?? 'Inventory'}
+        title={row ? shown.title(row) : 'Inventory'}
         actions={
           shown?.form ? (
             <>
@@ -1288,7 +1287,7 @@ export function InventoryPage() {
       >
         {row && panel.kind === 'threshold' && <ThresholdForm key={row.id} row={row} onDone={close} />}
         {row && panel.kind === 'history' && <StockHistory row={row} stockLog={stockLog} />}
-        {row && panel.kind === 'adjust' && <AdjustStockForm key={row.id} row={row} onDone={close} />}
+        {row && panel.kind === 'adjust' && <AdjustStockForm key={row.id} row={row} reserved={reservedUnits(orders, row.id)} onDone={close} />}
       </Modal>
     </div>
   )

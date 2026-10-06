@@ -278,7 +278,12 @@ export function OrderConfirmationPage() {
         <p className="text-muted">Your Cash on Delivery order has been received.</p>
       </header>
 
-      <OrderOverview order={order} copyable />
+      <OrderOverview order={order} copyable>
+        <div>
+          <dt>Payment</dt>
+          <dd>{CASH_ON_DELIVERY.label}</dd>
+        </div>
+      </OrderOverview>
       <OrderSummary order={order} />
 
       <div className="confirmation__actions">

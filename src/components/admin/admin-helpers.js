@@ -17,15 +17,16 @@ export const STATUS = {
   in_stock: { label: 'In stock', tone: 'success' },
   low_stock: { label: 'Low stock', tone: 'warning' },
   out_of_stock: { label: 'Out of stock', tone: 'error' },
+  // Orders (their lifecycle: ORDER_STATUSES in mock-admin.js).
   reserved: { label: 'Pending confirmation', tone: 'warning' },
   confirmed: { label: 'Confirmed', tone: 'info' },
-  out_for_delivery: { label: 'Out for delivery', tone: 'info' },
-  paid: { label: 'Paid', tone: 'success' },
+  out_for_delivery: { label: 'Out for delivery', tone: 'success' },
   delivery_failed: { label: 'Delivery failed', tone: 'error' },
-  denied: { label: 'Denied', tone: 'neutral' },
-  collected: { label: 'Collected', tone: 'success' },
-  pending: { label: 'Pending collection', tone: 'warning' },
-  not_collected: { label: 'Not collected', tone: 'error' },
+  cancelled: { label: 'Cancelled', tone: 'neutral' },
+  // Money, read from the order's status (never an order status of its own): out for delivery is paid,
+  // a failed delivery reverses it.
+  paid: { label: 'Paid', tone: 'success' },
+  reversed: { label: 'Reversed', tone: 'error' },
 }
 
 // Admin reads times on a 12-hour clock ("2:43 PM") everywhere.

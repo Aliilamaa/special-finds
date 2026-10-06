@@ -18,7 +18,7 @@ function ProductCard({ product }) {
     priceCents,
     salePriceCents,
     hasPriceRange,
-    isNewArrival,
+    isBestSeller,
     isLowStock,
   } = product
   const image = images?.[0]
@@ -79,9 +79,9 @@ function ProductCard({ product }) {
         Add to Cart<span className="visually-hidden">, {name}</span>
       </Link>
 
-      {isNewArrival && (
-        <Badge className="product-card__badge" tone="new-arrival">
-          New arrival
+      {isBestSeller && (
+        <Badge className="product-card__badge" tone="best-seller">
+          Best Seller
         </Badge>
       )}
     </article>

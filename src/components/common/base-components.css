@@ -370,9 +370,9 @@
   color: var(--color-error);
 }
 
-.badge--new-arrival {
-  background: var(--color-new-arrival-soft);
-  color: var(--color-new-arrival);
+.badge--best-seller {
+  background: var(--color-best-seller-soft);
+  color: var(--color-best-seller);
 }
 
 .dialog {

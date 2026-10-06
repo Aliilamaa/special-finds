@@ -1,5 +1,5 @@
-/* The signature heading system: Home section titles, "KD Recommendations"
-   and the cart's "KD would recommend". kd's script in the signature colour,
+/* The signature heading system: Home section titles and "KD
+   Recommendations". kd's script in the signature colour,
    no box. The KD artwork is sized in em, so it scales with the text and sits
    on its baseline. Font size comes from the context. */
 .signature-heading {

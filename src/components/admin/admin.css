@@ -447,24 +447,19 @@
   }
 }
 
-/* Money in its state (the row's pill says it in words): collected in the
-   success ink, pending in the warning ink, not collected struck through. */
+/* Money in its state (the row's pill says it in words): paid in the success
+   ink, reversed struck through (it no longer counts). */
 .admin-money {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.admin-money.is-collected {
+.admin-money.is-paid {
   color: var(--color-success);
   font-weight: var(--font-weight-semibold);
 }
 
-.admin-money.is-pending {
-  color: var(--color-warning);
-  font-weight: var(--font-weight-medium);
-}
-
-.admin-money.is-not_collected {
+.admin-money.is-reversed {
   color: var(--color-muted);
   text-decoration: line-through;
 }
@@ -583,6 +578,45 @@
   color: var(--color-error);
 }
 
+/* SelectMenu: the closed box is a form control with the select chevron, its
+   value (or placeholder) on one line; the open list is the panel above at
+   the box's width, the active option washed blush, the chosen one ticked. */
+.field__select.admin-select {
+  overflow: hidden;
+  appearance: none;
+  font: inherit;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-select__placeholder {
+  color: var(--color-muted);
+}
+
+.admin-select__list {
+  margin: 0;
+  list-style: none;
+}
+
+.admin-select__option {
+  cursor: pointer;
+}
+
+.admin-select__option.is-active {
+  background: var(--color-brand-soft);
+  color: var(--color-primary-dark);
+}
+
+.admin-select__option[aria-selected="true"] {
+  font-weight: var(--font-weight-semibold);
+}
+
+.admin-menu__item.admin-select__option svg {
+  margin-inline-start: auto;
+  color: var(--color-primary-control);
+}
+
 .admin-menu__rule {
   height: 1px;
   margin: 0.25rem 0.375rem;
@@ -635,7 +669,7 @@
   font-size: var(--font-size-xs);
 }
 
-/* New Arrival beside a product's name: a small pill, lifted a little to sit
+/* Best Seller beside a product's name: a small pill, lifted a little to sit
    on the name's line without making the row taller. */
 .badge.admin-item__badge {
   margin-inline-start: 0.375rem;
@@ -717,7 +751,7 @@
   background: var(--color-brand-soft);
 }
 
-/* Badges: the one tone the storefront has no use for (out for delivery). */
+/* Badges: the one tone the storefront has no use for (draft, confirmed). */
 .badge--info {
   background: #e8eef6;
   color: #3d5a80;
@@ -999,8 +1033,9 @@
   font-size: var(--font-size-sm);
 }
 
-.admin-details__note {
-  color: var(--color-muted);
+/* What the order needs next, under its status; its actions sit in the drawer's footer. */
+.admin-details__next {
+  margin-block-start: calc(var(--space-sm) * -1);
   font-size: var(--font-size-sm);
 }
 
@@ -1390,6 +1425,40 @@
   color: var(--color-error);
 }
 
+/* Adjust inventory (after Cosmic Beauty): a long title (product / variant,
+   SKU) wraps at a smaller size; On hand and Reserved sit side by side. */
+.admin-adjust-dialog .dialog__header h2 {
+  font-size: var(--font-size-lg);
+  overflow-wrap: anywhere;
+}
+
+.admin-adjust__stock {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-lg);
+  margin: 0;
+  border-radius: var(--radius-sm);
+  background: var(--color-background);
+  padding: var(--space-sm) var(--space-md);
+}
+
+.admin-adjust__stock div {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-xs);
+}
+
+.admin-adjust__stock dt {
+  color: var(--color-muted);
+  font-size: var(--font-size-sm);
+}
+
+.admin-adjust__stock dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--font-weight-semibold);
+}
+
 /* Inventory's modals: footers wrap on the narrowest phones. */
 .admin-modal .dialog__actions {
   flex-wrap: wrap;
@@ -1637,7 +1706,7 @@
 }
 
 /* Product basics' logical rows (Brand | Category; SKU | Base price | Sale
-   price; New Arrival | KD Recommendation | KD order): equal columns once the
+   price; Best Seller | KD Recommendation | KD order): equal columns once the
    card has room, each field a subgrid of label, box and message so the boxes
    line up even when a label wraps; stacked in a narrow card. */
 .pe-row {
@@ -1936,8 +2005,9 @@
 }
 
 /* Manage product media (Cosmic Beauty): Product images | Archived images,
-   the note, the drop area (it opens the mock photo library), the limits and
-   Upload selected images, then the gallery cards; the count and Done below. */
+   the note, the drop area (files from the Admin's device), the files waiting
+   to upload, the limits and Upload selected images, then the gallery cards;
+   the count and Done below. */
 .pe-dialog--media .dialog__body {
   padding: var(--space-md);
 }
@@ -2004,8 +2074,10 @@
   margin-block: var(--space-sm);
 }
 
-/* Where the reference drops files: a dashed panel that opens the library. */
+/* Where files are dropped or chosen: a dashed panel around the (hidden)
+   file input, washed blush while files are dragged over it. */
 .pe-drop {
+  position: relative;
   display: grid;
   width: 100%;
   justify-items: center;
@@ -2023,13 +2095,28 @@
     border-color var(--transition-fast);
 }
 
-.pe-drop[aria-expanded="true"] {
+.pe-drop svg {
+  color: var(--color-muted);
+}
+
+.pe-drop.is-over {
   border-color: var(--color-primary-control);
   background: var(--color-brand-soft);
 }
 
+.pe-drop:has(input:focus-visible) {
+  outline: 0.1875rem solid var(--focus-color);
+  outline-offset: 0.1875rem;
+}
+
+/* The gallery (with the files waiting) is full. */
+.pe-drop:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
 @media (hover: hover) {
-  .pe-drop:hover {
+  .pe-drop:not(:has(input:disabled)):hover {
     border-color: var(--color-primary);
     background: var(--color-brand-soft);
   }
@@ -2045,8 +2132,47 @@
   font-size: var(--font-size-xs);
 }
 
-.pe-library {
-  margin-block-start: var(--space-sm);
+.pe-media-refused {
+  color: var(--color-error);
+  font-size: var(--font-size-sm);
+}
+
+/* Files chosen but not uploaded yet: a preview, the file name and Remove. */
+.pe-pending {
+  display: grid;
+  gap: var(--space-xs);
+  margin: var(--space-sm) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pe-pending__item {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-sm);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  padding: var(--space-2xs) var(--space-xs) var(--space-2xs) var(--space-2xs);
+}
+
+.pe-pending__item img {
+  width: 2.5rem;
+  height: 2.5rem;
+  flex: none;
+  border-radius: calc(var(--radius-sm) - 0.125rem);
+  background: var(--color-media-placeholder);
+  object-fit: cover;
+}
+
+.pe-pending__name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-size: var(--font-size-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .button.pe-upload {
@@ -2595,85 +2721,9 @@
   color: var(--color-error);
 }
 
-/* The mock photo library (product media): a grid of toggles; the chosen
-   ones carry a Cocoa ring and tick. */
-.admin-library {
-  min-width: 0;
-  margin: 0;
-  border: 0;
-  padding: 0;
-}
-
-.admin-library > legend {
-  padding: 0;
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-semibold);
-}
-
-.admin-library__grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr));
-  gap: var(--space-xs);
-  margin-block-start: var(--space-sm);
-}
-
-.admin-library__item {
-  position: relative;
-  display: block;
-  overflow: hidden;
-  aspect-ratio: 4 / 5;
-  border: 2px solid transparent;
-  border-radius: var(--radius-sm);
-  background: var(--color-media-placeholder);
-  padding: 0;
-  cursor: pointer;
-}
-
-.admin-library__item img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.admin-library__item[aria-pressed='true'] {
-  border-color: var(--color-primary-control);
-}
-
-/* Already in this product (disabled), or no space left for another pick. */
-.admin-library__item:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
-.admin-library__item[aria-disabled='true'] {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-
-.admin-library__item[aria-pressed='true']::after {
-  position: absolute;
-  top: 0.25rem;
-  right: 0.25rem;
-  display: grid;
-  width: 1.25rem;
-  height: 1.25rem;
-  border-radius: 50%;
-  background: var(--color-primary-control);
-  color: var(--color-on-brand);
-  content: "✓";
-  font-size: 0.75rem;
-  font-weight: var(--font-weight-bold);
-  place-items: center;
-}
-
 /* Add / Edit category and brand: the compact centred form dialog. */
 .dialog.dialog--modal.admin-form-dialog {
   width: min(calc(100% - 2rem), 32rem);
-}
-
-/* Inventory's Reason for deduction: smaller still, over the Adjust dialog. */
-.dialog.dialog--modal.admin-reason-dialog {
-  width: min(calc(100% - 2rem), 26rem);
 }
 
 /* A brand's logo slot: the logo on a soft panel, or "No logo". */
@@ -3060,43 +3110,6 @@
   font-size: 2.75rem;
 }
 
-/* kd's script for the name, in the signature ink (>= 24px). */
-.ov-welcome__name {
-  color: var(--color-signature);
-  font-family: var(--font-signature-line);
-  font-size: 1.25em;
-  font-weight: var(--font-weight-medium);
-  line-height: 1;
-}
-
-/* The editorial corner: kd's still life under an arch and the handwritten note. */
-.ov-welcome__art,
-.ov-welcome__note {
-  display: none;
-}
-
-.ov-welcome__art img {
-  width: 15rem;
-  height: 12rem;
-  border-radius: 7.5rem 7.5rem var(--radius-sm) var(--radius-sm);
-  object-fit: cover;
-}
-
-.ov-welcome__note {
-  max-width: 11rem;
-  color: var(--color-signature);
-  font-family: var(--font-signature-line);
-  font-size: 1.75rem;
-  font-weight: var(--font-weight-medium);
-  line-height: 1.15;
-  transform: rotate(-6deg);
-}
-
-.ov-welcome__note svg {
-  display: inline-block;
-  vertical-align: -0.15em;
-}
-
 .ov-grid {
   display: grid;
   gap: var(--space-lg);
@@ -3216,8 +3229,9 @@
   gap: var(--space-lg);
 }
 
-/* Cash on Delivery (after the Cosmic Beauty summary): the ring of what was
-   owed, then each money state with its semantic dot, then one quiet line. */
+/* Cash on Delivery (after the Cosmic Beauty summary): the ring of what went
+   out for delivery, each money state with its semantic dot, the unpaid
+   orders below a hairline, then one quiet line. */
 .cod {
   display: grid;
   align-content: start;
@@ -3248,7 +3262,7 @@
   padding-block: var(--space-xs);
 }
 
-.cod__states li.is-failed {
+.cod__states li.is-confirmed {
   margin-block-start: var(--space-xs);
   border-top: 1px solid var(--color-border);
   padding-block-start: var(--space-sm);
@@ -3261,19 +3275,23 @@
   transform: translateY(-0.0625rem);
 }
 
-.is-collected .cod__dot {
+.is-paid .cod__dot {
   background: var(--color-success);
 }
 
-.is-pending .cod__dot {
-  background: var(--color-warning);
+.is-whish .cod__dot {
+  background: var(--color-primary-control);
 }
 
-.is-failed .cod__dot {
+.is-reversed .cod__dot {
   background: var(--color-error);
 }
 
-.is-denied .cod__dot {
+.is-confirmed .cod__dot {
+  background: #3d5a80;
+}
+
+.is-cancelled .cod__dot {
   border: 1.5px solid var(--color-muted);
 }
 
@@ -3374,30 +3392,6 @@
 }
 
 @media (min-width: 80rem) {
-  .ov-welcome {
-    grid-template-areas: "text art note";
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    align-items: center;
-    column-gap: var(--space-xl);
-  }
-
-  .ov-welcome__text {
-    grid-area: text;
-    align-self: center;
-  }
-
-  .ov-welcome__art {
-    display: block;
-    grid-area: art;
-  }
-
-  .ov-welcome__note {
-    display: block;
-    grid-area: note;
-    align-self: end;
-    justify-self: end;
-  }
-
   .ov-grid,
   .rev-grid {
     grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);

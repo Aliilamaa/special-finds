@@ -201,7 +201,7 @@ export function StoreDetailsPage() {
 /**
  * Only what Website Content still edits: the announcement bar, the text bar
  * and the policies. Every other storefront word is fixed (STOREFRONT_COPY),
- * and product picks (New arrival, KD Recommendation) live in each product.
+ * and product picks (Best Seller, KD Recommendation) live in each product.
  */
 const BARS = {
   announcement: {

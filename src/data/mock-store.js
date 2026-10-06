@@ -16,7 +16,7 @@ import { INSTAGRAM_URL } from './navigation.js'
 // save) where another never reads.
 if (import.meta.hot) import.meta.hot.accept(() => window.location.reload())
 
-function createStore(initial) {
+export function createStore(initial) {
   let value = initial
   const listeners = new Set()
   const subscribe = (listener) => {
@@ -145,10 +145,12 @@ function resequenceKd(products, pinned) {
 }
 
 /**
- * Adds or replaces a product (matched by id) and returns it as stored. Stock
- * the editor changed is logged as a manual correction, so a variant's history
- * always ends at its stock. The editor's Activate saves through here too
- * (`status: 'active'`, after its activation check), in this one write.
+ * Adds or replaces a product (matched by id) and returns it as stored. A new
+ * one leads the catalogue, so the lists that show it page by page (Products,
+ * Inventory) have it on their first page. Stock the editor changed is logged
+ * as a manual correction, so a variant's history always ends at its stock.
+ * The editor's Activate saves through here too (`status: 'active'`, after its
+ * activation check), in this one write.
  */
 export function saveProduct(input) {
   const before = catalog.get().products.find((item) => item.id === input.id)
@@ -156,7 +158,7 @@ export function saveProduct(input) {
     const product = withDerived(input)
     const products = before
       ? state.products.map((item) => (item.id === product.id ? product : item))
-      : [...state.products, product]
+      : [product, ...state.products]
     const pinned = product.isKdRecommendation ? { id: product.id, order: product.kdRecommendationOrder } : null
     const at = new Date().toISOString()
     const moves = (before?.variants ?? []).flatMap((old) => {
@@ -168,19 +170,25 @@ export function saveProduct(input) {
     return { ...state, products: resequenceKd(products, pinned), stockLog: [...state.stockLog, ...moves] }
   })
   const activated = before && input.status === 'active' && productLifecycle(before) !== 'active'
-  showToast(activated ? 'Product activated.' : before ? 'Product saved.' : 'Product created.')
+  showToast(activated ? 'Product activated.' : 'Product saved.')
   return catalog.get().products.find((item) => item.id === input.id)
 }
 
+/** Changes one variant, live or waiting in `archivedVariants` (an archived option value's), in place. */
 function updateVariant(productId, variantId, change) {
   let found
+  const apply = (list) => list.map((variant) => (variant.id === variantId ? change(variant) : variant))
+  const all = (product) => [...product.variants, ...(product.archivedVariants ?? [])]
   catalog.set((state) => ({
     ...state,
     products: state.products.map((product) => {
       if (product.id !== productId) return product
-      const variants = product.variants.map((variant) => (variant.id === variantId ? change(variant) : variant))
-      const next = withDerived({ ...product, variants })
-      found = { product: next, before: product.variants.find((variant) => variant.id === variantId), variant: variants.find((variant) => variant.id === variantId) }
+      const next = withDerived({
+        ...product,
+        variants: apply(product.variants),
+        ...(product.archivedVariants && { archivedVariants: apply(product.archivedVariants) }),
+      })
+      found = { product: next, before: all(product).find((variant) => variant.id === variantId), variant: all(next).find((variant) => variant.id === variantId) }
       return next
     }),
   }))
@@ -223,20 +231,46 @@ export const variantSku = (product, variant) =>
 /** Inventory, searched for this variant's SKU. */
 export const inventoryLink = (product, variant) => `/admin/inventory?q=${encodeURIComponent(variantSku(product, variant))}`
 
+// Stock: each variant record above is the one stock. Inventory's Adjust and the product editor's Stock
+// field both change it here, so Inventory, the editor, the storefront and every stock count read it at once.
+
 /**
- * Inventory's Adjust: moves one variant's stock by `change` (never below
- * zero; a Draft variant whose stock was never entered now has one) and logs
- * it, with the Admin's note if one was written.
+ * Inventory's Adjust: moves one variant's stock by `change` and logs it with
+ * its reason and, if written, a note. Refused (false) if it would go below
+ * zero, never clamped: the dialog says so first. A Draft variant whose stock
+ * was never entered now has one.
  */
-export function adjustStock(productId, variantId, change, note) {
-  const { before, variant } = updateVariant(productId, variantId, (item) => ({
-    ...item,
-    stock: Math.max(0, item.stock + change),
-    stockUnset: undefined,
-  }))
-  const entry = { at: new Date().toISOString(), productId, variantId, reason: 'adjustment', change: variant.stock - before.stock, from: before.stock, to: variant.stock }
+export function adjustStock(productId, variantId, change, reason, note) {
+  const current = catalog.get().products.find((item) => item.id === productId)?.variants.find((item) => item.id === variantId)
+  if (!current || current.stock + change < 0) return false
+  const { before, variant } = updateVariant(productId, variantId, (item) => ({ ...item, stock: item.stock + change, stockUnset: undefined }))
+  const entry = { at: new Date().toISOString(), productId, variantId, reason, change, from: before.stock, to: variant.stock }
   catalog.set((state) => ({ ...state, stockLog: [...state.stockLog, { ...entry, ...(note && { note }) }] }))
   showToast('Stock adjusted.')
+  return true
+}
+
+/**
+ * The product editor's Stock field, as it is typed: sets a saved variant's
+ * stock (a whole number) on the same record. One edit of the field (`edit`,
+ * a token per focus) is one history entry however many keystrokes it took;
+ * typed back to where it started, none. Returns whether the stock changed.
+ */
+export function setVariantStock(productId, variantId, stock, edit) {
+  const product = catalog.get().products.find((item) => item.id === productId)
+  const old = [...(product?.variants ?? []), ...(product?.archivedVariants ?? [])].find((item) => item.id === variantId)
+  if (!old || (old.stock === stock && !old.stockUnset)) return false
+  updateVariant(productId, variantId, (item) => ({ ...item, stock, stockUnset: undefined }))
+  catalog.set((state) => {
+    const last = state.stockLog.at(-1)
+    const same = Boolean(edit) && last?.edit === edit
+    const from = same ? last.from : old.stock
+    const log = same ? state.stockLog.slice(0, -1) : state.stockLog
+    if (stock === from) return { ...state, stockLog: log }
+    const entry = { at: new Date().toISOString(), productId, variantId, reason: 'correction', change: stock - from, from, to: stock, note: 'Product editor', edit }
+    return { ...state, stockLog: [...log, entry] }
+  })
+  return true
 }
 
 /** Saves (a whole number) or removes (null) one variant's low-stock threshold. */
@@ -369,7 +403,7 @@ export function deleteBrand(slug) {
   showToast('Brand deleted.')
 }
 
-/** The image files Admin uploads take (category images, brand logos). */
+/** The image files Admin uploads take (product photos, category images, brand logos). */
 export const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 
 /**
@@ -383,15 +417,6 @@ export async function uploadImage(file) {
   // ponytail: object URLs are never revoked (the mock resets on reload); the media API returns a stored URL instead.
   return URL.createObjectURL(file)
 }
-
-// The photos the product editor picks from until uploads exist: every mock product and category photo.
-export const MEDIA_LIBRARY = [
-  ...new Map(
-    [...MOCK_PRODUCTS.flatMap((product) => product.images ?? []), ...MOCK_CATEGORIES.map((category) => category.image)]
-      .filter(Boolean)
-      .map((image) => [image.src, image]),
-  ).values(),
-]
 
 // Store settings and website content (Admin only for now) ------------------------------------
 
@@ -416,14 +441,14 @@ export function saveStoreSettings(values) {
 
 /** The storefront's fixed words (no longer edited in Admin: Website Content keeps only the bars and policies). */
 export const STOREFRONT_COPY = {
-  newArrivalsTitle: 'New arrivals',
+  bestSellersTitle: 'Best Sellers',
   viewAllLabel: 'View All',
   kdTitle: 'Recommendations',
   categoriesTitle: 'Shop by category',
   brandsTitle: 'Shop by brand',
   shopHeading: 'All handpicked by',
   dmLabel: 'DM Us Now',
-  cartKdTitle: 'would recommend',
+  cartKdTitle: 'KD would recommend',
   tagline: 'A curated boutique selection.',
   contactText: 'Store contact details coming soon.',
 }

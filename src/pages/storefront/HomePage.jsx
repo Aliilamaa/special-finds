@@ -101,10 +101,10 @@ function RailArrows({ rail, label, className }) {
   )
 }
 
-/* A product carousel (New arrivals, KD Recommendation): 4 visible on
+/* A product carousel (Best Sellers, KD Recommendation): 4 visible on
    desktop, 3 on tablet, about 1.4 on phones so the next card peeks in. The
    track is focusable, so keyboard users can scroll it with the arrow keys as
-   well as the buttons. `label` names the arrows ("Next new arrivals");
+   well as the buttons. `label` names the arrows ("Next best sellers");
    `heading` replaces the default title (it must carry `titleId`). */
 function ProductRail({
   titleId,
@@ -176,8 +176,8 @@ function CategoryCards({ categories, title }) {
 function HomePage() {
   const { products, categories, brands } = useStorefrontCatalog()
   const copy = STOREFRONT_COPY
-  // Every new arrival, in catalogue order; the carousel shows four at a time.
-  const newArrivals = products.filter((product) => product.isNewArrival)
+  // Every best seller on sale, in catalogue order; the carousel shows four at a time.
+  const bestSellers = products.filter((product) => product.isBestSeller)
   const kdPicks = kdRecommendations(products)
 
   return (
@@ -186,12 +186,12 @@ function HomePage() {
           assistive tech without adding visible copy. */}
       <h1 className="visually-hidden">Special Finds</h1>
 
-      {newArrivals.length > 0 && (
+      {bestSellers.length > 0 && (
         <ProductRail
-          titleId="home-new-title"
-          title={copy.newArrivalsTitle}
-          label="new arrivals"
-          products={newArrivals}
+          titleId="home-best-title"
+          title={copy.bestSellersTitle}
+          label="best sellers"
+          products={bestSellers}
           action={
             <Link className="button button--secondary home-view-all" to="/shop">
               {copy.viewAllLabel}

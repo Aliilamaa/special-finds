@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Icon } from '../../components/admin/AdminIcons.jsx'
 import { Card, PageHeading, RowMenu, StatusBadge } from '../../components/admin/AdminUI.jsx'
@@ -8,7 +8,7 @@ import { Checkbox, Input, Select, Textarea } from '../../components/common/FormC
 import { ConfirmDialog, Modal } from '../../components/common/Overlays.jsx'
 import { categoryPath, stockStatus } from '../../data/mock-admin.js'
 import {
-  MEDIA_LIBRARY,
+  IMAGE_TYPES,
   deleteProduct,
   flattenTree,
   isActive,
@@ -17,8 +17,10 @@ import {
   productSku,
   saveProduct,
   setProductStatus,
+  setVariantStock,
   showToast,
   slugify,
+  uploadImage,
   useCatalog,
   variantSku,
 } from '../../data/mock-store.js'
@@ -54,6 +56,7 @@ const MAX_GROUPS = 3
 const MAX_VALUES = 100
 // ponytail: a mock gallery cap mirroring the reference; the media API sets the real limits.
 const MAX_IMAGES = 8
+const MAX_IMAGE_BYTES = 3 * 1024 * 1024
 
 const toDollars = (cents) => (cents == null ? '' : (cents / 100).toFixed(cents % 100 ? 2 : 0))
 const toCents = (text) => Math.round(Number(text) * 100)
@@ -64,8 +67,8 @@ const optional = (label) => (
     {label} <span className="field__optional">(optional)</span>
   </>
 )
-/** "bag-01.png": the file an image src names (without the build's content hash). */
-const fileName = (src) => src.split('/').pop().split('?')[0].replace(/-[\w-]{8}(\.\w+)$/, '$1')
+/** "black-front.jpg": an uploaded image keeps its file's name; a seed photo shows the file its src names (without the build's content hash). */
+const fileName = (image) => image.fileName ?? image.src.split('/').pop().split('?')[0].replace(/-[\w-]{8}(\.\w+)$/, '$1')
 
 /** Every combination of the groups' values, as mock-storefront.js builds them ("Rose/38"). */
 const combinations = (groups) =>
@@ -104,6 +107,14 @@ const sellable = (stock) => WHOLE.test(stock) && Number(stock) > 0
 const listFormat = new Intl.ListFormat('en', { type: 'conjunction' })
 const NEEDS = { sku: 'a variant SKU', stock: 'a stock quantity', image: 'a gallery image' }
 
+/** Active photos still without their description (alt text), by field key. */
+const undescribed = (form) =>
+  Object.fromEntries(
+    form.images.flatMap((image, index) =>
+      image.alt.trim() ? [] : [[`product-image-${index}`, 'Describe this photo for shoppers who cannot see it.']],
+    ),
+  )
+
 /**
  * The activation contract, Activate's one gate (a Draft save never applies
  * it): the messages its fields and cards show, by field key, and the Product
@@ -115,10 +126,10 @@ const NEEDS = { sku: 'a variant SKU', stock: 'a stock quantity', image: 'a galle
  * variant, with its own SKU, its stock entered (0 is fine: that variant
  * shows sold out) and a gallery image from the active photos ("main photo"
  * does not count); and one variant at least must have stock above 0, so
- * there is something to buy.
+ * there is something to buy. Every active photo needs its description.
  */
 function readiness(form) {
-  const errors = {}
+  const errors = undescribed(form)
   if (!form.name.trim()) errors['product-name'] = 'Enter the product name.'
   if (!form.sku.trim()) errors['product-sku'] = 'Enter the product SKU, like SF-017.'
   const price = form.basePrice.trim()
@@ -208,12 +219,13 @@ const MOVE_ITEMS = {
   archived: { label: 'Archive', icon: 'archive', tone: 'warning' },
 }
 
-// Manage media: which list shows, the mock library's state, what is picked to add, which description is open.
+// Manage media: which list shows, the files chosen on this device but not uploaded yet ({ file, src: a
+// preview URL }), why any were turned away, whether files are dragged over the drop area, which description is open.
 const MEDIA_TABS = [
   ['active', 'Product images'],
   ['archived', 'Archived images'],
 ]
-const MEDIA_START = { tab: 'active', library: false, picked: [], describing: null, note: '' }
+const MEDIA_START = { tab: 'active', pending: [], refused: [], over: false, describing: null }
 
 function formFor(product, catalog) {
   if (!product) {
@@ -226,7 +238,7 @@ function formFor(product, catalog) {
       description: '',
       basePrice: '',
       salePrice: '',
-      isNewArrival: true,
+      isBestSeller: false,
       isKdRecommendation: false,
       kdOrder: String(kdCount + 1),
       images: [],
@@ -258,7 +270,7 @@ function formFor(product, catalog) {
     stock: variant.stockUnset ? '' : String(variant.stock),
     image: variant.imageId ?? '',
   })
-  const image = ({ id, src, alt }) => ({ id, src, alt: alt ?? '' })
+  const image = ({ id, src, alt, fileName: file }) => ({ id, src, alt: alt ?? '', ...(file && { fileName: file }) })
   return {
     name: product.name,
     sku: productSku(product),
@@ -267,7 +279,7 @@ function formFor(product, catalog) {
     description: product.description ?? '',
     basePrice: toDollars(base),
     salePrice: toDollars(baseSale),
-    isNewArrival: Boolean(product.isNewArrival),
+    isBestSeller: Boolean(product.isBestSeller),
     isKdRecommendation: Boolean(product.isKdRecommendation),
     kdOrder: String(product.kdRecommendationOrder ?? catalog.products.filter((item) => item.isKdRecommendation).length + 1),
     images: (product.images ?? []).map(image),
@@ -305,9 +317,10 @@ function formFor(product, catalog) {
 /**
  * Save's check, in page order (basics, then media, options, variants):
  * malformed values only. A Draft may lack anything else: its name (listed as
- * "Untitled product" meanwhile), brand, category, SKU, base price, photos,
- * option values, variant SKUs, gallery images or stock. Completeness is
- * Activate's (readiness).
+ * "Untitled product" meanwhile), brand, category, SKU, base price, photos or
+ * their descriptions, option values, variant SKUs, gallery images or stock.
+ * Completeness is Activate's (readiness); a product already live or archived
+ * keeps a description on every photo.
  */
 function productErrors(form, { product, catalog }) {
   const errors = {}
@@ -324,9 +337,7 @@ function productErrors(form, { product, catalog }) {
   if (form.isKdRecommendation && (!WHOLE.test(form.kdOrder.trim()) || Number(form.kdOrder) < 1)) {
     errors['product-kd-order'] = 'Enter a position from 1.'
   }
-  form.images.forEach((image, index) => {
-    if (!image.alt.trim()) errors[`product-image-${index}`] = 'Describe this photo for shoppers who cannot see it.'
-  })
+  if (product && productLifecycle(product) !== 'draft') Object.assign(errors, undescribed(form))
   form.groups.forEach((group, index) => {
     const name = group.name.trim()
     if (!name) errors[`product-group-${index}`] = 'Name this option, like Color or Size.'
@@ -384,7 +395,8 @@ function buildProduct(form, { product, catalog }, status = product ? productLife
   })
   // What shoppers see: the live options with their active values, in the order variantRows reads them.
   const optionGroups = liveGroups(optionSetup).map((group) => ({ id: group.id, name: group.name, values: group.values.map((value) => value.label) }))
-  const image = ({ id, src, alt }) => ({ ...(id && { id }), src, alt: alt.trim() })
+  // An uploaded image is { src, alt, fileName } until the media API gives it an id and a stored URL.
+  const image = ({ id, src, alt, fileName: file }) => ({ ...(id && { id }), src, alt: alt.trim(), ...(file && { fileName: file }) })
   const images = form.images.map(image)
   // A variant keeps its gallery image only while that image is in the active gallery.
   const imageIds = new Set(images.map(mediaId))
@@ -453,7 +465,7 @@ function buildProduct(form, { product, catalog }, status = product ? productLife
     description: form.description.trim() || undefined,
     images,
     archivedImages: form.archivedImages.map(image),
-    isNewArrival: form.isNewArrival,
+    isBestSeller: form.isBestSeller,
     isKdRecommendation: form.isKdRecommendation,
     kdRecommendationOrder: form.isKdRecommendation ? Number(form.kdOrder) : undefined,
     basePriceCents: base,
@@ -480,6 +492,10 @@ function ProductEditor({ id }) {
   // An id, or a selector starting with "[" (a media card's menu button).
   const [focusId, setFocusId] = useState(null)
   const [confirming, setConfirming] = useState(false)
+  // A saved variant's stock as typed while it is not a valid stock yet, by row key; and the Stock field
+  // being edited (one history entry per edit).
+  const [stockDrafts, setStockDrafts] = useState({})
+  const stockEdit = useRef(null)
   // Back to the list as it was left (its filters ride in the address).
   const backTo = `/admin/products${location.state?.back ?? ''}`
 
@@ -492,6 +508,19 @@ function ProductEditor({ id }) {
     })
     return () => cancelAnimationFrame(frame)
   }, [focusId])
+
+  // While Manage media is open, an image dropped beside the drop area must not open in the tab (a reload
+  // would end the session's mock data).
+  useEffect(() => {
+    if (panel !== 'media') return undefined
+    const keep = (event) => event.preventDefault()
+    window.addEventListener('dragover', keep)
+    window.addEventListener('drop', keep)
+    return () => {
+      window.removeEventListener('dragover', keep)
+      window.removeEventListener('drop', keep)
+    }
+  }, [panel])
 
   const back = (
     <button className="pe-back" type="button" onClick={() => navigate(backTo)}>
@@ -510,9 +539,22 @@ function ProductEditor({ id }) {
   }
 
   const context = { product, catalog }
-  const ready = check === 'activate' ? readiness(form) : NOT_CHECKED
+  // Stock is never a draft here: a saved variant's stock is the catalogue's, the one Inventory shows and
+  // adjusts, written as it is typed. `live` is the form with that stock (or what was typed while it is not
+  // a valid stock yet); checks and Save read it. Only a variant not saved yet keeps its stock in the form.
+  const live = {
+    ...form,
+    variants: Object.fromEntries(
+      Object.entries(form.variants).map(([key, row]) => {
+        const saved = savedVariant(product, key)
+        const stock = stockDrafts[key] ?? (saved ? (saved.stockUnset ? '' : String(saved.stock)) : row.stock)
+        return [key, { ...row, stock }]
+      }),
+    ),
+  }
+  const ready = check === 'activate' ? readiness(live) : NOT_CHECKED
   // A malformed value's own message wins over what Activate asks of the same field.
-  const errors = check ? { ...ready.errors, ...productErrors(form, context) } : {}
+  const errors = check ? { ...ready.errors, ...productErrors(live, context) } : {}
   const update = (changes) => setForm({ ...form, ...changes })
   const field = (name, key) => ({
     id: `product-${name}`,
@@ -524,13 +566,44 @@ function ProductEditor({ id }) {
     update({ variants: { ...form.variants, [key]: { ...(form.variants[key] ?? EMPTY_ROW), [name]: value } } })
   const setMedia = (changes) => setMediaState((current) => ({ ...current, ...changes }))
 
+  /** What typed stock lacks ('' when it is one): a whole number, 0 or more; empty only while never entered. */
+  const stockProblem = (text, saved) => {
+    const value = text.trim()
+    if (!value) return saved.stockUnset ? '' : 'Enter the stock, 0 or more.'
+    if (/^-\d+$/.test(value)) return 'Stock cannot be below 0.'
+    return WHOLE.test(value) ? '' : 'Enter the stock as a whole number.'
+  }
+  /** A saved variant's Stock field: each valid value goes straight to its catalogue record; invalid text stays here, marked. */
+  const liveStock = (key, saved) => ({
+    error: (stockDrafts[key] !== undefined && stockProblem(stockDrafts[key], saved)) || errors[`variant-${key}-stock`],
+    onChange: (event) => {
+      const text = event.target.value
+      setStockDrafts((drafts) => ({ ...drafts, [key]: text }))
+      stockEdit.current ??= { id: newKey(), changed: false }
+      if (text.trim() && !stockProblem(text, saved) && setVariantStock(product.id, saved.id, Number(text.trim()), stockEdit.current.id)) {
+        stockEdit.current.changed = true
+      }
+    },
+    onBlur: () => {
+      if (stockDrafts[key] !== undefined && !stockProblem(stockDrafts[key], saved)) {
+        setStockDrafts((drafts) => {
+          const next = { ...drafts }
+          delete next[key]
+          return next
+        })
+      }
+      if (stockEdit.current?.changed) showToast('Stock updated.')
+      stockEdit.current = null
+    },
+  })
+
   /**
    * Writes the form (in `status`, by default the product's own) and keeps the
    * editor open: an existing product takes its saved state (nothing left
    * unsaved), a new one takes its own address. The toast confirms.
    */
   function store(status) {
-    const stored = saveProduct(buildProduct(form, context, status))
+    const stored = saveProduct(buildProduct(live, context, status))
     if (!product) {
       navigate(`/admin/products/${stored.id}`, { replace: true, state: location.state })
       return
@@ -551,7 +624,7 @@ function ProductEditor({ id }) {
   /** Save refuses only malformed values (an unfinished Draft saves): an error toast, and each one marked where it is. */
   function save(event) {
     event.preventDefault()
-    const found = productErrors(form, context)
+    const found = productErrors(live, context)
     if (Object.keys(found).length === 0) {
       store()
       return
@@ -569,7 +642,7 @@ function ProductEditor({ id }) {
    * included: they are what was checked).
    */
   function activate() {
-    const found = { ...readiness(form).errors, ...productErrors(form, context) }
+    const found = { ...readiness(live).errors, ...productErrors(live, context) }
     if (Object.keys(found).length === 0) {
       store('active')
       return
@@ -608,24 +681,49 @@ function ProductEditor({ id }) {
     setFocusId(`product-group-${index}-values`)
   }
 
-  // Media: pick from the mock library, then add; order, archive, restore ---------------------
+  // Media: images from this device (chosen or dropped), then uploaded; order, archive, restore ---------
   const spaces = MAX_IMAGES - form.images.length
-  const inProduct = new Set([...form.images, ...form.archivedImages].map((image) => image.src))
+  // What another selection may still add, after the files already waiting.
+  const room = spaces - media.pending.length
   const cardMenu = (src) => `[data-image="${CSS.escape(src)}"] .admin-row-action`
   function openMedia() {
     setMediaState(MEDIA_START)
     setPanel('media')
   }
-  const pick = (src) =>
-    setMedia({ picked: media.picked.includes(src) ? media.picked.filter((item) => item !== src) : [...media.picked, src], note: '' })
-  function addPicked() {
-    const added = media.picked
-      .slice(0, spaces)
-      .map((src) => MEDIA_LIBRARY.find((image) => image.src === src))
-      .map((image) => ({ src: image.src, alt: image.alt ?? form.name }))
-    update({ images: [...form.images, ...added] })
-    setMedia({ picked: [], library: false })
-    if (added.length) setFocusId(cardMenu(added[0].src))
+  /** Chosen or dropped files wait as previews for Upload; a file of another type, over 3 MB or past the cap is turned away, and says why. */
+  function choose(files) {
+    const refused = []
+    const fit = []
+    for (const file of files) {
+      if (!IMAGE_TYPES.includes(file.type)) refused.push(`${file.name} is not a JPEG, PNG, or WebP image.`)
+      else if (file.size > MAX_IMAGE_BYTES) refused.push(`${file.name} is larger than 3 MB.`)
+      else fit.push(file)
+    }
+    const kept = fit.slice(0, Math.max(room, 0))
+    if (fit.length > kept.length) {
+      refused.push(`${plural(fit.length - kept.length, 'image')} not added: a product can have up to ${MAX_IMAGES} active images.`)
+    }
+    setMedia({ pending: [...media.pending, ...kept.map((file) => ({ file, src: URL.createObjectURL(file) }))], refused, over: false })
+  }
+  function unchoose(item) {
+    URL.revokeObjectURL(item.src)
+    setMedia({ pending: media.pending.filter((other) => other !== item), refused: [] })
+    setFocusId('pe-media-drop')
+  }
+  /**
+   * Upload selected images: each file goes through the mock upload (a session
+   * URL, nothing leaves the browser) into this product's active images,
+   * described by the product's name until edited. The first image is the primary one.
+   */
+  async function uploadChosen() {
+    const chosen = media.pending
+    const added = await Promise.all(
+      chosen.map(async ({ file }) => ({ src: await uploadImage(file), alt: form.name.trim(), fileName: file.name })),
+    )
+    chosen.forEach((item) => URL.revokeObjectURL(item.src))
+    setForm((current) => ({ ...current, images: [...current.images, ...added] }))
+    setMedia({ pending: [], refused: [] })
+    setFocusId(cardMenu(added[0].src))
   }
   function moveImage(index, to) {
     const images = [...form.images]
@@ -688,7 +786,7 @@ function ProductEditor({ id }) {
   })
   const previewSku = (values) =>
     variantSku({ sku: form.sku.trim() || 'SKU' }, { options: Object.fromEntries(values.map((value, i) => [i, value])) })
-  const stocks = rows.map(({ key }) => form.variants[key]?.stock.trim() ?? '')
+  const stocks = rows.map(({ key }) => live.variants[key]?.stock.trim() ?? '')
   const inStock = stocks.reduce((sum, stock) => sum + (Number(stock) || 0), 0)
   const dirty = JSON.stringify(form) !== JSON.stringify(initial)
   const cover = form.images[0]
@@ -758,11 +856,11 @@ function ProductEditor({ id }) {
               <fieldset className="pe-flags pe-row pe-row--3">
                 <legend className="visually-hidden">Storefront picks</legend>
                 <Checkbox
-                  id="product-new"
-                  checked={form.isNewArrival}
-                  onChange={(event) => update({ isNewArrival: event.target.checked })}
-                  label="New Arrival"
-                  description="Joins New arrivals on Home, with its badge."
+                  id="product-best-seller"
+                  checked={form.isBestSeller}
+                  onChange={(event) => update({ isBestSeller: event.target.checked })}
+                  label="Best Seller"
+                  description="Joins Best Sellers on Home, with its badge."
                 />
                 <Checkbox
                   id="product-kd"
@@ -881,60 +979,75 @@ function ProductEditor({ id }) {
             </button>
           ))}
         </div>
-        <p className="pe-media-note">Media changes apply to the product when you save it, gallery order included.</p>
+        <p className="pe-media-note">
+          Add this product’s images from your device. Changes apply to the product when you save it, gallery order included.
+        </p>
 
         <section className="pe-media-panel" role="tabpanel" id="pe-media-active" aria-labelledby="pe-media-tab-active" hidden={media.tab !== 'active'}>
-          <button
-            className="pe-drop"
-            type="button"
-            id="pe-media-drop"
-            aria-expanded={media.library}
-            aria-controls="pe-media-library"
-            onClick={() => setMedia({ library: !media.library })}
-            onDragOver={(event) => event.preventDefault()}
+          {/* The file input is the control (click, tap or keyboard opens the device's picker); the panel around it takes drops. */}
+          <label
+            className={`pe-drop${media.over ? ' is-over' : ''}`}
+            onDragOver={(event) => {
+              event.preventDefault()
+              if (!media.over) setMedia({ over: true })
+            }}
+            onDragLeave={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) setMedia({ over: false })
+            }}
             onDrop={(event) => {
               event.preventDefault()
-              setMedia({ library: true, note: 'File uploads arrive with the backend: choose from the mock photo library for now.' })
+              choose([...event.dataTransfer.files])
             }}
           >
+            <input
+              className="visually-hidden"
+              type="file"
+              id="pe-media-drop"
+              multiple
+              accept={IMAGE_TYPES.join(',')}
+              disabled={room <= 0}
+              aria-describedby="pe-media-limits"
+              onChange={(event) => {
+                choose([...event.target.files])
+                event.target.value = ''
+              }}
+            />
+            <Icon name="upload" size={20} />
             <span className="pe-drop__title">Drop images here or click to select</span>
-            <span className="pe-drop__hint">JPEG, PNG or WebP · 3 MB maximum per image</span>
-          </button>
-          {media.library && (
-            <fieldset className="admin-library pe-library" id="pe-media-library">
-              <legend>Mock photo library</legend>
-              <div className="admin-library__grid">
-                {MEDIA_LIBRARY.map((image) => {
-                  const added = inProduct.has(image.src)
-                  const picked = media.picked.includes(image.src)
-                  const full = !picked && media.picked.length >= spaces
-                  return (
-                    <button
-                      key={image.src}
-                      type="button"
-                      className="admin-library__item"
-                      aria-pressed={picked || added}
-                      disabled={added}
-                      aria-disabled={full ? true : undefined}
-                      onClick={() => !full && pick(image.src)}
-                    >
-                      <img src={image.src} alt="" loading="lazy" />
-                      <span className="visually-hidden">
-                        {image.alt}
-                        {added ? ', already in this product' : ''}
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
-            </fieldset>
+            <span className="pe-drop__hint">JPEG, PNG, or WebP · 3 MB maximum per image</span>
+          </label>
+          {media.refused.length > 0 && (
+            <div role="alert">
+              <ul className="admin-reasons pe-media-refused">
+                {media.refused.map((line, index) => (
+                  <li key={`${index}-${line}`}>{line}</li>
+                ))}
+              </ul>
+            </div>
           )}
-          <p className="pe-media-limits" aria-live="polite">
-            JPEG, PNG or WebP, up to 3 MB each, from the mock photo library until uploads arrive with the backend.{' '}
-            {spaces} {spaces === 1 ? 'space' : 'spaces'} remaining.{media.note && ` ${media.note}`}
+          {media.pending.length > 0 && (
+            <ul className="pe-pending" aria-label="Selected images, not uploaded yet">
+              {media.pending.map((item) => (
+                <li className="pe-pending__item" key={item.src}>
+                  <img src={item.src} alt="" />
+                  <span className="pe-pending__name">{item.file.name}</span>
+                  <button className="pe-text-button" type="button" onClick={() => unchoose(item)}>
+                    Remove<span className="visually-hidden"> {item.file.name}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="pe-media-limits" id="pe-media-limits">
+            {room > 0
+              ? `${plural(room, 'space')} remaining.`
+              : spaces > 0
+                ? 'No space remaining after the selected images.'
+                : 'The gallery is full: archive an image to add another.'}{' '}
+            Images stay in this browser session until uploads arrive with the backend.
           </p>
-          <Button className="pe-upload" disabled={media.picked.length === 0} onClick={addPicked}>
-            Upload selected images{media.picked.length > 0 && ` (${media.picked.length})`}
+          <Button className="pe-upload" disabled={media.pending.length === 0} onClick={uploadChosen}>
+            Upload selected images{media.pending.length > 0 && ` (${media.pending.length})`}
           </Button>
           {errors['product-images'] && <p className="field__message field__message--error pe-media-error">{errors['product-images']}</p>}
           {form.images.length === 0 ? (
@@ -985,11 +1098,9 @@ function ProductEditor({ id }) {
                           }}
                         />
                       ) : (
-                        <>
-                          <p className="pe-media-card__label">{image.alt}</p>
-                          <p className="pe-media-card__file">{fileName(image.src)}</p>
-                        </>
+                        <p className="pe-media-card__label">{image.alt}</p>
                       )}
+                      <p className="pe-media-card__file">{fileName(image)}</p>
                     </div>
                   </li>
                 )
@@ -1018,7 +1129,7 @@ function ProductEditor({ id }) {
                   </div>
                   <div className="pe-media-card__caption">
                     <p className="pe-media-card__label">{image.alt}</p>
-                    <p className="pe-media-card__file">{fileName(image.src)}</p>
+                    <p className="pe-media-card__file">{fileName(image)}</p>
                   </div>
                 </li>
               ))}
@@ -1221,13 +1332,14 @@ function ProductEditor({ id }) {
             ? 'One variant per combination of active option values. To activate the product, each needs its own SKU, its stock entered (0 means that variant is sold out) and a gallery image, and at least one variant needs stock above 0.'
             : 'Sold as one item, under the product’s SKU and photos. To activate the product, its stock must be above 0.'}{' '}
           An empty price follows the calculated price (base price plus adjustments). Low-stock thresholds are set in Inventory.
+          {product && ' Stock is shared with Inventory: a saved variant’s stock changes as you type; the other fields save with the product.'}
         </p>
         {errors['product-variants'] && (
           <p className="field__message field__message--error pe-variants__error">{errors['product-variants']}</p>
         )}
         <ol className="pe-variants">
           {rows.map(({ key, values, extraCents }) => {
-            const row = form.variants[key] ?? EMPTY_ROW
+            const row = live.variants[key] ?? EMPTY_ROW
             const title = values.length ? variantTitle(valued, values) : 'Single item'
             const named = (label) => (
               <>
@@ -1243,7 +1355,9 @@ function ProductEditor({ id }) {
             })
             const own = row.price.trim() !== ''
             const stock = WHOLE.test(row.stock.trim()) ? Number(row.stock) : null
-            const threshold = savedVariant(product, key)?.lowStockThreshold
+            // Saved: its stock is the catalogue record Inventory shares (liveStock).
+            const saved = savedVariant(product, key)
+            const threshold = saved?.lowStockThreshold
             const calculated = basePrice == null ? null : basePrice + extraCents
             // A variant of an option needs its own SKU to activate; the single item's falls back to the product's.
             const sku = row.sku.trim() || (values.length ? 'not set' : previewSku(values))
@@ -1302,7 +1416,7 @@ function ProductEditor({ id }) {
                     inputMode="decimal"
                   />
                   <Input {...cell('sale')} label={named(optional('Sale price'))} placeholder={form.salePrice} inputMode="decimal" />
-                  <Input {...cell('stock')} label={named('Stock')} inputMode="numeric" />
+                  <Input {...cell('stock')} {...(saved && liveStock(key, saved))} label={named('Stock')} inputMode="numeric" />
                   <Select
                     id={`variant-${key}-image`}
                     label={named(values.length ? 'Gallery image' : optional('Gallery image'))}
@@ -1311,9 +1425,10 @@ function ProductEditor({ id }) {
                     onChange={(event) => setVariant(key, 'image', event.target.value)}
                   >
                     <option value="">No gallery image: main photo</option>
+                    {/* This product's active images only: an archived one is no longer offered (or kept). */}
                     {form.images.map((image, index) => (
                       <option key={image.src} value={mediaId(image)}>
-                        Image {index + 1}: {image.alt.trim() || fileName(image.src)}
+                        Image {index + 1}: {fileName(image)}
                       </option>
                     ))}
                   </Select>

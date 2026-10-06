@@ -19,31 +19,38 @@ import {
 } from '../../components/admin/AdminUI.jsx'
 import { STATUS, formatWhen, usePaged } from '../../components/admin/admin-helpers.js'
 import {
-  MOCK_ORDERS,
   PAYMENT_METHODS,
-  TRANSACTIONS,
-  dailySeries,
+  WHISH,
   formatOrderNumber,
   inPeriod,
-  inProgress,
+  isPaid,
+  paidIn,
   revenueCents,
+  revenueSeries,
+  reversedIn,
   topProducts,
+  totalOf,
+  transactionsOf,
+  useOrders,
 } from '../../data/mock-admin.js'
 import { useStoreSettings } from '../../data/mock-store.js'
 import { DELIVERY_ZONES, deliveryFeeCents } from '../../orders/orders.js'
 import { formatPrice } from '../../utils/money.js'
 
-// Finance (Phase 3): mock figures read from the mock orders. Cash on Delivery
-// is the only method. Only collected cash is revenue: pending cash is still on
-// its way, failed deliveries never paid, denied orders never owed anything.
+// Finance (Phase 3): figures read from the session's orders (mock-admin.js),
+// from each order's payment. Revenue is every paid order, from when it was
+// paid: COD as it goes out for delivery (reversed, out of revenue, if that
+// delivery fails), Whish when Admin records the transfer (kept even if the
+// delivery fails: no refunds). Unpaid and cancelled orders never count.
 
 // Transactions -------------------------------------------------------------------------
 
-const MONEY_STATES = ['collected', 'pending', 'not_collected']
+const MONEY_STATES = ['paid', 'reversed']
 const MONEY_OPTIONS = [
   { value: '', label: 'All payment states' },
   ...MONEY_STATES.map((value) => ({ value, label: STATUS[value].label })),
 ]
+const TOTAL_LABELS = { paid: 'Paid, in revenue', reversed: 'Reversed, deducted' }
 const TRANSACTION_PERIODS = [
   { value: '30', label: 'Last 30 days' },
   { value: '7', label: 'Last 7 days' },
@@ -60,13 +67,14 @@ function matches(transaction, query) {
 }
 
 export function TransactionsPage() {
+  const orders = useOrders()
   const [params] = useSearchParams()
   const [query, setQuery] = useState('')
   const [period, setPeriod] = useState('30')
-  // Overview's Pending COD card arrives with ?status=pending.
+  // A link may arrive with ?status=paid or ?status=reversed.
   const [status, setStatus] = useState(() => (MONEY_STATES.includes(params.get('status')) ? params.get('status') : ''))
 
-  const inRange = TRANSACTIONS.filter((transaction) => period === 'all' || inPeriod(transaction.at, Number(period)))
+  const inRange = transactionsOf(orders).filter((transaction) => period === 'all' || inPeriod(transaction.at, Number(period)))
   const results = inRange.filter(
     (transaction) => (!status || transaction.status === status) && matches(transaction, query),
   )
@@ -82,7 +90,7 @@ export function TransactionsPage() {
     <div className="admin-page">
       <PageHeading
         title="Transactions"
-        description="Cash on Delivery per accepted order: collected, pending collection, or not collected after a failed delivery."
+        description="Every payment: COD as the order goes out for delivery (the delivery company pays then), reversed if that delivery fails; or a Whish transfer you record, which stays paid."
       />
 
       <Card title={`${results.length} ${results.length === 1 ? 'transaction' : 'transactions'}`}>
@@ -100,7 +108,7 @@ export function TransactionsPage() {
         <dl className="admin-totals" aria-label={`Totals, ${TRANSACTION_PERIODS.find((option) => option.value === period).label}`}>
           {MONEY_STATES.map((state) => (
             <div key={state}>
-              <dt>{STATUS[state].label}</dt>
+              <dt>{TOTAL_LABELS[state]}</dt>
               <dd>
                 <Money cents={totals[state]} state={state} />
               </dd>
@@ -164,16 +172,19 @@ export function TransactionsPage() {
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`
 
 /**
- * Cash on Delivery in one card, after the Cosmic Beauty summary: the ring of
- * what was owed (collected, pending), then every money state in words beside
- * its semantic colour (success, warning, error, neutral), then one line on how
- * delivery and payment work, read from Store Details.
+ * Payments in one card, after the Cosmic Beauty summary: the ring of the
+ * period's money (paid by COD, paid via Whish, COD reversed), each beside its
+ * colour in words, then the orders that have not paid (confirmed and unpaid,
+ * cancelled), and one line on how payment and delivery work, read from Store
+ * Details.
  */
-function CodSummary({ collected, pending, failed, denied }) {
+function PaymentsSummary({ paid, reversed, unpaid, cancelled }) {
   const settings = useStoreSettings()
-  const total = collected + pending
+  const whishCents = totalOf(paid.filter((order) => order.paymentMethod === WHISH.id))
+  const codCents = totalOf(paid) - whishCents
+  const reversedCents = totalOf(reversed)
+  const total = codCents + whishCents + reversedCents
   const share = (cents) => (total ? Math.round((cents / total) * 100) : 0)
-  const failedCents = failed.reduce((sum, order) => sum + order.totalCents, 0)
   const delivery = settings.freeDelivery
     ? 'free during the first-month promotion'
     : DELIVERY_ZONES.map((zone) => {
@@ -181,56 +192,67 @@ function CodSummary({ collected, pending, failed, denied }) {
         return `${zone.label} ${fee == null ? 'to be confirmed' : formatPrice(fee)}`
       }).join(', ')
   return (
-    <Card title="Cash on Delivery" className="cod">
+    <Card title="Payments" className="cod">
       <Ring
         className="cod__ring"
-        label={`Cash on Delivery: ${formatPrice(collected)} collected, ${formatPrice(pending)} pending collection`}
+        label={`Payments: ${formatPrice(codCents)} paid by COD, ${formatPrice(whishCents)} paid via Whish, ${formatPrice(reversedCents)} COD reversed after failed deliveries`}
         center={
           <>
-            <strong>{formatPrice(total)}</strong>
-            <span>COD total</span>
+            <strong>{formatPrice(codCents + whishCents)}</strong>
+            <span>Revenue</span>
           </>
         }
         parts={[
-          { value: collected, color: '--color-success' },
-          { value: pending, color: '--color-warning' },
+          { value: codCents, color: '--color-success' },
+          { value: whishCents, color: '--color-primary-control' },
+          { value: reversedCents, color: '--color-error' },
         ]}
       />
       <ul className="cod__states">
-        <li className="is-collected">
+        <li className="is-paid">
           <span className="cod__dot" aria-hidden="true" />
           <span>
-            {STATUS.collected.label} ({share(collected)}%)
+            Paid · COD ({share(codCents)}%)
+            <span className="cod__sub">As each order went out for delivery</span>
           </span>
-          <Money cents={collected} state="collected" />
+          <Money cents={codCents} state="paid" />
         </li>
-        <li className="is-pending">
+        <li className="is-whish">
           <span className="cod__dot" aria-hidden="true" />
           <span>
-            {STATUS.pending.label} ({share(pending)}%)
+            Paid · Whish ({share(whishCents)}%)
+            <span className="cod__sub">Recorded by you, kept if a delivery fails</span>
           </span>
-          <Money cents={pending} state="pending" />
+          <Money cents={whishCents} state="paid" />
         </li>
-        <li className="is-failed">
+        <li className="is-reversed">
           <span className="cod__dot" aria-hidden="true" />
           <span>
-            {STATUS.not_collected.label}
+            {STATUS.reversed.label} ({share(reversedCents)}%)
             <span className="cod__sub">
-              {failed.length} failed {failed.length === 1 ? 'delivery' : 'deliveries'}, not revenue
+              {reversed.length} failed COD {reversed.length === 1 ? 'delivery' : 'deliveries'}, deducted from revenue
             </span>
           </span>
-          <Money cents={failedCents} state="not_collected" />
+          <Money cents={reversedCents} state="reversed" />
         </li>
-        <li className="is-denied">
+        <li className="is-confirmed">
           <span className="cod__dot" aria-hidden="true" />
           <span>
-            {STATUS.denied.label}
-            <span className="cod__sub">Never owed, not counted</span>
+            {STATUS.confirmed.label} · Unpaid
+            <span className="cod__sub">Paid by COD once out for delivery, or via Whish</span>
           </span>
-          <span className="cod__count">{plural(denied.length, 'order')}</span>
+          <span className="cod__count">{plural(unpaid.length, 'order')}</span>
+        </li>
+        <li className="is-cancelled">
+          <span className="cod__dot" aria-hidden="true" />
+          <span>
+            {STATUS.cancelled.label}
+            <span className="cod__sub">Never charged, not counted</span>
+          </span>
+          <span className="cod__count">{plural(cancelled.length, 'order')}</span>
         </li>
       </ul>
-      <p className="cod__note">Cash on Delivery only · Delivery {delivery}</p>
+      <p className="cod__note">COD at checkout · Whish recorded by you · Delivery {delivery}</p>
     </Card>
   )
 }
@@ -245,23 +267,23 @@ export function RevenuePage() {
   const days = Number(period)
   const versus = `previous ${days} days`
 
-  const revenue = revenueCents(days)
-  const previous = revenueCents(days, true)
-  const paid = MOCK_ORDERS.filter((order) => inPeriod(order.paidAt, days))
-  const paidBefore = MOCK_ORDERS.filter((order) => inPeriod(order.paidAt, days, true)).length
-  const active = MOCK_ORDERS.filter(inProgress)
-  const toCollect = active.reduce((sum, order) => sum + order.totalCents, 0)
-  const failed = MOCK_ORDERS.filter((order) => order.status === 'delivery_failed' && inPeriod(order.placedAt, days))
-  const denied = MOCK_ORDERS.filter((order) => order.status === 'denied' && inPeriod(order.placedAt, days))
-  const series = dailySeries(days, MOCK_ORDERS, (order) => order.paidAt, (order) => order.totalCents)
-  // Collected revenue only, like the total above.
+  const orders = useOrders()
+  const revenue = revenueCents(orders, days)
+  const previous = revenueCents(orders, days, true)
+  const paid = paidIn(orders, days)
+  const paidBefore = paidIn(orders, days, true).length
+  const reversed = reversedIn(orders, days)
+  const unpaid = orders.filter((order) => order.status === 'confirmed' && !isPaid(order))
+  const cancelled = orders.filter((order) => order.status === 'cancelled' && inPeriod(order.cancelledAt, days))
+  const series = revenueSeries(orders, days)
+  // Paid orders only, like the total above.
   const top = topProducts(paid)
     .sort((a, b) => b.revenueCents - a.revenueCents)
     .slice(0, 6)
 
   return (
     <div className="admin-page">
-      <PageHeading title="Revenue" description="Cash collected on delivery, from paid orders only.">
+      <PageHeading title="Revenue" description="Paid orders: COD as each one goes out for delivery (reversed if that delivery fails), Whish when you record the transfer.">
         <FilterSelect label="Period" value={period} onChange={setPeriod} options={REVENUE_PERIODS} />
       </PageHeading>
 
@@ -275,17 +297,17 @@ export function RevenuePage() {
         <StatCard icon="transactions" label="Average order" value={formatPrice(paid.length ? Math.round(revenue / paid.length) : 0)}>
           Across {paid.length} paid {paid.length === 1 ? 'order' : 'orders'}
         </StatCard>
-        <StatCard icon="cash" label="Pending collection" value={formatPrice(toCollect)}>
-          From {active.length} {active.length === 1 ? 'order' : 'orders'} on the way
+        <StatCard icon="cash" label="Reversed" value={formatPrice(totalOf(reversed))}>
+          {reversed.length} failed COD {reversed.length === 1 ? 'delivery' : 'deliveries'}, deducted
         </StatCard>
       </ul>
 
       <div className="rev-grid">
         <Card title="Revenue per day" action={<p className="admin-card__note">{REVENUE_PERIODS.find((option) => option.value === period).label}</p>}>
-          <BarChart data={series} label={`Revenue collected per day, last ${days} days`} />
+          <BarChart data={series} label={`Revenue per day, last ${days} days`} />
         </Card>
 
-        <CodSummary collected={revenue} pending={toCollect} failed={failed} denied={denied} />
+        <PaymentsSummary paid={paid} reversed={reversed} unpaid={unpaid} cancelled={cancelled} />
       </div>
 
       <Card title="Top products by revenue">
