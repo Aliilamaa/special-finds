@@ -1,12 +1,13 @@
 import { Link } from 'react-router-dom'
-import { STOREFRONT_COPY, useStoreSettings } from '../../data/mock-store.js'
+import { usePublicStorefront } from '../../api/store-content.js'
+import { STOREFRONT_COPY } from '../../data/mock-store.js'
 import { INSTAGRAM_URL } from '../../data/navigation.js'
 import logoUrl from '../../assets/special-finds-logo.png'
 
 const CURRENT_YEAR = new Date().getFullYear()
 
 function SiteFooter() {
-  const { instagramUrl } = useStoreSettings()
+  const { supportEmail, businessPhone, instagramUrl } = usePublicStorefront().data?.settings ?? {}
   const { tagline, contactText } = STOREFRONT_COPY
   return (
     <footer className="sf-footer">
@@ -40,9 +41,10 @@ function SiteFooter() {
 
           <div>
             <h2 className="sf-footer__heading">Contact</h2>
-            {/* Placeholder details (Website Content) until Store Details feeds them. */}
             <ul className="sf-footer__list">
-              <li className="text-muted">{contactText}</li>
+              {supportEmail && <li><a href={`mailto:${supportEmail}`}>{supportEmail}</a></li>}
+              {businessPhone && <li><a href={`tel:${businessPhone}`}>{businessPhone}</a></li>}
+              {!supportEmail && !businessPhone && <li className="text-muted">{contactText}</li>}
             </ul>
           </div>
 

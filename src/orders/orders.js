@@ -1,4 +1,7 @@
 import { sessionStore, subtotalCents } from '../cart/cart.js'
+import { normalizeLebanesePhone } from '../../shared/phone.js'
+
+export { normalizeLebanesePhone } from '../../shared/phone.js'
 
 // Mock orders (Phases 2E-2F): the frontend stand-in for the order API.
 // Checkout places an order here and Track Order reads the same record back;
@@ -35,21 +38,6 @@ export const CUSTOMER_STATUS = {
  * any 7-digit national number (landlines, 03 mobiles) or an 8-digit one
  * starting with 7 or 8 (newer mobiles), so no real prefix is turned away.
  */
-export function normalizeLebanesePhone(input) {
-  const raw = String(input ?? '').trim()
-  if (!/^\+?[\d\s().-]+$/.test(raw)) return null
-  let digits = raw.replace(/\D/g, '')
-  if (raw.startsWith('+') || digits.startsWith('00')) {
-    digits = digits.replace(/^00/, '')
-    if (!digits.startsWith('961')) return null
-    digits = digits.slice(3)
-  } else if (digits.startsWith('961') && digits.length >= 10) {
-    digits = digits.slice(3)
-  }
-  digits = digits.replace(/^0/, '')
-  return /^[1-9]\d{6}$/.test(digits) || /^[78]\d{7}$/.test(digits) ? `+961${digits}` : null
-}
-
 /** "+9613123456" -> "+961 3 123 456", "+96170123456" -> "+961 70 123 456". */
 export function formatPhone(canonical) {
   const n = canonical.slice(4)

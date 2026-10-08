@@ -4,7 +4,8 @@ import { Drawer } from '../common/Overlays.jsx'
 import CategoryTree, { ChevronIcon } from './CategoryTree.jsx'
 import { CartContents, CartFooter, CartTitle } from './CartPanel.jsx'
 import { useCart } from '../../cart/cart.js'
-import { STOREFRONT_COPY, useStoreSettings, useStorefrontCatalog } from '../../data/mock-store.js'
+import { usePublicStorefront } from '../../api/store-content.js'
+import { STOREFRONT_COPY, useStorefrontCatalog } from '../../data/mock-store.js'
 import { INSTAGRAM_URL, PRIMARY_LINKS } from '../../data/navigation.js'
 import logoUrl from '../../assets/special-finds-logo.png'
 import './storefront-shell.css'
@@ -124,7 +125,7 @@ function InstagramIcon() {
 /* Visible label first so the accessible name starts with what sighted users
    read ("DM Us Now on Instagram, opens in a new tab"). */
 function InstagramLink({ className }) {
-  const { instagramUrl } = useStoreSettings()
+  const { instagramUrl } = usePublicStorefront().data?.settings ?? {}
   const { dmLabel } = STOREFRONT_COPY
   return (
     <a

@@ -1,6 +1,6 @@
 # Backend foundation
 
-The API uses Node.js 22, Express and PostgreSQL through `pg`. It is intentionally limited to foundation infrastructure and `GET /api/v1/health`; the business schema starts in Step 1.
+The API uses Node.js 22, Express and PostgreSQL through `pg`. It includes the health and Admin Auth foundations plus the Store Details and versioned Website Content data layer.
 
 ## Local PostgreSQL setup
 
@@ -18,6 +18,7 @@ The API uses Node.js 22, Express and PostgreSQL through `pg`. It is intentionall
 - `npm run test:server` runs Node's built-in tests using `.env.test` and the test database.
 - `npm run test:schema` migrates the test database and verifies schema constraints against controlled synthetic rows.
 - `npm run test:auth` verifies password, login, session, logout, origin and rate-limit behavior against the test database.
+- `npm run test:store-content` verifies the protected Store Details and Website Content APIs and the public storefront DTO.
 - `npm run admin:create` interactively creates or explicitly updates an Admin; passwords are entered through hidden terminal prompts.
 
 Migration files live in `server/db/migrations` and run in filename order. Applied names and SHA-256 checksums are stored in `schema_migrations`; applied files must never be edited. Schema tests truncate only the verified `_test` database and never reset development.

@@ -33,7 +33,7 @@ import {
   transactionsOf,
   useOrders,
 } from '../../data/mock-admin.js'
-import { useStoreSettings } from '../../data/mock-store.js'
+import { publicDeliverySettings, usePublicStorefront } from '../../api/store-content.js'
 import { DELIVERY_ZONES, deliveryFeeCents } from '../../orders/orders.js'
 import { formatPrice } from '../../utils/money.js'
 
@@ -179,7 +179,7 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`
  * Details.
  */
 function PaymentsSummary({ paid, reversed, unpaid, cancelled }) {
-  const settings = useStoreSettings()
+  const settings = publicDeliverySettings(usePublicStorefront().data)
   const whishCents = totalOf(paid.filter((order) => order.paymentMethod === WHISH.id))
   const codCents = totalOf(paid) - whishCents
   const reversedCents = totalOf(reversed)

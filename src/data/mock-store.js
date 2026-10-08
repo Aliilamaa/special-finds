@@ -1,14 +1,11 @@
 import { useSyncExternalStore } from 'react'
 import { effectivePriceCents, indexCategories } from '../utils/catalog.js'
-import { MOCK_BRANDS, MOCK_CATEGORIES, MOCK_PRODUCTS, MOCK_PROMOTION, MOCK_STORE } from './mock-storefront.js'
-import { INSTAGRAM_URL } from './navigation.js'
+import { MOCK_BRANDS, MOCK_CATEGORIES, MOCK_PRODUCTS } from './mock-storefront.js'
 
 // Session mock store (Phase 3): the ONE catalogue that Admin edits and the
-// storefront shows, plus Admin's store settings and website content. It
-// starts as the very mock-storefront.js objects, so nothing is duplicated;
-// every edit replaces state immutably and re-renders every reader. It lives
-// in memory for the session: a reload restores the mock. Replaced by the
-// catalogue, settings and content APIs later.
+// storefront shows, plus Admin notifications and toasts. Store Details and
+// Website Content now live behind their APIs. Catalogue edits remain in
+// memory for the session until their later backend gate.
 
 // An edit to this file (or to the mock data it starts from) reloads the page in
 // development: hot-swapping it would leave the old and new copies of these
@@ -30,23 +27,6 @@ export function createStore(initial) {
       listeners.forEach((listener) => listener())
     },
     subscribe,
-  }
-}
-
-function readSession(key, fallback) {
-  try {
-    const saved = globalThis.sessionStorage?.getItem(key)
-    return saved ? JSON.parse(saved) : fallback
-  } catch {
-    return fallback
-  }
-}
-
-function writeSession(key, value) {
-  try {
-    globalThis.sessionStorage?.setItem(key, JSON.stringify(value))
-  } catch {
-    // The in-memory mock still works when browser storage is unavailable.
   }
 }
 
@@ -435,30 +415,6 @@ export async function uploadImage(file) {
   return URL.createObjectURL(file)
 }
 
-// Store settings and website content (Admin only for now) ------------------------------------
-
-const feeText = (cents) => (cents == null ? '' : String(cents / 100))
-
-/** Delivery is priced per zone (DELIVERY_ZONES in orders.js), in US dollars as typed; empty is not set yet. */
-const SETTINGS_SESSION_KEY = 'sf-mock-store-settings'
-const initialSettings = {
-  supportEmail: '',
-  businessPhone: '',
-  instagramUrl: INSTAGRAM_URL,
-  orderEmail: '',
-  freeDelivery: MOCK_PROMOTION.freeDelivery,
-  deliveryFeeInside: feeText(MOCK_STORE.deliveryFeeInsideCents),
-  deliveryFeeOutside: feeText(MOCK_STORE.deliveryFeeOutsideCents),
-}
-const settings = createStore({ ...initialSettings, ...readSession(SETTINGS_SESSION_KEY, {}) })
-
-export const useStoreSettings = () => useSyncExternalStore(settings.subscribe, settings.get)
-export function saveStoreSettings(values) {
-  settings.set(() => values)
-  writeSession(SETTINGS_SESSION_KEY, values)
-  showToast('Store details saved.')
-}
-
 /** The storefront's fixed words (no longer edited in Admin: Website Content keeps only the bars and policies). */
 export const STOREFRONT_COPY = {
   bestSellersTitle: 'Best Sellers',
@@ -471,57 +427,4 @@ export const STOREFRONT_COPY = {
   cartKdTitle: 'KD would recommend',
   tagline: 'A curated boutique selection.',
   contactText: 'Store contact details coming soon.',
-}
-
-/**
- * The policies Website Content edits. None is written yet (no policy text is
- * invented), so each starts unpublished; the storefront has no policy pages yet.
- */
-export const POLICIES = [
-  { key: 'delivery', name: 'Delivery policy' },
-  { key: 'returns', name: 'Cancellation and refund policy' },
-  { key: 'privacy', name: 'Privacy policy' },
-  { key: 'terms', name: 'Terms and conditions' },
-]
-
-const LOADED_AT = new Date().toISOString()
-const section = (values, version = 1) => ({ version, savedAt: version ? LOADED_AT : null, values })
-
-/** One versioned section per editor tab or policy: a save (publish) makes its next version. */
-const CONTENT_SESSION_KEY = 'sf-mock-website-content'
-const initialContent = {
-  announcement: section({ enabled: MOCK_PROMOTION.freeDelivery, text: 'Free delivery for the first month' }),
-  textBar: section({ enabled: false, text: '' }, 0),
-  ...Object.fromEntries(POLICIES.map(({ key, name }) => [key, section({ title: name, body: '' }, 0)])),
-}
-const content = createStore({ ...initialContent, ...readSession(CONTENT_SESSION_KEY, {}) })
-
-export const useWebsiteContent = () => useSyncExternalStore(content.subscribe, content.get)
-
-/** A save makes the next version of that section. */
-export function saveWebsiteContent(key, values) {
-  const current = content.get()
-  const next = {
-    ...current,
-    [key]: { version: current[key].version + 1, savedAt: new Date().toISOString(), values },
-  }
-  content.set(() => next)
-  writeSession(CONTENT_SESSION_KEY, next)
-  showToast(POLICIES.some((item) => item.key === key) ? 'Policy published.' : 'Website content saved.')
-}
-
-export function selectStorefrontAnnouncement(storeSettings, websiteContent) {
-  const announcement = websiteContent.announcement.values
-  return {
-    visible: Boolean(storeSettings.freeDelivery && announcement.enabled),
-    text: announcement.text,
-  }
-}
-
-export function getStorefrontAnnouncement() {
-  return selectStorefrontAnnouncement(settings.get(), content.get())
-}
-
-export function useStorefrontAnnouncement() {
-  return selectStorefrontAnnouncement(useStoreSettings(), useWebsiteContent())
 }

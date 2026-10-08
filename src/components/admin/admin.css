@@ -1224,6 +1224,27 @@
   gap: var(--space-md);
 }
 
+.admin-settings--loading {
+  display: grid;
+  min-height: 28rem;
+  align-content: start;
+  gap: var(--space-lg);
+}
+
+.admin-settings--loading .skeleton:nth-of-type(2) {
+  width: min(75%, 18rem);
+}
+
+.admin-settings--loading .skeleton--block {
+  width: 100%;
+}
+
+.admin-settings--load-error {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-md);
+}
+
 /* Policies: the list (a vertical tab list) beside the chosen policy's draft. */
 .admin-policies {
   display: grid;

@@ -8,7 +8,7 @@ import BackButton from '../../components/storefront/BackButton.jsx'
 import { CartLine } from '../../components/storefront/CartPanel.jsx'
 import OrderSummary, { OrderOverview, OrderTotals } from '../../components/storefront/OrderSummary.jsx'
 import SignatureHeading from '../../components/storefront/SignatureHeading.jsx'
-import { useStoreSettings } from '../../data/mock-store.js'
+import { publicDeliverySettings, usePublicStorefront } from '../../api/store-content.js'
 import {
   CASH_ON_DELIVERY,
   DELIVERY_ZONES,
@@ -46,8 +46,7 @@ export function CheckoutPage() {
   const [errors, setErrors] = useState({})
   const [attempted, setAttempted] = useState(false)
   const refocusRef = useRef(false)
-  // Store Details' delivery settings, as Admin last saved them this session.
-  const settings = useStoreSettings()
+  const settings = publicDeliverySettings(usePublicStorefront().data)
 
   // Removing a line removes the button that had focus: move focus to the
   // next line's remove button, or to Shop Now once the cart is empty.

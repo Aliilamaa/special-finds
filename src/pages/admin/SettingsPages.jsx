@@ -1,17 +1,27 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { ApiError } from '../../api/client.js'
+import {
+  POLICIES,
+  getStoreDetails,
+  getWebsiteContent,
+  postWebsiteContent,
+  putStoreDetails,
+} from '../../api/store-content.js'
 import { Card, PageHeading } from '../../components/admin/AdminUI.jsx'
 import Badge from '../../components/common/Badge.jsx'
 import Button from '../../components/common/Button.jsx'
+import { Skeleton } from '../../components/common/Feedback.jsx'
 import { Input, Toggle } from '../../components/common/FormControls.jsx'
 import { formatDateTime } from '../../components/admin/admin-helpers.js'
-import { POLICIES, saveStoreSettings, saveWebsiteContent, useStoreSettings, useWebsiteContent } from '../../data/mock-store.js'
+import { showToast } from '../../data/mock-store.js'
 import { normalizeLebanesePhone } from '../../orders/orders.js'
+import { centsToDollarInput, dollarInputToCents } from '../../utils/money-input.js'
 
-// Settings (Phase 3, mock), after Cosmic Beauty's admin structure: Store
+// Settings, after Cosmic Beauty's admin structure: Store
 // Details is one stacked form in titled groups; Website Content is a tabbed
 // editor (announcement bar, text bar, policies) where each section saves as
 // its next version. Both sit in one
-// centred settings surface (admin-page--narrow). Saves last for this session;
+// centred settings surface (admin-page--narrow). PostgreSQL-backed saves
 // a save keeps the page (and tab) where it is, and the shared toast confirms.
 
 const optional = (label) => (
@@ -46,7 +56,50 @@ function useSettingsForm(initial, check) {
     return !first
   }
 
-  return { values, setValues, errors, set, validate }
+  function applyErrors(found) {
+    setErrors(found)
+    setAttempted(true)
+    const first = Object.keys(found)[0]
+    if (first) document.getElementById(first)?.focus()
+  }
+
+  function accept(next) {
+    setValues(next)
+    setErrors({})
+    setAttempted(false)
+  }
+
+  return { values, errors, set, validate, applyErrors, accept }
+}
+
+function SettingsSkeleton({ page, description, content = false }) {
+  return (
+    <div
+      className={`admin-page admin-page--narrow${content ? ' admin-page--content' : ''}`}
+      aria-busy="true"
+    >
+      <PageHeading title={page} description={description} />
+      <Card className="admin-settings admin-settings--loading">
+        <span className="visually-hidden" role="status">Loading {page}</span>
+        <Skeleton />
+        <Skeleton />
+        <Skeleton variant="block" />
+        <Skeleton />
+      </Card>
+    </div>
+  )
+}
+
+function SettingsLoadError({ page, retry }) {
+  return (
+    <div className="admin-page admin-page--narrow">
+      <PageHeading title={page} description={`${page} could not be loaded.`} />
+      <Card className="admin-settings admin-settings--load-error">
+        <p role="alert">Check your connection, then try again.</p>
+        <Button onClick={retry}>Try again</Button>
+      </Card>
+    </div>
+  )
 }
 
 // Store Details ----------------------------------------------------------------------
@@ -83,30 +136,111 @@ function storeErrors(values) {
 }
 
 export function StoreDetailsPage() {
-  const form = useSettingsForm(useStoreSettings(), storeErrors)
+  const [state, setState] = useState({ loading: true, value: null, error: false })
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    getStoreDetails({ signal: controller.signal })
+      .then((value) => setState({ loading: false, value, error: false }))
+      .catch((error) => {
+        if (error.name !== 'AbortError') setState({ loading: false, value: null, error: true })
+      })
+    return () => controller.abort()
+  }, [attempt])
+
+  if (state.loading) {
+    return (
+      <SettingsSkeleton
+        page="Store Details"
+        description="How customers reach the store, where new orders are announced, and what delivery costs."
+      />
+    )
+  }
+  if (state.error) {
+    return (
+      <SettingsLoadError
+        page="Store Details"
+        retry={() => {
+          setState({ loading: true, value: null, error: false })
+          setAttempt((value) => value + 1)
+        }}
+      />
+    )
+  }
+  return <StoreDetailsForm initial={state.value} />
+}
+
+function storeDetailsFormValues(details) {
+  return {
+    supportEmail: details.supportEmail ?? '',
+    businessPhone: details.businessPhone ?? '',
+    instagramUrl: details.instagramUrl ?? '',
+    orderEmail: details.orderNotificationEmail ?? '',
+    freeDelivery: details.freeDelivery,
+    deliveryFeeInside: centsToDollarInput(details.deliveryFeeInsideCents),
+    deliveryFeeOutside: centsToDollarInput(details.deliveryFeeOutsideCents),
+  }
+}
+
+function storeDetailsPayload(values) {
+  return {
+    supportEmail: values.supportEmail.trim(),
+    businessPhone: normalizeLebanesePhone(values.businessPhone),
+    instagramUrl: values.instagramUrl.trim() || null,
+    orderNotificationEmail: values.orderEmail.trim() || null,
+    freeDelivery: values.freeDelivery,
+    deliveryFeeInsideCents: values.deliveryFeeInside.trim() ? dollarInputToCents(values.deliveryFeeInside) : null,
+    deliveryFeeOutsideCents: values.deliveryFeeOutside.trim() ? dollarInputToCents(values.deliveryFeeOutside) : null,
+  }
+}
+
+const STORE_SERVER_FIELDS = {
+  supportEmail: 'store-support-email',
+  businessPhone: 'store-phone',
+  instagramUrl: 'store-instagram',
+  orderNotificationEmail: 'store-order-email',
+  freeDelivery: 'store-free-delivery',
+  deliveryFeeInsideCents: 'store-fee-inside',
+  deliveryFeeOutsideCents: 'store-fee-outside',
+}
+
+function StoreDetailsForm({ initial }) {
+  const form = useSettingsForm(storeDetailsFormValues(initial), storeErrors)
   const { values, errors } = form
+  const [saving, setSaving] = useState(false)
   const field = (key, id) => ({
     id,
     value: values[key],
     error: errors[id],
+    disabled: saving,
     onChange: (event) => form.set(key, event.target.value),
   })
 
-  function save(event) {
+  function normalizeFee(key) {
+    const cents = dollarInputToCents(values[key])
+    if (cents != null) form.set(key, centsToDollarInput(cents))
+  }
+
+  async function save(event) {
     event.preventDefault()
+    if (saving) return
     if (!form.validate()) return
-    const next = {
-      ...values,
-      supportEmail: values.supportEmail.trim(),
-      // Kept in E.164, the form every channel accepts.
-      businessPhone: normalizeLebanesePhone(values.businessPhone),
-      instagramUrl: values.instagramUrl.trim(),
-      orderEmail: values.orderEmail.trim(),
-      deliveryFeeInside: values.deliveryFeeInside.trim(),
-      deliveryFeeOutside: values.deliveryFeeOutside.trim(),
+    setSaving(true)
+    try {
+      const saved = await putStoreDetails(storeDetailsPayload(values))
+      form.accept(storeDetailsFormValues(saved))
+      showToast('Store details saved.')
+    } catch (error) {
+      if (error instanceof ApiError && error.fields) {
+        form.applyErrors(Object.fromEntries(
+          Object.entries(error.fields).map(([key, message]) => [STORE_SERVER_FIELDS[key] ?? key, message]),
+        ))
+      }
+      showToast('Store details could not be saved.', 'error')
+    } finally {
+      setSaving(false)
     }
-    form.setValues(next)
-    saveStoreSettings(next)
   }
 
   return (
@@ -117,7 +251,7 @@ export function StoreDetailsPage() {
       />
 
       <Card className="admin-settings">
-        <form className="admin-settings__form" onSubmit={save} noValidate>
+        <form className="admin-settings__form" onSubmit={save} noValidate aria-busy={saving || undefined}>
           <fieldset className="admin-settings__group">
             <legend className="type-title">Contact</legend>
             <Input
@@ -161,6 +295,7 @@ export function StoreDetailsPage() {
             <Toggle
               id="store-free-delivery"
               checked={values.freeDelivery}
+              disabled={saving}
               onChange={(event) => form.set('freeDelivery', event.target.checked)}
               label="Free delivery for the first month"
               description="While on, delivery is Free everywhere at checkout, inside and outside Beirut."
@@ -171,12 +306,16 @@ export function StoreDetailsPage() {
                 label={optional('Inside Beirut delivery fee (USD)')}
                 inputMode="decimal"
                 placeholder="e.g. 3"
+                helperText="Enter 3.50 for $3.50, or leave blank if it will be confirmed later."
+                onBlur={() => normalizeFee('deliveryFeeInside')}
               />
               <Input
                 {...field('deliveryFeeOutside', 'store-fee-outside')}
                 label={optional('Outside Beirut delivery fee (USD)')}
                 inputMode="decimal"
                 placeholder="e.g. 5"
+                helperText="Enter 5.00 for $5.00, or leave blank if it will be confirmed later."
+                onBlur={() => normalizeFee('deliveryFeeOutside')}
               />
             </div>
             <p className="admin-hint">
@@ -188,7 +327,7 @@ export function StoreDetailsPage() {
           </fieldset>
 
           <div className="admin-settings__actions">
-            <Button type="submit">Save Changes</Button>
+            <Button type="submit" loading={saving} loadingText="Saving…">Save Changes</Button>
           </div>
         </form>
       </Card>
@@ -205,16 +344,20 @@ export function StoreDetailsPage() {
  */
 const BARS = {
   announcement: {
+    contentKey: 'announcementBar',
+    section: 'announcement_bar',
     toggle: 'Show the announcement bar',
-    description: 'The slim line above the storefront header. It shows while free delivery is on in Store Details.',
+    description: 'Appears on the storefront only when this is enabled and Free Delivery is enabled in Store Details.',
     label: 'Announcement text',
     max: 80,
     helper: 'One short line about the free-delivery promotion.',
     missing: 'Enter the announcement text, or turn the bar off.',
   },
   textBar: {
+    contentKey: 'textBar',
+    section: 'text_bar',
     toggle: 'Show the text bar',
-    description: 'A short line of text for the storefront. Saved for this session: the storefront has no text bar yet.',
+    description: 'A short line of text for the storefront. The storefront has no text bar yet.',
     label: 'Text bar text',
     max: 120,
     helper: 'Keep it to one line.',
@@ -231,11 +374,11 @@ const TABS = [
 /** "Current version: 2 · Last saved 2 October 2026, 2:43 PM", or that nothing is out yet. */
 function VersionLine({ saved, dirty, never = 'Not saved yet' }) {
   return (
-    <div className="admin-version">
+    <div className="admin-version" aria-live="polite">
       <p>
         {saved.version ? (
           <>
-            Current version: {saved.version} · Last saved <time dateTime={saved.savedAt}>{formatDateTime(saved.savedAt)}</time>
+            Current version: {saved.version} · Last saved <time dateTime={saved.publishedAt}>{formatDateTime(saved.publishedAt)}</time>
           </>
         ) : (
           never
@@ -247,7 +390,7 @@ function VersionLine({ saved, dirty, never = 'Not saved yet' }) {
 }
 
 /** A labelled text field with (required) or (optional), a hint, its character count and its error. */
-function ContentField({ id, label, value, max, helper, required, error, multiline, onChange }) {
+function ContentField({ id, label, value, max, helper, required, error, multiline, disabled, onChange }) {
   const Control = multiline ? 'textarea' : 'input'
   const describedBy = [helper && `${id}-hint`, `${id}-count`, error && `${id}-error`].filter(Boolean).join(' ')
   return (
@@ -262,6 +405,7 @@ function ContentField({ id, label, value, max, helper, required, error, multilin
         maxLength={max}
         rows={multiline ? 10 : undefined}
         required={required}
+        disabled={disabled}
         aria-invalid={error ? true : undefined}
         aria-describedby={describedBy}
         onChange={(event) => onChange(event.target.value)}
@@ -284,27 +428,52 @@ function ContentField({ id, label, value, max, helper, required, error, multilin
 }
 
 /** The announcement bar or the text bar: on/off and one line, saved as its next version. */
-function BarSection({ name, saved }) {
+function BarSection({ name, saved, onSaved }) {
   const bar = BARS[name]
   const textId = `content-${name}-text`
-  const form = useSettingsForm(saved.values, (values) => (values.enabled && !values.text.trim() ? { [textId]: bar.missing } : {}))
-  const dirty = form.values.enabled !== saved.values.enabled || form.values.text !== saved.values.text
+  const form = useSettingsForm(
+    { enabled: saved.isEnabled, text: saved.text },
+    (values) => (values.enabled && !values.text.trim() ? { [textId]: bar.missing } : {}),
+  )
+  const [saving, setSaving] = useState(false)
+  const dirty = form.values.enabled !== saved.isEnabled || form.values.text !== saved.text
 
-  function save(event) {
+  async function save(event) {
     event.preventDefault()
+    if (saving) return
     if (!form.validate()) return
-    const values = { enabled: form.values.enabled, text: form.values.text.trim() }
-    form.setValues(values)
-    saveWebsiteContent(name, values)
+    setSaving(true)
+    try {
+      const current = await postWebsiteContent(bar.section, {
+        isEnabled: form.values.enabled,
+        text: form.values.text.trim(),
+      })
+      form.accept({ enabled: current.isEnabled, text: current.text })
+      onSaved(current)
+      showToast('Website content saved.')
+    } catch (error) {
+      if (error instanceof ApiError && error.fields) {
+        form.applyErrors(Object.fromEntries(
+          Object.entries(error.fields).map(([key, message]) => [
+            key === 'text' ? textId : key === 'isEnabled' ? `content-${name}-enabled` : key,
+            message,
+          ]),
+        ))
+      }
+      showToast('Website content could not be saved.', 'error')
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
     <>
       <VersionLine saved={saved} dirty={dirty} />
-      <form className="admin-settings__form" onSubmit={save} noValidate>
+      <form className="admin-settings__form" onSubmit={save} noValidate aria-busy={saving || undefined}>
         <Toggle
           id={`content-${name}-enabled`}
           checked={form.values.enabled}
+          disabled={saving}
           onChange={(event) => form.set('enabled', event.target.checked)}
           label={bar.toggle}
           description={bar.description}
@@ -316,11 +485,12 @@ function BarSection({ name, saved }) {
           max={bar.max}
           helper={bar.helper}
           required={form.values.enabled}
+          disabled={saving}
           error={form.errors[textId]}
           onChange={(value) => form.set('text', value)}
         />
         <div className="admin-settings__actions">
-          <Button type="submit">Save Changes</Button>
+          <Button type="submit" loading={saving} loadingText="Saving…">Save Changes</Button>
         </div>
       </form>
     </>
@@ -328,36 +498,55 @@ function BarSection({ name, saved }) {
 }
 
 /** One policy's next version: title and body, both required; Publish makes it the current version. */
-function PolicySection({ policy, saved }) {
+function PolicySection({ policy, saved, onSaved }) {
   const titleId = `content-${policy.key}-title`
   const bodyId = `content-${policy.key}-body`
-  const form = useSettingsForm(saved.values, (values) => {
+  const form = useSettingsForm({ title: saved.title, body: saved.body }, (values) => {
     const errors = {}
     if (!values.title.trim()) errors[titleId] = 'Enter the policy title.'
     if (!values.body.trim()) errors[bodyId] = 'Write the policy before publishing it.'
     return errors
   })
-  const dirty = form.values.title !== saved.values.title || form.values.body !== saved.values.body
+  const [saving, setSaving] = useState(false)
+  const dirty = form.values.title !== saved.title || form.values.body !== saved.body
 
-  function publish(event) {
+  async function publish(event) {
     event.preventDefault()
+    if (saving) return
     if (!form.validate()) return
-    const values = { title: form.values.title.trim(), body: form.values.body.trim() }
-    form.setValues(values)
-    saveWebsiteContent(policy.key, values)
+    setSaving(true)
+    try {
+      const current = await postWebsiteContent(policy.section, {
+        title: form.values.title.trim(),
+        body: form.values.body.trim(),
+      })
+      form.accept({ title: current.title, body: current.body })
+      onSaved(current)
+      showToast('Policy published.')
+    } catch (error) {
+      if (error instanceof ApiError && error.fields) {
+        form.applyErrors(Object.fromEntries(
+          Object.entries(error.fields).map(([key, message]) => [key === 'title' ? titleId : bodyId, message]),
+        ))
+      }
+      showToast('Policy could not be published.', 'error')
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
     <>
       <VersionLine saved={saved} dirty={dirty} never="Not published yet" />
       <p className="admin-policy__draft">Draft for the next version</p>
-      <form className="admin-settings__form" onSubmit={publish} noValidate>
+      <form className="admin-settings__form" onSubmit={publish} noValidate aria-busy={saving || undefined}>
         <ContentField
           id={titleId}
           label="Title"
           value={form.values.title}
           max={120}
           required
+          disabled={saving}
           error={form.errors[titleId]}
           onChange={(value) => form.set('title', value)}
         />
@@ -368,11 +557,12 @@ function PolicySection({ policy, saved }) {
           max={20000}
           multiline
           required
+          disabled={saving}
           error={form.errors[bodyId]}
           onChange={(value) => form.set('body', value)}
         />
         <div className="admin-settings__actions admin-policy__actions">
-          <Button type="submit" className="admin-policy__publish">
+          <Button type="submit" className="admin-policy__publish" loading={saving} loadingText="Publishing…">
             Publish new version
           </Button>
         </div>
@@ -393,7 +583,7 @@ function tabKeyDown(event, index, count, select, nodes, vertical = false) {
 }
 
 /** The policy list beside the selected policy's editor; drafts survive switching (panels hide, not unmount). */
-function Policies({ content }) {
+function Policies({ content, onSaved }) {
   const [active, setActive] = useState(0)
   const tabs = useRef([])
   return (
@@ -428,7 +618,7 @@ function Policies({ content }) {
           aria-labelledby={`policy-tab-${policy.key}`}
           hidden={active !== index}
         >
-          <PolicySection policy={policy} saved={content[policy.key]} />
+          <PolicySection policy={policy} saved={content[policy.key]} onSaved={(saved) => onSaved(policy.key, saved)} />
         </section>
       ))}
     </div>
@@ -436,9 +626,54 @@ function Policies({ content }) {
 }
 
 export function WebsiteContentPage() {
-  const content = useWebsiteContent()
+  const [state, setState] = useState({ loading: true, content: null, error: false })
+  const [attempt, setAttempt] = useState(0)
   const [active, setActive] = useState(0)
   const tabs = useRef([])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    getWebsiteContent({ signal: controller.signal })
+      .then((content) => setState({ loading: false, content, error: false }))
+      .catch((error) => {
+        if (error.name !== 'AbortError') setState({ loading: false, content: null, error: true })
+      })
+    return () => controller.abort()
+  }, [attempt])
+
+  if (state.loading) {
+    return (
+      <SettingsSkeleton
+        page="Website Content"
+        description="The announcement bar, the text bar and the store's policies. Each saves as its next version."
+        content
+      />
+    )
+  }
+  if (state.error) {
+    return (
+      <SettingsLoadError
+        page="Website Content"
+        retry={() => {
+          setState({ loading: true, content: null, error: false })
+          setAttempt((value) => value + 1)
+        }}
+      />
+    )
+  }
+
+  const content = state.content
+  const saveBar = (name, saved) => setState((current) => ({
+    ...current,
+    content: { ...current.content, [BARS[name].contentKey]: saved },
+  }))
+  const savePolicy = (key, saved) => setState((current) => ({
+    ...current,
+    content: {
+      ...current.content,
+      policies: { ...current.content.policies, [key]: saved },
+    },
+  }))
 
   return (
     <div className="admin-page admin-page--narrow admin-page--content">
@@ -477,7 +712,15 @@ export function WebsiteContentPage() {
             aria-labelledby={`content-tab-${tab.key}`}
             hidden={active !== index}
           >
-            {tab.key === 'policies' ? <Policies content={content} /> : <BarSection name={tab.key} saved={content[tab.key]} />}
+            {tab.key === 'policies'
+              ? <Policies content={content.policies} onSaved={savePolicy} />
+              : (
+                  <BarSection
+                    name={tab.key}
+                    saved={content[BARS[tab.key].contentKey]}
+                    onSaved={(saved) => saveBar(tab.key, saved)}
+                  />
+                )}
           </section>
         ))}
       </Card>

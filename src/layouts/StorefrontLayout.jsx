@@ -1,13 +1,14 @@
-import { useLayoutEffect } from 'react'
+import { useEffect, useLayoutEffect } from 'react'
 import { Outlet, useLocation, useNavigationType } from 'react-router-dom'
 import SiteFooter from '../components/storefront/SiteFooter.jsx'
 import SiteHeader from '../components/storefront/SiteHeader.jsx'
 import CartProvider from '../cart/CartProvider.jsx'
-import { useStorefrontAnnouncement, useStorefrontCatalog } from '../data/mock-store.js'
+import { loadPublicStorefront, usePublicStorefront } from '../api/store-content.js'
+import { useStorefrontCatalog } from '../data/mock-store.js'
 
 function StorefrontLayout() {
   const { products } = useStorefrontCatalog()
-  const announcement = useStorefrontAnnouncement()
+  const publicStorefront = usePublicStorefront()
   const { pathname } = useLocation()
   const navigationType = useNavigationType()
 
@@ -19,6 +20,20 @@ function StorefrontLayout() {
     if (navigationType !== 'POP') window.scrollTo(0, 0)
   }, [pathname]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    loadPublicStorefront({ force: true }).catch(() => {})
+  }, [pathname])
+
+  useEffect(() => {
+    const refresh = () => loadPublicStorefront({ force: true }).catch(() => {})
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [])
+
+  // Public settings enhance the shell; they must never gate shopping. Until
+  // they load (or after a failure), the safe fallback is no promotion.
+  const announcement = publicStorefront.data?.content.announcementBar
+
   return (
     <CartProvider products={products}>
       <div className="app-shell storefront-shell" data-layout="storefront">
@@ -27,7 +42,7 @@ function StorefrontLayout() {
         </a>
         {/* Not sticky: it scrolls away and the header sticks on its own. */}
         {/* It announces the free-delivery promotion, so it ends with it. */}
-        {announcement.visible && (
+        {announcement?.visible && (
           <div className="sf-announcement">
             <p className="container">{announcement.text}</p>
           </div>

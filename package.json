@@ -17,6 +17,7 @@
     "test:server": "node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/config.test.js server/tests/safety.test.js server/tests/app.test.js",
     "test:schema": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/schema.test.js server/tests/migration.test.js",
     "test:auth": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/password.test.js server/tests/auth-security.test.js server/tests/auth.test.js",
+    "test:store-content": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/store-content-api.test.js",
     "test:frontend-auth": "node --test server/tests/frontend-auth.test.js",
     "test:frontend-content": "node --test server/tests/storefront-announcement.test.js"
   },
