@@ -7,9 +7,16 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "server": "node --env-file-if-exists=.env server/server.js",
+    "server:dev": "node --watch --env-file-if-exists=.env server/server.js",
+    "db:setup": "powershell -NoProfile -ExecutionPolicy Bypass -File server/db/setup-local.ps1",
+    "db:migrate": "node --env-file-if-exists=.env server/db/migrate.js",
+    "test:server": "node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/config.test.js server/tests/safety.test.js server/tests/app.test.js"
   },
   "dependencies": {
+    "express": "^5.2.1",
+    "pg": "^8.23.1",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-router-dom": "^7.18.4"
