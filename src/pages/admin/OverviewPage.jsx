@@ -1,8 +1,8 @@
 import { Link, useNavigate } from 'react-router-dom'
+import { useAuth } from '../../auth/auth-context.js'
 import { BarChart, Card, Donut, StatCard, StatusBadge, Thumb, Trend } from '../../components/admin/AdminUI.jsx'
 import { STATUS } from '../../components/admin/admin-helpers.js'
 import {
-  ADMIN,
   inProgress,
   inventoryRows,
   revenueCents,
@@ -18,10 +18,11 @@ import { formatPrice } from '../../utils/money.js'
 import { OrdersTable } from './OrdersPage.jsx'
 
 function OverviewPage() {
+  const { admin } = useAuth()
   const navigate = useNavigate()
   const { products } = useCatalog()
   const orders = useOrders()
-  const firstName = ADMIN.name.split(' ')[0]
+  const firstName = admin.name.trim().split(/\s+/)[0]
 
   // New orders: received and waiting for review. In progress: confirmed, not out for delivery yet.
   const newOrders = orders.filter((order) => order.status === 'reserved').length

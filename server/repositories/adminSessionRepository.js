@@ -1,0 +1,56 @@
+import {
+  SESSION_HARD_LIFETIME_SECONDS,
+  SESSION_IDLE_LIFETIME_DAYS,
+  SESSION_REFRESH_MINUTES,
+} from '../security/session.js'
+
+export async function createAdminSession(db, adminId, tokenHash) {
+  await db.query(
+    `INSERT INTO admin_sessions (admin_id, token_hash, last_seen_at, expires_at)
+     VALUES ($1, $2, clock_timestamp(), clock_timestamp() + ($3 * interval '1 second'))`,
+    [adminId, tokenHash, SESSION_HARD_LIFETIME_SECONDS],
+  )
+}
+
+export async function deleteSessionByHash(db, tokenHash) {
+  if (tokenHash) await db.query('DELETE FROM admin_sessions WHERE token_hash = $1', [tokenHash])
+}
+
+export async function deleteSessionsForAdmin(db, adminId) {
+  await db.query('DELETE FROM admin_sessions WHERE admin_id = $1', [adminId])
+}
+
+export async function deleteExpiredSessions(db) {
+  await db.query(
+    `DELETE FROM admin_sessions
+     WHERE expires_at <= clock_timestamp()
+        OR last_seen_at < clock_timestamp() - ($1 * interval '1 day')`,
+    [SESSION_IDLE_LIFETIME_DAYS],
+  )
+}
+
+export async function findValidSession(db, tokenHash) {
+  if (!tokenHash) return null
+  const result = await db.query(
+    `SELECT session.id, session.last_seen_at,
+            admin.id AS admin_id, admin.username, admin.name, admin.email
+     FROM admin_sessions AS session
+     JOIN admins AS admin ON admin.id = session.admin_id
+     WHERE session.token_hash = $1
+       AND session.expires_at > clock_timestamp()
+       AND session.last_seen_at >= clock_timestamp() - ($2 * interval '1 day')
+       AND admin.is_enabled = true`,
+    [tokenHash, SESSION_IDLE_LIFETIME_DAYS],
+  )
+  return result.rows[0] ?? null
+}
+
+export async function refreshSession(db, id) {
+  await db.query(
+    `UPDATE admin_sessions
+     SET last_seen_at = clock_timestamp()
+     WHERE id = $1
+       AND last_seen_at < clock_timestamp() - ($2 * interval '1 minute')`,
+    [id, SESSION_REFRESH_MINUTES],
+  )
+}

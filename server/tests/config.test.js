@@ -34,3 +34,14 @@ test('test configuration requires a database name ending in _test', () => {
     /ends in _test/,
   )
 })
+
+test('production requires an HTTPS application origin', () => {
+  assert.throws(
+    () => loadConfig({ ...SAFE_ENV, NODE_ENV: 'production', APP_ORIGIN: 'http://admin.example.com' }),
+    /must use https in production/,
+  )
+  assert.equal(
+    loadConfig({ ...SAFE_ENV, NODE_ENV: 'production', APP_ORIGIN: 'https://admin.example.com' }).appOrigin,
+    'https://admin.example.com',
+  )
+})

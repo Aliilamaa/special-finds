@@ -1,0 +1,42 @@
+let unauthorizedHandler = () => {}
+
+export class ApiError extends Error {
+  constructor(status, code, message, { fields, retryAfter } = {}) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+    this.fields = fields
+    this.retryAfter = retryAfter
+  }
+}
+
+export function setUnauthorizedHandler(handler) {
+  unauthorizedHandler = handler ?? (() => {})
+}
+
+export async function apiRequest(path, { method = 'GET', body, signal, authFailure = true } = {}) {
+  const headers = { Accept: 'application/json' }
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  const response = await fetch(`/api/v1${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    credentials: 'same-origin',
+    signal,
+  })
+  const payload = response.headers.get('content-type')?.includes('application/json')
+    ? await response.json().catch(() => null)
+    : null
+
+  if (response.ok) return payload
+  const error = payload?.error
+  const apiError = new ApiError(
+    response.status,
+    error?.code ?? 'request_failed',
+    error?.message ?? 'The request could not be completed.',
+    { fields: error?.fields, retryAfter: response.headers.get('retry-after') },
+  )
+  if (response.status === 401 && authFailure) unauthorizedHandler()
+  throw apiError
+}

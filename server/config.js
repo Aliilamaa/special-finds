@@ -50,6 +50,9 @@ export function loadConfig(env = process.env) {
   if (appOriginUrl.pathname !== '/' || appOriginUrl.search || appOriginUrl.hash) {
     throw new ConfigError('APP_ORIGIN must contain only the origin, without a path, query, or fragment.')
   }
+  if (nodeEnv === 'production' && appOriginUrl.protocol !== 'https:') {
+    throw new ConfigError('APP_ORIGIN must use https in production.')
+  }
 
   const developmentDatabaseUrl = parseUrl(required(env, 'DATABASE_URL'), 'DATABASE_URL', ['postgres:', 'postgresql:'])
   const testValue = env.TEST_DATABASE_URL?.trim()

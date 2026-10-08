@@ -35,3 +35,9 @@ export const ADMIN_NAV = [
     ],
   },
 ]
+
+export function adminNavGroupForPath(pathname) {
+  return ADMIN_NAV.find((group) =>
+    group.label && group.links.some((link) => pathname === link.to || pathname.startsWith(`${link.to}/`)),
+  )?.label ?? null
+}

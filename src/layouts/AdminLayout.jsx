@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { useAuth } from '../auth/auth-context.js'
 import { Icon } from '../components/admin/AdminIcons.jsx'
 import AdminSidebar, { AdminNav, LogoutLink } from '../components/admin/AdminSidebar.jsx'
 import AdminTopbar from '../components/admin/AdminTopbar.jsx'
@@ -185,6 +186,7 @@ function AdminToast() {
  * toast instead.
  */
 function AdminLayout() {
+  const { admin } = useAuth()
   const desktop = useDesktop()
   const [collapsed, setCollapsed] = useState(false)
   const [navOpen, setNavOpen] = useState(false)
@@ -215,6 +217,7 @@ function AdminLayout() {
 
       <div className="admin-shell__column">
         <AdminTopbar
+          admin={admin}
           navExpanded={desktop ? !collapsed : navOpen}
           navControls={desktop ? 'admin-sidebar' : undefined}
           onToggleNav={() => (desktop ? setCollapsed((value) => !value) : setNavOpen(true))}
@@ -235,7 +238,7 @@ function AdminLayout() {
         title="Menu"
       >
         <div className="admin-side admin-side--drawer">
-          <AdminNav />
+          <AdminNav key={location.pathname} collapsible />
           <LogoutLink />
         </div>
       </Drawer>

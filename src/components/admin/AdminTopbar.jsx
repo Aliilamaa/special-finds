@@ -1,18 +1,12 @@
-import { ADMIN } from '../../data/mock-admin.js'
+import { adminInitials } from '../../auth/helpers.js'
 import { Icon } from './AdminIcons.jsx'
-
-const INITIALS = ADMIN.name
-  .split(' ')
-  .map((part) => part[0])
-  .join('')
-  .slice(0, 2)
 
 /**
  * The quiet top bar: the navigation toggle (collapses the sidebar on
  * desktop, opens the drawer below 64rem), the notification bell and the one
  * Admin identity. Page titles live in the pages.
  */
-function AdminTopbar({ navExpanded, navControls, onToggleNav, unreadCount, onOpenNotifications }) {
+function AdminTopbar({ admin, navExpanded, navControls, onToggleNav, unreadCount, onOpenNotifications }) {
   return (
     <header className="admin-topbar">
       <button
@@ -46,11 +40,11 @@ function AdminTopbar({ navExpanded, navControls, onToggleNav, unreadCount, onOpe
         {/* Identity only: one Admin account, no account menu yet. */}
         <p className="admin-identity">
           <span className="admin-avatar" aria-hidden="true">
-            {INITIALS}
+            {adminInitials(admin.name)}
           </span>
           <span className="admin-identity__text">
-            <span className="admin-identity__name">{ADMIN.name}</span>
-            <span className="admin-identity__role">{ADMIN.role}</span>
+            <span className="admin-identity__name">{admin.name}</span>
+            <span className="admin-identity__role">Admin</span>
           </span>
         </p>
       </div>

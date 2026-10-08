@@ -1,0 +1,118 @@
+.admin-login,
+.admin-auth-loading {
+  display: grid;
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: var(--color-background);
+  padding: var(--space-lg) var(--space-md);
+  place-items: center;
+}
+
+.admin-login__card {
+  display: grid;
+  width: min(100%, 28rem);
+  gap: var(--space-lg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  padding: clamp(var(--space-lg), 6vw, var(--space-xl));
+  box-shadow: var(--shadow-raised);
+}
+
+.admin-login__logo {
+  width: auto;
+  height: 3rem;
+}
+
+.admin-login__heading,
+.admin-login__form {
+  display: grid;
+  gap: var(--space-sm);
+}
+
+.admin-login__heading h1 {
+  font-size: clamp(2rem, 8vw, 2.75rem);
+}
+
+.admin-login__form {
+  gap: var(--space-md);
+}
+
+.admin-login__error {
+  background: var(--color-error-soft);
+  color: var(--color-error);
+}
+
+.admin-login__feedback {
+  min-height: 2.75rem;
+}
+
+.admin-login__notice,
+.admin-login__error {
+  border-radius: var(--radius-sm);
+  padding: var(--space-sm);
+  font-size: var(--font-size-sm);
+}
+
+.admin-login__notice {
+  background: var(--color-brand-soft);
+  color: var(--color-text);
+}
+
+.admin-login__notice:focus,
+.admin-login__error:focus,
+.admin-login__heading h1:focus {
+  outline: none;
+}
+
+.admin-login__submit {
+  width: 100%;
+}
+
+.admin-auth-loading {
+  align-content: center;
+  gap: var(--space-sm);
+  color: var(--color-muted);
+  text-align: center;
+}
+
+.admin-auth-loading__indicator {
+  width: 2rem;
+  height: 0.2rem;
+  border-radius: var(--radius-pill);
+  background: var(--color-primary);
+  animation: admin-auth-pulse 900ms ease-in-out infinite alternate;
+}
+
+.admin-auth-message {
+  display: grid;
+  width: min(100%, 28rem);
+  gap: var(--space-md);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  padding: var(--space-xl);
+  color: var(--color-text);
+  text-align: start;
+}
+
+.admin-auth-message .button {
+  justify-self: start;
+}
+
+@keyframes admin-auth-pulse {
+  from { opacity: 0.35; transform: scaleX(0.65); }
+  to { opacity: 1; transform: scaleX(1); }
+}
+
+@media (max-width: 23.4375rem) {
+  .admin-login,
+  .admin-auth-loading {
+    padding: var(--space-sm);
+  }
+
+  .admin-login__card,
+  .admin-auth-message {
+    padding: var(--space-lg);
+  }
+}

@@ -33,6 +33,23 @@ export function createStore(initial) {
   }
 }
 
+function readSession(key, fallback) {
+  try {
+    const saved = globalThis.sessionStorage?.getItem(key)
+    return saved ? JSON.parse(saved) : fallback
+  } catch {
+    return fallback
+  }
+}
+
+function writeSession(key, value) {
+  try {
+    globalThis.sessionStorage?.setItem(key, JSON.stringify(value))
+  } catch {
+    // The in-memory mock still works when browser storage is unavailable.
+  }
+}
+
 // Notifications -------------------------------------------------------------------------
 // The bell's drawer holds order events only (new orders, seeded by mock-admin.js),
 // newest first: { id, icon, title, detail, at, unread, to? }. Admin saves show
@@ -423,7 +440,8 @@ export async function uploadImage(file) {
 const feeText = (cents) => (cents == null ? '' : String(cents / 100))
 
 /** Delivery is priced per zone (DELIVERY_ZONES in orders.js), in US dollars as typed; empty is not set yet. */
-const settings = createStore({
+const SETTINGS_SESSION_KEY = 'sf-mock-store-settings'
+const initialSettings = {
   supportEmail: '',
   businessPhone: '',
   instagramUrl: INSTAGRAM_URL,
@@ -431,11 +449,13 @@ const settings = createStore({
   freeDelivery: MOCK_PROMOTION.freeDelivery,
   deliveryFeeInside: feeText(MOCK_STORE.deliveryFeeInsideCents),
   deliveryFeeOutside: feeText(MOCK_STORE.deliveryFeeOutsideCents),
-})
+}
+const settings = createStore({ ...initialSettings, ...readSession(SETTINGS_SESSION_KEY, {}) })
 
 export const useStoreSettings = () => useSyncExternalStore(settings.subscribe, settings.get)
 export function saveStoreSettings(values) {
   settings.set(() => values)
+  writeSession(SETTINGS_SESSION_KEY, values)
   showToast('Store details saved.')
 }
 
@@ -468,19 +488,40 @@ const LOADED_AT = new Date().toISOString()
 const section = (values, version = 1) => ({ version, savedAt: version ? LOADED_AT : null, values })
 
 /** One versioned section per editor tab or policy: a save (publish) makes its next version. */
-const content = createStore({
+const CONTENT_SESSION_KEY = 'sf-mock-website-content'
+const initialContent = {
   announcement: section({ enabled: MOCK_PROMOTION.freeDelivery, text: 'Free delivery for the first month' }),
   textBar: section({ enabled: false, text: '' }, 0),
   ...Object.fromEntries(POLICIES.map(({ key, name }) => [key, section({ title: name, body: '' }, 0)])),
-})
+}
+const content = createStore({ ...initialContent, ...readSession(CONTENT_SESSION_KEY, {}) })
 
 export const useWebsiteContent = () => useSyncExternalStore(content.subscribe, content.get)
 
 /** A save makes the next version of that section. */
 export function saveWebsiteContent(key, values) {
-  content.set((state) => ({
-    ...state,
-    [key]: { version: state[key].version + 1, savedAt: new Date().toISOString(), values },
-  }))
+  const current = content.get()
+  const next = {
+    ...current,
+    [key]: { version: current[key].version + 1, savedAt: new Date().toISOString(), values },
+  }
+  content.set(() => next)
+  writeSession(CONTENT_SESSION_KEY, next)
   showToast(POLICIES.some((item) => item.key === key) ? 'Policy published.' : 'Website content saved.')
+}
+
+export function selectStorefrontAnnouncement(storeSettings, websiteContent) {
+  const announcement = websiteContent.announcement.values
+  return {
+    visible: Boolean(storeSettings.freeDelivery && announcement.enabled),
+    text: announcement.text,
+  }
+}
+
+export function getStorefrontAnnouncement() {
+  return selectStorefrontAnnouncement(settings.get(), content.get())
+}
+
+export function useStorefrontAnnouncement() {
+  return selectStorefrontAnnouncement(useStoreSettings(), useWebsiteContent())
 }

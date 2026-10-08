@@ -3,12 +3,11 @@ import { Outlet, useLocation, useNavigationType } from 'react-router-dom'
 import SiteFooter from '../components/storefront/SiteFooter.jsx'
 import SiteHeader from '../components/storefront/SiteHeader.jsx'
 import CartProvider from '../cart/CartProvider.jsx'
-import { useStoreSettings, useStorefrontCatalog, useWebsiteContent } from '../data/mock-store.js'
+import { useStorefrontAnnouncement, useStorefrontCatalog } from '../data/mock-store.js'
 
 function StorefrontLayout() {
   const { products } = useStorefrontCatalog()
-  const { enabled: announcementEnabled, text: announcementText } = useWebsiteContent().announcement.values
-  const { freeDelivery } = useStoreSettings()
+  const announcement = useStorefrontAnnouncement()
   const { pathname } = useLocation()
   const navigationType = useNavigationType()
 
@@ -28,9 +27,9 @@ function StorefrontLayout() {
         </a>
         {/* Not sticky: it scrolls away and the header sticks on its own. */}
         {/* It announces the free-delivery promotion, so it ends with it. */}
-        {freeDelivery && announcementEnabled && (
+        {announcement.visible && (
           <div className="sf-announcement">
-            <p className="container">{announcementText}</p>
+            <p className="container">{announcement.text}</p>
           </div>
         )}
         <SiteHeader />

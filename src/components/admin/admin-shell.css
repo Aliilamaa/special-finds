@@ -85,6 +85,70 @@ html:has(.admin-shell) {
   text-transform: uppercase;
 }
 
+.admin-nav__section {
+  display: flex;
+  width: 100%;
+  min-height: var(--control-height);
+  align-items: center;
+  justify-content: space-between;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  padding-inline: var(--space-sm);
+  font: inherit;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: 0.08em;
+  text-align: start;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.admin-nav__section svg {
+  transition: transform var(--transition-fast);
+}
+
+.admin-nav__section[aria-expanded="false"] svg {
+  transform: rotate(-90deg);
+}
+
+.admin-nav__collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--transition-fast),
+    opacity var(--transition-fast),
+    visibility 0s linear var(--transition-fast);
+}
+
+.admin-nav__collapse.is-open {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  opacity: 1;
+  transition-delay: 0s;
+}
+
+.admin-nav__collapse-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+@media (hover: hover) {
+  .admin-nav__section:hover {
+    background: var(--color-brand-hover);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-nav__section svg,
+  .admin-nav__collapse {
+    transition: none;
+  }
+}
+
 .admin-nav__list {
   display: grid;
   gap: var(--space-2xs);
@@ -133,6 +197,20 @@ html:has(.admin-shell) {
   margin-block-start: auto;
   border-top: 1px solid var(--color-brand-rule);
   padding-block-start: var(--space-sm);
+}
+
+.admin-logout {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.admin-logout:disabled {
+  cursor: wait;
+  opacity: 0.7;
 }
 
 .admin-side :focus-visible {

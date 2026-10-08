@@ -18,9 +18,6 @@ import { formatPrice } from '../utils/money.js'
 import { createStore, productLifecycle, seedNotifications, showToast, variantSku } from './mock-store.js'
 import { MOCK_PRODUCTS } from './mock-storefront.js'
 
-/** The one Admin account (identity only; no auth yet). */
-export const ADMIN = { name: 'Khadija Eldor', role: 'Admin' }
-
 /** Order statuses in their lifecycle order; words and tones live in admin-helpers.js (STATUS). */
 export const ORDER_STATUSES = ['reserved', 'confirmed', 'out_for_delivery', 'delivery_failed', 'cancelled']
 
