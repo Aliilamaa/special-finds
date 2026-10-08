@@ -1,0 +1,286 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { after, before, beforeEach, test } from 'node:test'
+import { loadConfig } from '../config.js'
+import { createPool } from '../db/pool.js'
+import { assertTestDatabase } from '../db/safety.js'
+import { expectPgError, resetTestDatabase } from './database.js'
+
+const silent = { error() {} }
+const TRACKING_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+let pool
+let sequence = 0
+
+function trackingId() {
+  let number = sequence++
+  let code = ''
+  for (let index = 0; index < 6; index += 1) {
+    code = TRACKING_CHARS[number % TRACKING_CHARS.length] + code
+    number = Math.floor(number / TRACKING_CHARS.length)
+  }
+  return `SF-${code}`
+}
+
+async function createProduct(overrides = {}) {
+  const current = sequence++
+  const values = {
+    status: 'draft',
+    name: `Product ${current}`,
+    slug: `product-${current}`,
+    sku: `SKU-${current}`,
+    basePriceCents: 1000,
+    ...overrides,
+  }
+  const result = await pool.query(
+    `INSERT INTO products (status, name, slug, sku, base_price_cents)
+     VALUES ($1, $2, $3, $4, $5)
+     RETURNING id`,
+    [values.status, values.name, values.slug, values.sku, values.basePriceCents],
+  )
+  return result.rows[0].id
+}
+
+async function createVariant(productId, overrides = {}) {
+  const values = { combinationKey: '', sku: null, stock: null, ...overrides }
+  const result = await pool.query(
+    `INSERT INTO product_variants (product_id, combination_key, sku, stock, media_id, is_active)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     RETURNING id`,
+    [productId, values.combinationKey, values.sku, values.stock, values.mediaId ?? null, values.isActive ?? true],
+  )
+  return result.rows[0].id
+}
+
+async function createOrder(overrides = {}) {
+  const values = {
+    status: 'pending_confirmation',
+    paymentStatus: 'unpaid',
+    paymentMethod: 'cod',
+    subtotalCents: 1000,
+    deliveryFeeCents: 200,
+    ...overrides,
+  }
+  const result = await pool.query(
+    `INSERT INTO orders (
+       tracking_id, checkout_key, status, payment_status, payment_method,
+       customer_name, customer_email, customer_phone,
+       delivery_zone, delivery_area, delivery_address,
+       subtotal_cents, delivery_fee_cents, total_cents, placed_at
+     ) VALUES (
+       $1, $2, $3, $4, $5,
+       'Test Customer', 'customer@example.test', '+96170123456',
+       'inside_beirut', 'Beirut', 'Synthetic test address',
+       $6, $7, $8, now()
+     ) RETURNING id`,
+    [
+      trackingId(),
+      randomUUID(),
+      values.status,
+      values.paymentStatus,
+      values.paymentMethod,
+      values.subtotalCents,
+      values.deliveryFeeCents,
+      values.totalCents ?? values.subtotalCents + values.deliveryFeeCents,
+    ],
+  )
+  return result.rows[0].id
+}
+
+async function createOrderItem(orderId, productId, variantId, quantity = 1, line = 1) {
+  return pool.query(
+    `INSERT INTO order_items (
+       order_id, line_number, product_id, variant_id, product_name, sku,
+       options, quantity, unit_price_cents, sale_price_cents
+     ) VALUES ($1, $2, $3, $4, 'Snapshot Product', 'SNAP-1', '[]', $5, 1000, 800)
+     RETURNING id, line_total_cents`,
+    [orderId, line, productId, variantId, quantity],
+  )
+}
+
+before(async () => {
+  const config = loadConfig(process.env)
+  pool = createPool(config, silent)
+  await assertTestDatabase(pool)
+  const schema = await pool.query("SELECT to_regclass('products') AS products")
+  assert.ok(schema.rows[0].products, 'Step 1 migrations must run before schema tests')
+})
+
+beforeEach(async () => {
+  await resetTestDatabase(pool)
+})
+
+after(async () => {
+  await pool?.end()
+})
+
+test('category names, cycles, and dependencies are protected', async () => {
+  const parentA = (await pool.query("INSERT INTO categories (name, slug, position) VALUES ('Bags', 'bags', 1) RETURNING id")).rows[0].id
+  await expectPgError(
+    pool.query("INSERT INTO categories (name, slug, position) VALUES ('bags', 'bags-duplicate', 2)"),
+    '23505',
+  )
+  const parentB = (await pool.query("INSERT INTO categories (name, slug, position) VALUES ('Shoes', 'shoes', 2) RETURNING id")).rows[0].id
+  const child = (await pool.query("INSERT INTO categories (parent_id, name, slug, position) VALUES ($1, 'Small', 'small-a', 1) RETURNING id", [parentA])).rows[0].id
+  await expectPgError(
+    pool.query("INSERT INTO categories (parent_id, name, slug, position) VALUES ($1, 'small', 'small-duplicate', 2)", [parentA]),
+    '23505',
+  )
+  await pool.query("INSERT INTO categories (parent_id, name, slug, position) VALUES ($1, 'Small', 'small-b', 1)", [parentB])
+  const grandchild = (await pool.query("INSERT INTO categories (parent_id, name, slug, position) VALUES ($1, 'Mini', 'mini', 1) RETURNING id", [child])).rows[0].id
+  await expectPgError(pool.query('UPDATE categories SET parent_id = id WHERE id = $1', [parentA]), '23514')
+  await expectPgError(pool.query('UPDATE categories SET parent_id = $1 WHERE id = $2', [grandchild, parentA]), '23514')
+  await expectPgError(pool.query('DELETE FROM categories WHERE id = $1', [parentA]), ['23001', '23503'])
+})
+
+test('draft products may be incomplete while active products require only basic sellable fields', async () => {
+  await pool.query('INSERT INTO products DEFAULT VALUES')
+  await expectPgError(
+    pool.query("INSERT INTO products (status, slug, sku, base_price_cents) VALUES ('active', 'missing-name', 'A-1', 1000)"),
+    '23514',
+  )
+  await expectPgError(
+    pool.query("INSERT INTO products (status, name, slug, base_price_cents) VALUES ('active', 'Missing SKU', 'missing-sku', 1000)"),
+    '23514',
+  )
+  await expectPgError(
+    pool.query("INSERT INTO products (status, name, slug, sku) VALUES ('active', 'Missing price', 'missing-price', 'A-3')"),
+    '23514',
+  )
+  await pool.query(
+    "INSERT INTO products (status, name, slug, sku, base_price_cents) VALUES ('active', 'No taxonomy', 'no-taxonomy', 'A-4', 1000)",
+  )
+})
+
+test('SKU registry owns one case-insensitive namespace and cleans up on deletion', async () => {
+  const first = await createProduct({ sku: 'ABC-100' })
+  await expectPgError(createProduct({ sku: 'abc-100' }), '23505')
+
+  const second = await createProduct({ sku: 'MASTER-2' })
+  await expectPgError(createVariant(second, { combinationKey: '2', sku: 'AbC-100' }), '23505')
+  await expectPgError(createVariant(second, { combinationKey: '', sku: 'DEFAULT-SKU' }), '23514')
+
+  await createVariant(first, { combinationKey: 'red', sku: 'VAR-1' })
+  await expectPgError(createVariant(second, { combinationKey: 'blue', sku: 'var-1' }), '23505')
+  await createVariant(second, { combinationKey: 'green', sku: 'KEPT-1', isActive: false })
+  await expectPgError(createProduct({ sku: 'kept-1' }), '23505')
+
+  const deletable = await createProduct({ sku: 'REUSABLE-1' })
+  await pool.query('DELETE FROM products WHERE id = $1', [deletable])
+  await createProduct({ sku: 'reusable-1' })
+})
+
+test('media, option values, combinations, and stock cannot cross product boundaries', async () => {
+  const first = await createProduct()
+  const second = await createProduct()
+  const mediaFile = (await pool.query("INSERT INTO media_files (storage_key, original_filename, content_type, byte_size) VALUES ('one', 'one.jpg', 'image/jpeg', 10) RETURNING id")).rows[0].id
+  const productMedia = (await pool.query('INSERT INTO product_media (product_id, media_file_id, position) VALUES ($1, $2, 1) RETURNING id', [first, mediaFile])).rows[0].id
+  await expectPgError(createVariant(second, { combinationKey: 'foreign-media', mediaId: productMedia }), '23503')
+
+  const variant = await createVariant(first, { combinationKey: 'red', stock: null })
+  await createVariant(first, { combinationKey: 'zero', stock: 0 })
+  await expectPgError(createVariant(first, { combinationKey: 'negative', stock: -1 }), '23514')
+  await expectPgError(createVariant(first, { combinationKey: 'red', stock: 1 }), '23505')
+
+  const option = (await pool.query("INSERT INTO product_options (product_id, name, position) VALUES ($1, 'Color', 1) RETURNING id", [second])).rows[0].id
+  const value = (await pool.query("INSERT INTO product_option_values (option_id, label, position) VALUES ($1, 'Rose', 1) RETURNING id", [option])).rows[0].id
+  await expectPgError(
+    pool.query('INSERT INTO variant_option_values (product_id, variant_id, option_id, option_value_id) VALUES ($1, $2, $3, $4)', [first, variant, option, value]),
+    '23503',
+  )
+})
+
+test('orders reject invalid state and preserve snapshot fields', async () => {
+  await expectPgError(createOrder({ status: 'reserved' }), '23514')
+  await expectPgError(createOrder({ paymentStatus: 'pending' }), '23514')
+  await expectPgError(createOrder({ paymentMethod: 'cash-on-delivery' }), '23514')
+  await expectPgError(createOrder({ totalCents: 9999 }), '23514')
+  const order = await createOrder()
+  await expectPgError(pool.query("UPDATE orders SET customer_name = 'Changed' WHERE id = $1", [order]), '55000')
+  await pool.query("UPDATE orders SET status = 'confirmed' WHERE id = $1", [order])
+})
+
+test('order item snapshots are calculated, immutable, and protect ordered catalogue rows', async () => {
+  const product = await createProduct()
+  const variant = await createVariant(product)
+  const order = await createOrder()
+  const inserted = await createOrderItem(order, product, variant, 3)
+  assert.equal(inserted.rows[0].line_total_cents, 2400)
+  await expectPgError(pool.query('UPDATE order_items SET quantity = 2 WHERE id = $1', [inserted.rows[0].id]), '55000')
+  await expectPgError(pool.query('DELETE FROM order_items WHERE id = $1', [inserted.rows[0].id]), '55000')
+  await expectPgError(pool.query('DELETE FROM product_variants WHERE id = $1', [variant]), ['23001', '23503'])
+  await expectPgError(pool.query('DELETE FROM products WHERE id = $1', [product]), ['23001', '23503'])
+})
+
+test('order status history permits only locked append-only transitions', async () => {
+  const order = await createOrder()
+  const initial = (await pool.query("INSERT INTO order_status_history (order_id, from_status, to_status) VALUES ($1, NULL, 'pending_confirmation') RETURNING id", [order])).rows[0].id
+  await pool.query("INSERT INTO order_status_history (order_id, from_status, to_status) VALUES ($1, 'pending_confirmation', 'confirmed')", [order])
+  await expectPgError(
+    pool.query("INSERT INTO order_status_history (order_id, from_status, to_status) VALUES ($1, 'confirmed', 'cancelled')", [order]),
+    '23514',
+  )
+  await expectPgError(
+    pool.query("INSERT INTO order_status_history (order_id, from_status, to_status) VALUES ($1, 'pending_confirmation', 'confirmed')", [order]),
+    '23505',
+  )
+  await expectPgError(pool.query('UPDATE order_status_history SET admin_id = NULL WHERE id = $1', [initial]), '55000')
+  await expectPgError(pool.query('DELETE FROM order_status_history WHERE id = $1', [initial]), '55000')
+})
+
+test('payment ledger prevents duplicate recognition and invalid reversals', async () => {
+  const order = await createOrder()
+  const payment = (await pool.query("INSERT INTO payment_transactions (order_id, kind, method, amount_cents, occurred_at) VALUES ($1, 'payment', 'cod', 1200, now()) RETURNING id", [order])).rows[0].id
+  await expectPgError(
+    pool.query("INSERT INTO payment_transactions (order_id, kind, method, amount_cents, occurred_at) VALUES ($1, 'payment', 'cod', 1200, now())", [order]),
+    '23505',
+  )
+  const reversal = (await pool.query("INSERT INTO payment_transactions (order_id, kind, method, amount_cents, reverses_id, occurred_at) VALUES ($1, 'reversal', 'cod', -1200, $2, now()) RETURNING id", [order, payment])).rows[0].id
+  await expectPgError(
+    pool.query("INSERT INTO payment_transactions (order_id, kind, method, amount_cents, reverses_id, occurred_at) VALUES ($1, 'reversal', 'cod', -1200, $2, now())", [order, payment]),
+    '23505',
+  )
+
+  const whishOrder = await createOrder()
+  const whishPayment = (await pool.query("INSERT INTO payment_transactions (order_id, kind, method, amount_cents, whish_public_id, occurred_at) VALUES ($1, 'payment', 'whish', 1200, 'WHISH-1', now()) RETURNING id", [whishOrder])).rows[0].id
+  await expectPgError(
+    pool.query("INSERT INTO payment_transactions (order_id, kind, method, amount_cents, reverses_id, occurred_at) VALUES ($1, 'reversal', 'cod', -1200, $2, now())", [whishOrder, whishPayment]),
+    '23514',
+  )
+  const otherOrder = await createOrder()
+  await expectPgError(
+    pool.query("INSERT INTO payment_transactions (order_id, kind, method, amount_cents, whish_public_id, occurred_at) VALUES ($1, 'payment', 'whish', 1200, 'WHISH-1', now())", [otherOrder]),
+    '23505',
+  )
+  await expectPgError(pool.query('UPDATE payment_transactions SET occurred_at = now() WHERE id = $1', [payment]), '55000')
+  await expectPgError(pool.query('DELETE FROM payment_transactions WHERE id = $1', [reversal]), '55000')
+})
+
+test('variant_stock derives reservations only from pending and confirmed orders', async () => {
+  const product = await createProduct()
+  const variant = await createVariant(product, { stock: 10 })
+  const pending = await createOrder({ status: 'pending_confirmation' })
+  const confirmed = await createOrder({ status: 'confirmed' })
+  const dispatched = await createOrder({ status: 'out_for_delivery' })
+  await createOrderItem(pending, product, variant, 3)
+  await createOrderItem(confirmed, product, variant, 2)
+  await createOrderItem(dispatched, product, variant, 4)
+
+  let stock = (await pool.query('SELECT on_hand, reserved, available FROM variant_stock WHERE variant_id = $1', [variant])).rows[0]
+  assert.deepEqual({ onHand: Number(stock.on_hand), reserved: Number(stock.reserved), available: Number(stock.available) }, { onHand: 10, reserved: 5, available: 5 })
+
+  await pool.query("UPDATE orders SET status = 'cancelled' WHERE id = $1", [pending])
+  await pool.query("UPDATE orders SET status = 'out_for_delivery' WHERE id = $1", [confirmed])
+  stock = (await pool.query('SELECT reserved, available FROM variant_stock WHERE variant_id = $1', [variant])).rows[0]
+  assert.deepEqual({ reserved: Number(stock.reserved), available: Number(stock.available) }, { reserved: 0, available: 10 })
+})
+
+test('store settings are singleton and content versions are unique and immutable', async () => {
+  await expectPgError(pool.query('INSERT INTO store_settings (id) VALUES (2)'), '23514')
+  const version = (await pool.query("INSERT INTO content_versions (section, version, is_enabled, body, published_at) VALUES ('announcement_bar', 1, true, 'Test announcement', now()) RETURNING id")).rows[0].id
+  await expectPgError(
+    pool.query("INSERT INTO content_versions (section, version, is_enabled, body, published_at) VALUES ('announcement_bar', 1, false, 'Duplicate', now())"),
+    '23505',
+  )
+  await expectPgError(pool.query("UPDATE content_versions SET body = 'Changed' WHERE id = $1", [version]), '55000')
+  await expectPgError(pool.query('DELETE FROM content_versions WHERE id = $1', [version]), '55000')
+})

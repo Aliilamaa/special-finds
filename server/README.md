@@ -14,6 +14,10 @@ The API uses Node.js 22, Express and PostgreSQL through `pg`. It is intentionall
 - `npm run server` starts the API using `.env`.
 - `npm run server:dev` starts it in Node watch mode.
 - `npm run db:migrate` applies forward-only SQL migrations to the configured development database.
+- `npm run db:migrate:test` applies them to the isolated test database.
 - `npm run test:server` runs Node's built-in tests using `.env.test` and the test database.
+- `npm run test:schema` migrates the test database and verifies schema constraints against controlled synthetic rows.
 
-Migration files added in Step 1 belong in `server/db/migrations` and run in filename order. Applied names and SHA-256 checksums are stored in `schema_migrations`; applied files must never be edited.
+Migration files live in `server/db/migrations` and run in filename order. Applied names and SHA-256 checksums are stored in `schema_migrations`; applied files must never be edited. Schema tests truncate only the verified `_test` database and never reset development.
+
+To inspect migration state without changing data, connect with the appropriate local role and query `schema_migrations`. Any future reset helper must first verify `current_database()` through the guards in `server/db/safety.js`; resets are limited to database names ending in `_dev` or `_test` and are always refused in production.

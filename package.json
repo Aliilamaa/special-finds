@@ -12,7 +12,9 @@
     "server:dev": "node --watch --env-file-if-exists=.env server/server.js",
     "db:setup": "powershell -NoProfile -ExecutionPolicy Bypass -File server/db/setup-local.ps1",
     "db:migrate": "node --env-file-if-exists=.env server/db/migrate.js",
-    "test:server": "node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/config.test.js server/tests/safety.test.js server/tests/app.test.js"
+    "db:migrate:test": "node --env-file-if-exists=.env.test server/db/migrate.js",
+    "test:server": "node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/config.test.js server/tests/safety.test.js server/tests/app.test.js",
+    "test:schema": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/schema.test.js server/tests/migration.test.js"
   },
   "dependencies": {
     "express": "^5.2.1",
