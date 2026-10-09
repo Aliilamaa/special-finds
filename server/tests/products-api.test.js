@@ -1,0 +1,319 @@
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { after, before, beforeEach, test } from 'node:test'
+import sharp from 'sharp'
+import { createApp } from '../app.js'
+import { loadConfig } from '../config.js'
+import { createPool } from '../db/pool.js'
+import { assertTestDatabase } from '../db/safety.js'
+import { createSessionToken, hashSessionToken } from '../security/session.js'
+import { createLocalMediaStorage } from '../storage/localMediaStorage.js'
+import { resetTestDatabase } from './database.js'
+
+const silent = { error() {} }
+let adminId, baseUrl, config, cookie, mediaDir, pool, server, storage
+
+const simple = (changes = {}) => ({
+  name: null, description: null, productSku: null, categoryId: null, brandId: null,
+  basePriceCents: null, salePriceCents: null, isBestSeller: false,
+  isKdRecommendation: false, kdRecommendationOrder: null, media: [], options: [],
+  variants: [{ id: null, key: 'default', valueKeys: [], sku: null, priceOverrideCents: null, salePriceOverrideCents: null, onHand: null, threshold: null, mediaKey: null, isActive: true }],
+  acknowledgeStockBelowReserved: false,
+  ...changes,
+})
+
+async function request(method, route, { body, authenticated = true, origin = config.appOrigin, session = cookie } = {}) {
+  const headers = {}
+  if (authenticated) headers.Cookie = session
+  if (origin !== null) headers.Origin = origin
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  return fetch(`${baseUrl}${route}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+}
+
+async function createDraft() {
+  const response = await request('POST', '/api/v1/admin/products')
+  assert.equal(response.status, 201)
+  return (await response.json()).product
+}
+
+async function upload() {
+  const bytes = await sharp({ create: { width: 3, height: 2, channels: 3, background: '#c97f73' } }).png().toBuffer()
+  const response = await fetch(`${baseUrl}/api/v1/admin/media`, { method: 'POST', headers: { Cookie: cookie, Origin: config.appOrigin, 'Content-Type': 'image/png', 'X-File-Name': 'product.png' }, body: bytes })
+  assert.equal(response.status, 201)
+  return (await response.json()).media
+}
+
+async function save(id, body) {
+  return request('PUT', `/api/v1/admin/products/${id}`, { body })
+}
+
+async function addOrderItem(product, variant, { status = 'pending_confirmation', quantity = 1, sequence = 1 } = {}) {
+  const tracking = `SF-AAAAA${String.fromCharCode(64 + sequence)}`
+  const order = (await pool.query(
+    `INSERT INTO orders (tracking_id,checkout_key,status,customer_name,customer_email,customer_phone,delivery_zone,delivery_area,delivery_address,subtotal_cents,delivery_fee_cents,total_cents,placed_at)
+     VALUES ($1,$2,$3,'Customer','customer@example.com','+96171234567','inside_beirut','Beirut','Street',1000,0,1000,now()) RETURNING id`,
+    [tracking, `00000000-0000-4000-8000-${String(sequence).padStart(12, '0')}`, status],
+  )).rows[0]
+  await pool.query(
+    `INSERT INTO order_items (order_id,line_number,product_id,variant_id,product_name,sku,quantity,unit_price_cents)
+     VALUES ($1,1,$2,$3,'Snapshot','ORDER-SKU',$4,1000)`,
+    [order.id, product.id, variant.id, quantity],
+  )
+  return order.id
+}
+
+before(async () => {
+  mediaDir = await mkdtemp(path.join(os.tmpdir(), 'special-finds-products-test-'))
+  config = { ...loadConfig(process.env), mediaDir, mediaBaseUrl: '/media' }
+  pool = createPool(config, silent); await assertTestDatabase(pool); storage = createLocalMediaStorage(mediaDir)
+  const app = createApp({ db: pool, config, logger: silent, mediaStorage: storage })
+  server = await new Promise((resolve, reject) => { const listening = app.listen(0, '127.0.0.1', () => resolve(listening)); listening.once('error', reject) })
+  baseUrl = `http://127.0.0.1:${server.address().port}`
+})
+
+beforeEach(async () => {
+  await resetTestDatabase(pool); await rm(mediaDir, { recursive: true, force: true }); await mkdir(mediaDir, { recursive: true })
+  adminId = (await pool.query("INSERT INTO admins (username,email,name,password_hash) VALUES ('product_admin','products@example.com','Product Admin','unused') RETURNING id")).rows[0].id
+  const token = createSessionToken(); await pool.query("INSERT INTO admin_sessions (admin_id,token_hash,last_seen_at,expires_at) VALUES ($1,$2,now(),now()+interval '1 day')", [adminId, hashSessionToken(token)]); cookie = `sf_admin=${token}`
+})
+
+after(async () => { if (server) await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); await pool?.end(); if (mediaDir) await rm(mediaDir, { recursive: true, force: true }) })
+
+test('every Product endpoint requires an authenticated enabled Admin', async () => {
+  const endpoints = [['GET','/api/v1/admin/products'],['GET','/api/v1/admin/products/1'],['POST','/api/v1/admin/products'],['PUT','/api/v1/admin/products/1',simple()],['PATCH','/api/v1/admin/products/1/status',{status:'active'}],['DELETE','/api/v1/admin/products/1']]
+  for (const [method, route, body] of endpoints) {
+    assert.equal((await request(method, route, { authenticated: false, body })).status, 401)
+    assert.equal((await request(method, route, { session: `sf_admin=${createSessionToken()}`, body })).status, 401)
+  }
+  const expired = createSessionToken(); const revoked = createSessionToken()
+  await pool.query(`INSERT INTO admin_sessions (admin_id,token_hash,created_at,last_seen_at,expires_at) VALUES ($1,$2,now()-interval '2 days',now()-interval '2 days',now()-interval '1 day'),($1,$3,now(),now(),now()+interval '1 day')`, [adminId, hashSessionToken(expired), hashSessionToken(revoked)])
+  for (const [method, route, body] of endpoints) assert.equal((await request(method, route, { session: `sf_admin=${expired}`, body })).status, 401)
+  await pool.query('DELETE FROM admin_sessions WHERE token_hash=$1', [hashSessionToken(revoked)])
+  for (const [method, route, body] of endpoints) assert.equal((await request(method, route, { session: `sf_admin=${revoked}`, body })).status, 401)
+  await pool.query('UPDATE admins SET is_enabled=false WHERE id=$1', [adminId])
+  for (const [method, route, body] of endpoints) assert.equal((await request(method, route, { body })).status, 401)
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM products')).rows[0].count, 0)
+})
+
+test('production Product mutations require the exact Origin for every verb', async () => {
+  const productionConfig = { ...config, nodeEnv: 'production', appOrigin: 'https://admin.example.com' }
+  const app = createApp({ db: pool, config: productionConfig, logger: silent, mediaStorage: storage })
+  const productionServer = await new Promise((resolve, reject) => { const listening = app.listen(0, '127.0.0.1', () => resolve(listening)); listening.once('error', reject) })
+  const productionUrl = `http://127.0.0.1:${productionServer.address().port}`
+  const send = (method, route, body, origin) => {
+    const headers = { Cookie: cookie.replace('sf_admin=', '__Host-sf_admin=') }
+    if (origin !== undefined) headers.Origin = origin
+    if (body !== undefined) headers['Content-Type'] = 'application/json'
+    return fetch(`${productionUrl}${route}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+  }
+  try {
+    const edit = await createDraft(); const status = await createDraft(); const removable = await createDraft()
+    await request('PATCH', `/api/v1/admin/products/${removable.id}/status`, { body: { status: 'archived' } })
+    const attacks = [['POST','/api/v1/admin/products'],['PUT',`/api/v1/admin/products/${edit.id}`,simple({name:'Blocked'})],['PATCH',`/api/v1/admin/products/${status.id}/status`,{status:'archived'}],['DELETE',`/api/v1/admin/products/${removable.id}`]]
+    for (const origin of ['https://evil.example','https://admin.example.com.evil.test','https://other.example.com','null',undefined]) {
+      for (const [method, route, body] of attacks) assert.equal((await send(method, route, body, origin)).status, 403)
+    }
+    assert.equal((await pool.query('SELECT name FROM products WHERE id=$1', [edit.id])).rows[0].name, null)
+    assert.equal((await pool.query('SELECT status FROM products WHERE id=$1', [status.id])).rows[0].status, 'draft')
+    assert.equal((await pool.query('SELECT count(*)::int AS count FROM products WHERE id=$1', [removable.id])).rows[0].count, 1)
+    assert.equal((await send('POST','/api/v1/admin/products',undefined,productionConfig.appOrigin)).status, 201)
+    assert.equal((await send('PUT',`/api/v1/admin/products/${edit.id}`,simple({name:'Allowed'}),productionConfig.appOrigin)).status, 200)
+    assert.equal((await send('PATCH',`/api/v1/admin/products/${status.id}/status`,{status:'archived'},productionConfig.appOrigin)).status, 200)
+    assert.equal((await send('DELETE',`/api/v1/admin/products/${removable.id}`,undefined,productionConfig.appOrigin)).status, 204)
+  } finally { await new Promise((resolve, reject) => productionServer.close((error) => error ? reject(error) : resolve())) }
+})
+
+test('empty Draft creation supplies one internal default Variant and incomplete Draft saves', async () => {
+  const product = await createDraft()
+  assert.equal(product.status, 'draft'); assert.equal(product.name, '')
+  assert.equal(product.variants.length, 1); assert.equal(product.variants[0].key, 'default'); assert.equal(product.variants[0].onHand, null)
+  const response = await save(product.id, simple({ description: 'Still incomplete' }))
+  assert.equal(response.status, 200)
+  assert.equal((await response.json()).product.description, 'Still incomplete')
+})
+
+test('malformed Draft values and mass assignment fail atomically', async () => {
+  const product = await createDraft()
+  for (const body of [simple({ basePriceCents: -1 }), simple({ productSku: 'bad sku' }), { ...simple(), status: 'active' }, { ...simple(), reserved: 9 }, { ...simple(), randomField: true }]) {
+    assert.equal((await save(product.id, body)).status, 422)
+  }
+  assert.equal((await request('GET', `/api/v1/admin/products/${product.id}`)).status, 200)
+  assert.equal((await pool.query('SELECT name,sku,base_price_cents FROM products WHERE id=$1', [product.id])).rows[0].sku, null)
+})
+
+test('simple Product activation requires exact readiness and Active may later reach zero stock', async () => {
+  const product = await createDraft()
+  const rejected = await request('PATCH', `/api/v1/admin/products/${product.id}/status`, { body: { status: 'active' } })
+  assert.equal(rejected.status, 409); assert.equal((await rejected.json()).error.code, 'product_not_ready')
+  const file = await upload()
+  const payload = simple({ name: 'Simple', productSku: 'SIMPLE-1', basePriceCents: 5000, media: [{ id: null, key: 'm1', mediaId: file.id, position: 1, isActive: true, description: null }], variants: [{ id: product.variants[0].id, key: 'default', valueKeys: [], sku: null, priceOverrideCents: null, salePriceOverrideCents: null, onHand: 2, threshold: 2, mediaKey: null, isActive: true }] })
+  assert.equal((await save(product.id, payload)).status, 200)
+  assert.equal((await request('PATCH', `/api/v1/admin/products/${product.id}/status`, { body: { status: 'active' } })).status, 200)
+  const active = (await request('GET', `/api/v1/admin/products/${product.id}`).then((response) => response.json())).product
+  assert.equal((await save(product.id, { ...payload, media: active.media.map((item) => ({ id: item.id, key: item.key, mediaId: item.mediaId, position: item.position, isActive: item.isActive, description: item.description || null })), variants: [{ ...payload.variants[0], id: active.variants[0].id, onHand: 0 }] })).status, 200)
+  assert.equal((await request('GET', `/api/v1/admin/products/${product.id}`).then((response) => response.json())).product.status, 'active')
+})
+
+test('Option Product enforces complete combinations, Variant SKUs, media, and exact price fields', async () => {
+  const product = await createDraft(); const file = await upload()
+  const options = [{ id: null, key: 'color', name: 'Color', position: 1, isActive: true, values: [{ id: null, key: 'black', label: 'Black', position: 1, isActive: true, priceAdjustmentCents: 500 }, { id: null, key: 'white', label: 'White', position: 2, isActive: true, priceAdjustmentCents: 0 }] }]
+  const media = [{ id: null, key: 'm1', mediaId: file.id, position: 1, isActive: true, description: 'Product' }]
+  const variant = (key, sku, stock) => ({ id: null, key, valueKeys: [key], sku, priceOverrideCents: key === 'black' ? 6000 : null, salePriceOverrideCents: key === 'black' ? 5500 : null, onHand: stock, threshold: null, mediaKey: 'm1', isActive: true })
+  assert.equal((await save(product.id, simple({ name: 'Options', productSku: 'MASTER-1', basePriceCents: 5000, media, options, variants: [variant('black','OPT-B',4)] }))).status, 422)
+  const saved = await save(product.id, simple({ name: 'Options', productSku: 'MASTER-1', basePriceCents: 5000, media, options, variants: [variant('black','OPT-B',4),variant('white','OPT-W',0)] }))
+  assert.equal(saved.status, 200)
+  const dto = (await saved.json()).product
+  assert.equal(dto.variants.filter(({ isActive }) => isActive).length, 2)
+  assert.equal(dto.variants.find(({ sku }) => sku === 'OPT-B').priceOverrideCents, 6000)
+  assert.ok(dto.variants.some(({ key, isActive }) => key === 'default' && !isActive))
+  assert.equal((await request('PATCH', `/api/v1/admin/products/${product.id}/status`, { body: { status: 'active' } })).status, 200)
+})
+
+test('SKU registry is one case-insensitive Product and Variant namespace with rollback', async () => {
+  const first = await createDraft(); const second = await createDraft()
+  assert.equal((await save(first.id, simple({ productSku: 'Shared-1' }))).status, 200)
+  const collision = await save(second.id, simple({ productSku: 'shared-1', description: 'must roll back' }))
+  assert.equal(collision.status, 409); assert.equal((await collision.json()).error.code, 'sku_conflict')
+  assert.equal((await pool.query('SELECT description FROM products WHERE id=$1', [second.id])).rows[0].description, null)
+  const simultaneous = await Promise.all([save(second.id, simple({ productSku: 'RACE-1' })), (async () => { const third = await createDraft(); return save(third.id, simple({ productSku: 'race-1' })) })()])
+  assert.deepEqual(simultaneous.map(({ status }) => status).sort(), [200,409])
+})
+
+test('Product Media is persistent, ordered, bounded, and arbitrary references fail safely', async () => {
+  const product = await createDraft(); const files = []
+  for (let index=0; index<9; index+=1) files.push(await upload())
+  const items = files.map((file,index) => ({ id:null,key:`m${index}`,mediaId:file.id,position:index+1,isActive:true,description:null }))
+  assert.equal((await save(product.id, simple({ media: items }))).status, 422)
+  assert.equal((await save(product.id, simple({ media: items.slice(0,8) }))).status, 200)
+  const dto = (await request('GET', `/api/v1/admin/products/${product.id}`).then((response) => response.json())).product
+  assert.equal(dto.media.length, 8); assert.equal(dto.media[0].mediaId, files[0].id)
+  assert.equal((await save(product.id, { ...simple(), media: [{ id:null,key:'bad',mediaId:'999999',position:1,isActive:true,description:null }] })).status, 422)
+})
+
+test('reserved and available are derived and below-reserved acknowledgement is narrow', async () => {
+  const product = await createDraft()
+  let saved = await save(product.id, simple({ productSku: 'STOCK-1', variants: [{ ...simple().variants[0], id: product.variants[0].id, onHand: 5, threshold: 2 }] }))
+  assert.equal(saved.status, 200)
+  let dto = (await saved.json()).product
+  await addOrderItem(dto, dto.variants[0], { quantity: 3 })
+  dto = (await request('GET', `/api/v1/admin/products/${product.id}`).then((response) => response.json())).product
+  assert.deepEqual({ reserved: dto.variants[0].reserved, available: dto.variants[0].available }, { reserved: 3, available: 2 })
+  const payload = simple({ productSku: 'STOCK-1', variants: [{ ...simple().variants[0], id: dto.variants[0].id, onHand: 2, threshold: 2 }] })
+  const blocked = await save(product.id, payload)
+  assert.equal(blocked.status, 409); assert.equal((await blocked.json()).error.code, 'stock_below_reserved')
+  assert.equal((await save(product.id, { ...payload, acknowledgeStockBelowReserved: true })).status, 200)
+  const after = (await request('GET', `/api/v1/admin/products/${product.id}`).then((response) => response.json())).product.variants[0]
+  assert.equal(after.onHand, 2); assert.equal(after.reserved, 3); assert.equal(after.available, 0); assert.equal(after.stockState, 'out_of_stock')
+  assert.equal((await save(product.id, { ...payload, productSku: 'bad sku', acknowledgeStockBelowReserved: true })).status, 422)
+})
+
+test('any historical Order status blocks hard delete and preserves Product and Variant', async () => {
+  const statuses = ['pending_confirmation','confirmed','out_for_delivery','cancelled','delivery_failed']
+  for (const [index, status] of statuses.entries()) {
+    const product = await createDraft()
+    await addOrderItem(product, product.variants[0], { status, sequence: index + 1 })
+    const response = await request('DELETE', `/api/v1/admin/products/${product.id}`)
+    assert.equal(response.status, 409); assert.equal((await response.json()).error.code, 'product_has_orders')
+    assert.equal((await pool.query('SELECT count(*)::int AS count FROM products WHERE id=$1', [product.id])).rows[0].count, 1)
+    assert.equal((await pool.query('SELECT count(*)::int AS count FROM product_variants WHERE id=$1', [product.variants[0].id])).rows[0].count, 1)
+  }
+})
+
+test('effective prices follow override and adjustment precedence and reject invalid effective sales', async () => {
+  const product = await createDraft(); const file = await upload()
+  const media = [{ id:null,key:'photo',mediaId:file.id,position:1,isActive:true,description:null }]
+  const options = [{ id:null,key:'size',name:'Size',position:1,isActive:true,values:[
+    { id:null,key:'small',label:'Small',position:1,isActive:true,priceAdjustmentCents:500 },
+    { id:null,key:'large',label:'Large',position:2,isActive:true,priceAdjustmentCents:1000 },
+  ] }]
+  const make = (key, sku, priceOverrideCents, salePriceOverrideCents) => ({ id:null,key,valueKeys:[key],sku,priceOverrideCents,salePriceOverrideCents,onHand:1,threshold:null,mediaKey:'photo',isActive:true })
+  const response = await save(product.id, simple({ productSku:'PRICE-1',basePriceCents:5000,salePriceCents:4800,media,options,variants:[make('small','PRICE-S',null,null),make('large','PRICE-L',6200,4500)] }))
+  assert.equal(response.status, 200)
+  const variants = (await response.json()).product.variants
+  assert.deepEqual({ regular:variants.find(({ sku }) => sku === 'PRICE-S').priceCents, sale:variants.find(({ sku }) => sku === 'PRICE-S').salePriceCents }, { regular:5500, sale:4800 })
+  assert.deepEqual({ regular:variants.find(({ sku }) => sku === 'PRICE-L').priceCents, sale:variants.find(({ sku }) => sku === 'PRICE-L').salePriceCents }, { regular:6200, sale:4500 })
+  const current = (await request('GET', `/api/v1/admin/products/${product.id}`).then((value) => value.json())).product
+  const invalidPayload = simple({ productSku:'PRICE-1',basePriceCents:5000,salePriceCents:4800,
+    media:current.media.map((item) => ({ id:item.id,key:item.key,mediaId:item.mediaId,position:item.position,isActive:item.isActive,description:item.description || null })),
+    options:current.options.map((option) => ({ ...option, values:option.values.map((value) => ({ ...value })) })),
+    variants:current.variants.map((variant) => ({ id:variant.id,key:variant.key,valueKeys:variant.valueIds.map((id) => `value:${id}`),sku:variant.sku,priceOverrideCents:variant.sku === 'PRICE-S' ? 4700 : variant.priceOverrideCents,salePriceOverrideCents:variant.salePriceOverrideCents,onHand:variant.onHand,threshold:variant.threshold,mediaKey:variant.media?.key ?? null,isActive:variant.isActive })),
+  })
+  assert.equal((await save(product.id, invalidPayload)).status, 422)
+})
+
+test('active Options require Values, inactive history rejects unknown identities, and zero-stock options cannot activate', async () => {
+  const product = await createDraft(); const file = await upload()
+  const media = [{ id:null,key:'m',mediaId:file.id,position:1,isActive:true,description:null }]
+  assert.equal((await save(product.id, simple({ options:[{ id:null,key:'empty',name:'Empty',position:1,isActive:true,values:[] }] }))).status, 422)
+  assert.equal((await save(product.id, simple({ variants:[{ ...simple().variants[0],isActive:false,valueKeys:['unknown'] }] }))).status, 422)
+  const options = [{ id:null,key:'color',name:'Color',position:1,isActive:true,values:[{ id:null,key:'red',label:'Red',position:1,isActive:true,priceAdjustmentCents:0 }] }]
+  const variants = [{ id:null,key:'red',valueKeys:['red'],sku:'ZERO-RED',priceOverrideCents:null,salePriceOverrideCents:null,onHand:0,threshold:null,mediaKey:'m',isActive:true }]
+  assert.equal((await save(product.id, simple({ name:'Zero',productSku:'ZERO-1',basePriceCents:1000,media,options,variants }))).status, 200)
+  assert.equal((await request('PATCH', `/api/v1/admin/products/${product.id}/status`, { body:{ status:'active' } })).status, 409)
+})
+
+test('lifecycle transitions are explicit and delete/order insertion races preserve referential safety', async () => {
+  const product = await createDraft()
+  assert.equal((await request('PATCH', `/api/v1/admin/products/${product.id}/status`, { body:{ status:'archived' } })).status, 200)
+  assert.equal((await request('PATCH', `/api/v1/admin/products/${product.id}/status`, { body:{ status:'draft' } })).status, 200)
+  const race = await Promise.allSettled([request('DELETE', `/api/v1/admin/products/${product.id}`), addOrderItem(product, product.variants[0], { sequence:9 })])
+  const deleteResponse = race[0].status === 'fulfilled' ? race[0].value : null
+  const exists = (await pool.query('SELECT count(*)::int AS count FROM products WHERE id=$1', [product.id])).rows[0].count
+  const orderItems = (await pool.query('SELECT count(*)::int AS count FROM order_items WHERE product_id=$1', [product.id])).rows[0].count
+  assert.ok((deleteResponse?.status === 204 && exists === 0 && orderItems === 0) || (deleteResponse?.status === 409 && exists === 1 && orderItems === 1))
+})
+
+test('display text is stored as plain data while SQL-like filters remain parameterized', async () => {
+  const product = await createDraft(); const hostile = `<img src=x onerror=alert(1)>'); DROP TABLE products; --`
+  const response = await save(product.id, simple({ name:hostile,description:hostile }))
+  assert.equal(response.status, 200)
+  assert.equal((await response.json()).product.name, hostile)
+  assert.equal((await request('GET', `/api/v1/admin/products?search=${encodeURIComponent("%' OR 1=1 --")}`).then((value) => value.json())).pagination.total, 0)
+  assert.equal((await pool.query("SELECT to_regclass('public.products') AS table_name")).rows[0].table_name, 'products')
+})
+
+test('a late Variant SKU failure rolls back the entire Product aggregate', async () => {
+  const owner = await createDraft(); const target = await createDraft(); const file = await upload()
+  assert.equal((await save(owner.id, simple({ productSku:'TAKEN-LATE' }))).status, 200)
+  const payload = simple({ name:'Must roll back',productSku:'ROLLBACK-1',basePriceCents:1000,
+    media:[{ id:null,key:'m',mediaId:file.id,position:1,isActive:true,description:'Rollback' }],
+    options:[{ id:null,key:'color',name:'Color',position:1,isActive:true,values:[{ id:null,key:'blue',label:'Blue',position:1,isActive:true,priceAdjustmentCents:0 }] }],
+    variants:[{ id:null,key:'blue',valueKeys:['blue'],sku:'taken-late',priceOverrideCents:null,salePriceOverrideCents:null,onHand:7,threshold:2,mediaKey:'m',isActive:true }],
+  })
+  const response = await save(target.id, payload)
+  assert.equal(response.status, 409); assert.equal((await response.json()).error.code, 'sku_conflict')
+  const aggregate = (await request('GET', `/api/v1/admin/products/${target.id}`).then((value) => value.json())).product
+  assert.equal(aggregate.name, ''); assert.equal(aggregate.productSku, '')
+  assert.equal(aggregate.media.length, 0); assert.equal(aggregate.options.length, 0)
+  assert.equal(aggregate.variants.length, 1); assert.equal(aggregate.variants[0].onHand, null)
+})
+
+test('concurrent KD reordering serializes and conflicting Option reconciliation fails without corruption', async () => {
+  const first = await createDraft(); const second = await createDraft()
+  const kd = await Promise.all([
+    save(first.id, simple({ isKdRecommendation:true,kdRecommendationOrder:1 })),
+    save(second.id, simple({ isKdRecommendation:true,kdRecommendationOrder:1 })),
+  ])
+  assert.deepEqual(kd.map(({ status }) => status), [200,200])
+  const positions = (await pool.query('SELECT kd_position FROM products WHERE kd_position IS NOT NULL ORDER BY kd_position')).rows.map(({ kd_position }) => kd_position)
+  assert.deepEqual(positions, [1,2])
+  const option = (key, label) => simple({ options:[{ id:null,key,name:'Choice',position:1,isActive:true,values:[{ id:null,key:`${key}-value`,label,position:1,isActive:true,priceAdjustmentCents:0 }] }],variants:[{ id:null,key:`${key}-value`,valueKeys:[`${key}-value`],sku:`OPT-${key.toUpperCase()}`,priceOverrideCents:null,salePriceOverrideCents:null,onHand:0,threshold:null,mediaKey:null,isActive:true }] })
+  const edits = await Promise.all([save(first.id, option('one','One')), save(first.id, option('two','Two'))])
+  assert.deepEqual(edits.map(({ status }) => status).sort(), [200,409])
+  const committed = (await request('GET', `/api/v1/admin/products/${first.id}`).then((value) => value.json())).product
+  assert.equal(committed.options.filter(({ isActive }) => isActive).length, 1)
+  assert.equal(committed.variants.filter(({ isActive }) => isActive).length, 1)
+})
+
+test('list pagination, search, filters, counts, and lifecycle/delete are server-authoritative', async () => {
+  const one = await createDraft(); const two = await createDraft()
+  await save(one.id, simple({ name: 'Searchable', productSku: 'SEARCH-1' }))
+  let list = await request('GET', '/api/v1/admin/products?page=1&pageSize=1&search=Searchable').then((response) => response.json())
+  assert.equal(list.items.length, 1); assert.equal(list.pagination.total, 1); assert.equal(list.counts.draft, 2)
+  assert.equal((await request('PATCH', `/api/v1/admin/products/${two.id}/status`, { body: { status: 'archived' } })).status, 200)
+  assert.equal((await request('PATCH', `/api/v1/admin/products/${two.id}/status`, { body: { status: 'archived' } })).status, 409)
+  assert.equal((await request('DELETE', `/api/v1/admin/products/${two.id}`)).status, 204)
+  assert.equal((await request('GET', `/api/v1/admin/products/${two.id}`)).status, 404)
+})

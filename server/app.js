@@ -16,6 +16,7 @@ import { createAuthService } from './services/authService.js'
 import { createBrandService } from './services/brandService.js'
 import { createCategoryService } from './services/categoryService.js'
 import { createMediaService } from './services/mediaService.js'
+import { createProductService } from './services/productService.js'
 import { createStoreDetailsService } from './services/storeDetailsService.js'
 import { createStorefrontService } from './services/storefrontService.js'
 import { createWebsiteContentService } from './services/websiteContentService.js'
@@ -41,6 +42,7 @@ export function createApp({
   const authService = createAuthService(db)
   const mediaBaseUrl = config.mediaBaseUrl ?? '/media'
   const mediaService = createMediaService({ db, storage: activeMediaStorage, baseUrl: config.mediaBaseUrl ?? '/media', logger })
+  const productService = createProductService({ db, baseUrl: mediaBaseUrl })
   const brandService = createBrandService({ db, storage: activeMediaStorage, baseUrl: mediaBaseUrl })
   const categoryService = createCategoryService({ db, storage: activeMediaStorage, baseUrl: mediaBaseUrl })
   const storeDetailsService = createStoreDetailsService(db)
@@ -50,7 +52,7 @@ export function createApp({
   const requireAdmin = createRequireAdmin({ authService, cookie })
   app.use(`${API_PREFIX}/health`, createHealthRouter({ db }))
   app.use(`${API_PREFIX}/auth`, express.json({ limit: '100kb', strict: true }), createAuthRouter({ authService, cookie, rateLimiter: authRateLimiter }))
-  app.use(`${API_PREFIX}/admin`, createAdminRouter({ requireAdmin, brandService, categoryService, mediaService, storeDetailsService, websiteContentService }))
+  app.use(`${API_PREFIX}/admin`, createAdminRouter({ requireAdmin, brandService, categoryService, mediaService, productService, storeDetailsService, websiteContentService }))
   app.use(`${API_PREFIX}/storefront`, createStorefrontRouter({ service: storefrontService }))
   app.use(config.mediaBaseUrl ?? '/media', createPublicMediaRouter({ service: mediaService, storage: activeMediaStorage }))
   app.use(notFound)

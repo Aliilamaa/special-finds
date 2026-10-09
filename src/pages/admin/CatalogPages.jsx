@@ -16,6 +16,7 @@ import {
   updateAdminCategory,
 } from '../../api/categories.js'
 import { IMAGE_TYPES, mediaUploadMessage, uploadMedia } from '../../api/media.js'
+import { getAdminProducts } from '../../api/products.js'
 import { Icon } from '../../components/admin/AdminIcons.jsx'
 import {
   Card,
@@ -44,11 +45,9 @@ import {
   categoryIndexOf,
   categoryPath,
   inventoryRows,
-  productStatus,
   stockHistory,
   reservedUnits,
   stockStatus,
-  totalStock,
   useOrders,
 } from '../../data/mock-admin.js'
 import {
@@ -77,7 +76,7 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`
 
 const PRODUCT_STATUS_OPTIONS = [
   { value: '', label: 'All statuses' },
-  ...['active', 'low_stock', 'out_of_stock', 'draft', 'archived'].map((value) => ({ value, label: STATUS[value].label })),
+  ...['draft', 'active', 'archived'].map((value) => ({ value, label: STATUS[value].label })),
 ]
 
 /**
@@ -87,27 +86,43 @@ const PRODUCT_STATUS_OPTIONS = [
  * Each row's one action is Edit.
  */
 export function ProductsPage() {
-  const { products, categories } = useCatalog()
+  const { categories, brands } = useCatalog()
   const location = useLocation()
   const navigate = useNavigate()
   const [query, setQuery] = useQueryParam('q')
   const [category, setCategory] = useQueryParam('category')
+  const [brand, setBrand] = useQueryParam('brand')
   const [status, setStatus] = useQueryParam('status')
+  const [page, setPage] = useState(1)
+  const [retry, setRetry] = useState(0)
+  const [result, setResult] = useState({ items: [], pagination: { page: 1, pageSize: 10, total: 0, pages: 1 }, counts: {} })
+  const requestKey = `${page}|${query}|${status}|${category}|${brand}|${retry}`
+  const [load, setLoad] = useState({ key: '', status: 'loading' })
+  const loadState = load.key === requestKey ? load.status : 'loading'
 
-  const text = query.trim().toLowerCase()
-  const results = products.filter(
-    (product) =>
-      inCategory(categories, category)(product) &&
-      (!status || productStatus(product) === status) &&
-      (!text || `${productName(product)} ${product.brand}`.toLowerCase().includes(text)),
-  )
-  const paged = usePaged(results, `${query}|${category}|${status}`)
+  useEffect(() => {
+    let active = true
+    getAdminProducts({ page, pageSize: 10, search: query, status, category, brand })
+      .then((value) => { if (active) { setResult(value); setLoad({ key: requestKey, status: 'ready' }) } })
+      .catch(() => active && setLoad({ key: requestKey, status: 'error' }))
+    return () => { active = false }
+  }, [page, query, status, category, brand, retry, requestKey])
+
+  const filter = (setter) => (value) => { setPage(1); setter(value) }
+
+  const paged = {
+    ...result.pagination,
+    from: result.pagination.total ? (result.pagination.page - 1) * result.pagination.pageSize + 1 : 0,
+    to: Math.min(result.pagination.page * result.pagination.pageSize, result.pagination.total),
+    setPage,
+  }
 
   function clearFilters(event) {
     // The button leaves with the filters: the search box takes the focus.
     const search = event.currentTarget.closest('.admin-toolbar').querySelector('input')
     setQuery('')
     setCategory('')
+    setBrand('')
     setStatus('')
     search.focus()
   }
@@ -123,10 +138,11 @@ export function ProductsPage() {
 
       <Card>
         <Toolbar>
-          <SearchField label="Search products" placeholder="Search by product or brand" value={query} onChange={setQuery} />
-          <FilterSelect label="Category" value={category} onChange={setCategory} options={categoryOptions(categories)} />
-          <FilterSelect label="Status" value={status} onChange={setStatus} options={PRODUCT_STATUS_OPTIONS} />
-          {(query || category || status) && (
+          <SearchField label="Search products" placeholder="Search by product or brand" value={query} onChange={filter(setQuery)} />
+          <FilterSelect label="Category" value={category} onChange={filter(setCategory)} options={categoryOptions(categories)} />
+          <FilterSelect label="Brand" value={brand} onChange={filter(setBrand)} options={[{ value: '', label: 'All brands' }, ...brands.map((item) => ({ value: item.slug, label: item.name }))]} />
+          <FilterSelect label="Status" value={status} onChange={filter(setStatus)} options={PRODUCT_STATUS_OPTIONS} />
+          {(query || category || brand || status) && (
             <button className="admin-clear" type="button" onClick={clearFilters}>
               Clear all filters
             </button>
@@ -152,14 +168,18 @@ export function ProductsPage() {
               </tr>
             </thead>
             <tbody>
-              {paged.rows.length === 0 ? (
+              {loadState === 'loading' ? (
+                <tr><td colSpan={7}><span className="visually-hidden" role="status">Loading Products</span><Skeleton variant="block" /></td></tr>
+              ) : loadState === 'error' ? (
+                <tr><td className="admin-table__empty" colSpan={7}><p role="alert">Products couldn’t be loaded.</p><Button className="button--compact" onClick={() => setRetry((value) => value + 1)}>Try again</Button></td></tr>
+              ) : result.items.length === 0 ? (
                 <EmptyRow colSpan={7}>No products match these filters.</EmptyRow>
               ) : (
-                paged.rows.map((product) => (
+                result.items.map((product) => (
                   <tr key={product.id}>
                     <th scope="row">
                       <span className="admin-item">
-                        <Thumb image={product.images?.[0]} />
+                        <Thumb image={product.primaryImage ? { src: product.primaryImage.url, alt: product.primaryImage.alt } : null} />
                         <span className="admin-item__text">
                           <span className="admin-item__name">
                             {productName(product)}
@@ -172,19 +192,19 @@ export function ProductsPage() {
                         </span>
                       </span>
                     </th>
-                    <td>{categoryPath(categories, product.category)}</td>
-                    <td>{product.brand}</td>
+                    <td>{product.category?.name ?? '—'}</td>
+                    <td>{product.brand?.name ?? '—'}</td>
                     <td>
                       {/* A Draft may not have its base price yet. */}
-                      {product.basePriceCents === null ? (
+                      {product.basePriceCents == null ? (
                         <span className="text-muted">No price yet</span>
                       ) : (
-                        <Price item={product} from={product.hasPriceRange} className="admin-price" />
+                        <Price item={{ priceCents: product.basePriceCents, salePriceCents: product.salePriceCents }} className="admin-price" />
                       )}
                     </td>
-                    <td className="is-num">{totalStock(product)}</td>
+                    <td className="is-num">{product.stock.available}</td>
                     <td>
-                      <StatusBadge status={productStatus(product)} />
+                      <StatusBadge status={product.status} />
                     </td>
                     <td className="is-action">
                       <EditButton

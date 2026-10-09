@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { afterEach, test } from 'node:test'
+import {
+  createAdminProduct,
+  deleteAdminProduct,
+  getAdminProduct,
+  getAdminProducts,
+  productForEditor,
+  productPayload,
+  saveAdminProduct,
+  setAdminProductStatus,
+} from '../../src/api/products.js'
+
+const originalFetch = globalThis.fetch
+const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
+afterEach(() => { globalThis.fetch = originalFetch })
+
+const aggregate = {
+  id: '1', status: 'draft', name: 'Test', slug: 'test', description: '', productSku: 'MASTER-1',
+  category: null, brand: null, basePriceCents: 5000, salePriceCents: null,
+  isBestSeller: true, isKdRecommendation: false, kdRecommendationOrder: null,
+  media: [{ id: '11', key: 'media:11', mediaId: '21', src: '/media/a.webp', fileName: 'a.webp', description: 'A', position: 1, isActive: true }],
+  options: [{ id: '31', key: 'option:31', name: 'Color', position: 1, isActive: true, values: [{ id: '41', key: 'value:41', label: 'Black', position: 1, isActive: true, priceAdjustmentCents: 500 }]}],
+  variants: [{ id: '51', key: '41', valueIds: ['41'], sku: 'BLACK-1', priceOverrideCents: null, salePriceOverrideCents: null, onHand: 4, reserved: 1, available: 3, threshold: 2, stockState: 'in_stock', mediaId: '11', media: { id: '11', key: 'media:11' }, isActive: true }],
+}
+
+test('Product API functions use list, detail, create, aggregate save, lifecycle, and delete contracts', async () => {
+  const calls = []
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url, method: options.method ?? 'GET', body: options.body && JSON.parse(options.body) })
+    if ((options.method ?? 'GET') === 'DELETE') return new Response(null, { status: 204 })
+    if (url.includes('?')) return json({ items: [], pagination: { page: 1, pageSize: 10, total: 0, pages: 1 }, counts: {} })
+    return json({ product: aggregate }, options.method === 'POST' ? 201 : 200)
+  }
+  await getAdminProducts({ page: 1, pageSize: 10, search: '', status: '', category: '', brand: '' })
+  await getAdminProduct('1'); await createAdminProduct(); await saveAdminProduct('1', { name: null })
+  await setAdminProductStatus('1', 'archived'); await deleteAdminProduct('1')
+  assert.deepEqual(calls.map(({ method }) => method), ['GET','GET','POST','PUT','PATCH','DELETE'])
+  assert.equal(calls[1].url, '/api/v1/admin/products/1')
+  assert.deepEqual(calls[4].body, { status: 'archived' })
+})
+
+test('Product editor adapter preserves stable Media, Option, Value, Variant, stock, and pricing identities', () => {
+  const editor = productForEditor(aggregate)
+  assert.equal(editor.images[0].associationId, '11')
+  assert.equal(editor.optionSetup[0].databaseId, '31')
+  assert.equal(editor.optionSetup[0].values[0].databaseId, '41')
+  assert.equal(editor.variants[0].databaseId, '51')
+  assert.equal(editor.variants[0].reserved, 1)
+  const payload = productPayload(editor, { categories: [], brands: [] })
+  assert.equal(payload.media[0].id, '11')
+  assert.equal(payload.options[0].values[0].id, '41')
+  assert.equal(payload.variants[0].id, '51')
+  assert.equal(payload.variants[0].mediaKey, 'media:11')
+})
+
+test('Admin Product pages are API-backed while the public mock catalogue remains isolated for Step 4E', async () => {
+  const [list, editor, store, seed] = await Promise.all([
+    readFile(new URL('../../src/pages/admin/CatalogPages.jsx', import.meta.url), 'utf8'),
+    readFile(new URL('../../src/pages/admin/ProductEditorPage.jsx', import.meta.url), 'utf8'),
+    readFile(new URL('../../src/data/mock-store.js', import.meta.url), 'utf8'),
+    readFile(new URL('../../src/data/mock-storefront.js', import.meta.url), 'utf8'),
+  ])
+  assert.match(list, /getAdminProducts/)
+  assert.match(editor, /getAdminProduct/)
+  assert.match(editor, /saveAdminProduct/)
+  assert.match(editor, /setAdminProductStatus/)
+  assert.match(editor, /deleteAdminProduct/)
+  assert.doesNotMatch(editor, /saveProduct|setProductStatus|deleteProduct|setVariantStock/)
+  assert.doesNotMatch(`${list}\n${editor}`, /localStorage|sessionStorage/)
+  assert.match(seed, /export const MOCK_PRODUCTS/)
+  assert.match(store, /useStorefrontCatalog/)
+})

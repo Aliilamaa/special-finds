@@ -140,49 +140,6 @@ function withDerived(product) {
   }
 }
 
-/** KD Recommendation order stays 1…n: `pinned` (the product just saved) takes its chosen place. */
-function resequenceKd(products, pinned) {
-  const picks = products
-    .filter((product) => product.isKdRecommendation && product.id !== pinned?.id)
-    .sort((a, b) => a.kdRecommendationOrder - b.kdRecommendationOrder)
-  if (pinned) picks.splice(Math.min(Math.max(pinned.order - 1, 0), picks.length), 0, pinned)
-  const order = new Map(picks.map((product, index) => [product.id, index + 1]))
-  return products.map((product) => {
-    const next = order.get(product.id)
-    return product.kdRecommendationOrder === next ? product : { ...product, kdRecommendationOrder: next }
-  })
-}
-
-/**
- * Adds or replaces a product (matched by id) and returns it as stored. A new
- * one leads the catalogue, so the lists that show it page by page (Products,
- * Inventory) have it on their first page. Stock the editor changed is logged
- * as a manual correction, so a variant's history always ends at its stock.
- * The editor's Activate saves through here too (`status: 'active'`, after its
- * activation check), in this one write.
- */
-export function saveProduct(input) {
-  const before = catalog.get().products.find((item) => item.id === input.id)
-  catalog.set((state) => {
-    const product = withDerived(input)
-    const products = before
-      ? state.products.map((item) => (item.id === product.id ? product : item))
-      : [product, ...state.products]
-    const pinned = product.isKdRecommendation ? { id: product.id, order: product.kdRecommendationOrder } : null
-    const at = new Date().toISOString()
-    const moves = (before?.variants ?? []).flatMap((old) => {
-      const variant = product.variants.find((item) => item.id === old.id)
-      return variant && variant.stock !== old.stock
-        ? [{ at, productId: product.id, variantId: old.id, reason: 'manual', change: variant.stock - old.stock, from: old.stock, to: variant.stock, note: 'Product editor' }]
-        : []
-    })
-    return { ...state, products: resequenceKd(products, pinned), stockLog: [...state.stockLog, ...moves] }
-  })
-  const activated = before && input.status === 'active' && productLifecycle(before) !== 'active'
-  showToast(activated ? 'Product activated.' : 'Product saved.')
-  return catalog.get().products.find((item) => item.id === input.id)
-}
-
 /** Changes one variant, live or waiting in `archivedVariants` (an archived option value's), in place. */
 function updateVariant(productId, variantId, change) {
   let found
@@ -202,26 +159,6 @@ function updateVariant(productId, variantId, change) {
     }),
   }))
   return found
-}
-
-const MOVED = { draft: 'Product returned to draft.', archived: 'Product archived.' }
-
-/**
- * Moves a product to Draft or Archived at once, apart from any unsaved
- * edits. Activating goes through the editor's activation check and saveProduct.
- */
-export function setProductStatus(id, status) {
-  catalog.set((state) => ({
-    ...state,
-    products: state.products.map((product) => (product.id === id ? { ...product, status } : product)),
-  }))
-  showToast(MOVED[status])
-}
-
-/** Session only: the product leaves the catalogue (orders keep their own snapshot of it). */
-export function deleteProduct(id) {
-  catalog.set((state) => ({ ...state, products: resequenceKd(state.products.filter((item) => item.id !== id)) }))
-  showToast('Product deleted.')
 }
 
 // Seed products had no SKUs: they get one from their catalogue position.

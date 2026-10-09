@@ -7,17 +7,23 @@ import Button from '../../components/common/Button.jsx'
 import { Checkbox, Input, Select, Textarea } from '../../components/common/FormControls.jsx'
 import { ConfirmDialog, Modal } from '../../components/common/Overlays.jsx'
 import { uploadMediaBatch } from '../../api/media.js'
+import { ApiError } from '../../api/client.js'
+import {
+  createAdminProduct,
+  deleteAdminProduct,
+  getAdminProduct,
+  productForEditor,
+  productPayload,
+  saveAdminProduct,
+  setAdminProductStatus,
+} from '../../api/products.js'
 import { categoryPath, stockStatus } from '../../data/mock-admin.js'
 import {
-  deleteProduct,
   flattenTree,
   isActive,
   productLifecycle,
   productName,
   productSku,
-  saveProduct,
-  setProductStatus,
-  setVariantStock,
   showToast,
   slugify,
   useCatalog,
@@ -34,14 +40,13 @@ import {
   summarizeMediaUpload,
 } from '../../utils/product-media.js'
 
-// Product Create/Edit (Phase 3, mock), after the Cosmic Beauty editor's
+// Product Create/Edit, after the Cosmic Beauty editor's
 // structure: Back to Products, then the header (photo, name and its status;
 // Save and the lifecycle menu at the far right), product basics and
 // description on the left, the media row and the options and variants
 // modules on the right, each managed in its own centred dialog. Field edits
-// stay a draft until Save, which writes the session catalogue the storefront
-// reads. Save only refuses malformed values, so an unfinished Draft saves (a
-// new product saves as one). Activate is the strict gate (readiness): it
+// stay a draft until Save, which writes the PostgreSQL Product aggregate.
+// Save only refuses malformed values, so an unfinished Draft saves. Activate is the strict gate (readiness): it
 // saves the product as Active only when it is ready to sell; otherwise
 // nothing changes, an error toast says so and every problem is marked where
 // it is (the field, and its card's exact lines). Return to Draft, Archive
@@ -61,7 +66,6 @@ const WHOLE = /^\d+$/
 const SKU = /^[A-Za-z0-9-]+$/
 const MAX_GROUPS = 3
 const MAX_VALUES = 100
-// shortcut: product gallery associations stay in mock state until Product APIs own them.
 const MAX_IMAGES = MAX_PRODUCT_IMAGES
 
 const toDollars = (cents) => (cents == null ? '' : (cents / 100).toFixed(cents % 100 ? 2 : 0))
@@ -113,14 +117,6 @@ const sellable = (stock) => WHOLE.test(stock) && Number(stock) > 0
 const listFormat = new Intl.ListFormat('en', { type: 'conjunction' })
 const NEEDS = { sku: 'a variant SKU', stock: 'a stock quantity', image: 'a gallery image' }
 
-/** Active photos still without their description (alt text), by field key. */
-const undescribed = (form) =>
-  Object.fromEntries(
-    form.images.flatMap((image, index) =>
-      image.alt.trim() ? [] : [[`product-image-${index}`, 'Describe this photo for shoppers who cannot see it.']],
-    ),
-  )
-
 /**
  * The activation contract, Activate's one gate (a Draft save never applies
  * it): the messages its fields and cards show, by field key, and the Product
@@ -135,7 +131,7 @@ const undescribed = (form) =>
  * there is something to buy. Every active photo needs its description.
  */
 function readiness(form) {
-  const errors = undescribed(form)
+  const errors = {}
   if (!form.name.trim()) errors['product-name'] = 'Enter the product name.'
   if (!form.sku.trim()) errors['product-sku'] = 'Enter the product SKU, like SF-017.'
   const price = form.basePrice.trim()
@@ -270,13 +266,14 @@ function formFor(product, catalog) {
   const calculated = (variant) =>
     Object.entries(variant.options).reduce((sum, [group, label]) => sum + (adjustments.get(`${group}:${label}`) ?? 0), base ?? 0)
   const row = (variant, price, sale) => ({
+    databaseId: variant.databaseId,
     sku: variant.sku ?? '',
     price: toDollars(price),
     sale: toDollars(sale),
     stock: variant.stockUnset ? '' : String(variant.stock),
     image: variant.imageId ?? '',
   })
-  const image = ({ id, src, alt, fileName: file }) => ({ id, src, alt: alt ?? '', ...(file && { fileName: file }) })
+  const image = ({ id, mediaFileId, associationId, key, src, alt, fileName: file }) => ({ id, mediaFileId, associationId, key, src, alt: alt ?? '', ...(file && { fileName: file }) })
   return {
     name: product.name,
     sku: productSku(product),
@@ -293,11 +290,13 @@ function formFor(product, catalog) {
     groups: setup.map((group) => ({
       uid: group.id,
       id: group.id,
+      databaseId: group.databaseId,
       name: group.name,
       active: group.active,
       isNew: false,
       values: group.values.map((value) => ({
-        key: value.label,
+        key: value.key ?? value.label,
+        databaseId: value.databaseId,
         label: value.label,
         adjustment: value.adjustmentCents ? toDollars(value.adjustmentCents) : '',
         active: value.active,
@@ -343,7 +342,6 @@ function productErrors(form, { product, catalog }) {
   if (form.isKdRecommendation && (!WHOLE.test(form.kdOrder.trim()) || Number(form.kdOrder) < 1)) {
     errors['product-kd-order'] = 'Enter a position from 1.'
   }
-  if (product && productLifecycle(product) !== 'draft') Object.assign(errors, undescribed(form))
   form.groups.forEach((group, index) => {
     const name = group.name.trim()
     if (!name) errors[`product-group-${index}`] = 'Name this option, like Color or Size.'
@@ -393,16 +391,17 @@ function buildProduct(form, { product, catalog }, status = product ? productLife
     const id = group.id || slugify(group.name, takenIds)
     takenIds.add(id)
     return {
+      databaseId: group.databaseId,
       id,
       name: group.name.trim(),
       active: group.active,
-      values: group.values.map((value) => ({ label: value.label.trim(), active: value.active, adjustmentCents: adjustmentCents(value) })),
+      values: group.values.map((value) => ({ databaseId: value.databaseId, key: value.key, label: value.label.trim(), active: value.active, adjustmentCents: adjustmentCents(value) })),
     }
   })
   // What shoppers see: the live options with their active values, in the order variantRows reads them.
   const optionGroups = liveGroups(optionSetup).map((group) => ({ id: group.id, name: group.name, values: group.values.map((value) => value.label) }))
   // An uploaded image is { src, alt, fileName } until the media API gives it an id and a stored URL.
-  const image = ({ id, src, alt, fileName: file }) => ({ ...(id && { id }), src, alt: alt.trim(), ...(file && { fileName: file }) })
+  const image = ({ id, mediaFileId, associationId, key, src, alt, fileName: file }) => ({ ...(id && { id }), ...(mediaFileId && { mediaFileId }), ...(associationId && { associationId }), ...(key && { key }), src, alt: alt.trim(), ...(file && { fileName: file }) })
   const images = form.images.map(image)
   // A variant keeps its gallery image only while that image is in the active gallery.
   const imageIds = new Set(images.map(mediaId))
@@ -414,9 +413,12 @@ function buildProduct(form, { product, catalog }, status = product ? productLife
     // A threshold saved in Inventory stays with its variant, renamed or not.
     const threshold = savedVariant(product, key)?.lowStockThreshold
     return {
+      databaseId: row.databaseId,
       id: variantId(values),
       options: Object.fromEntries(optionGroups.map((group, i) => [group.id, values[i]])),
       priceCents,
+      priceOverrideCents: optionalMoney(row.price) ?? null,
+      salePriceOverrideCents: optionalMoney(row.sale) ?? null,
       ...(saleCents != null && saleCents < priceCents && { salePriceCents: saleCents }),
       // Stock not entered yet: 0 for shoppers and Inventory, still empty in the editor.
       stock: Number(row.stock.trim() || 0),
@@ -440,12 +442,15 @@ function buildProduct(form, { product, catalog }, status = product ? productLife
     const threshold = savedVariant(product, key)?.lowStockThreshold
     return [
       {
+        databaseId: row.databaseId,
         id: variantId(values.map((value) => value.label)),
         stock: Number(stock),
         ...(!row.stock.trim() && { stockUnset: true }),
         ...(row.sku.trim() && { sku: row.sku.trim() }),
         ...(MONEY.test(row.price.trim()) && { priceCents: toCents(row.price) }),
         ...(MONEY.test(row.sale.trim()) && { salePriceCents: toCents(row.sale) }),
+        priceOverrideCents: optionalMoney(row.price) ?? null,
+        salePriceOverrideCents: optionalMoney(row.sale) ?? null,
         ...(imageIds.has(row.image) && { imageId: row.image }),
         ...(threshold != null && { lowStockThreshold: threshold }),
       },
@@ -486,10 +491,18 @@ function buildProduct(form, { product, catalog }, status = product ? productLife
 function ProductEditor({ id }) {
   const navigate = useNavigate()
   const location = useLocation()
-  const catalog = useCatalog()
-  const product = id ? catalog.products.find((item) => item.id === id) : null
-  const [initial, setInitial] = useState(() => formFor(product, catalog))
-  const [form, setForm] = useState(initial)
+  const referenceCatalog = useCatalog()
+  const referenceCategories = referenceCatalog.categories
+  const referenceBrands = referenceCatalog.brands
+  const [product, setProduct] = useState(null)
+  const catalog = { ...referenceCatalog, products: product ? [product] : [] }
+  const [initial, setInitial] = useState(null)
+  const [form, setForm] = useState(null)
+  const [loadState, setLoadState] = useState('loading')
+  const [saving, setSaving] = useState(false)
+  const [serverErrors, setServerErrors] = useState({})
+  const [stockWarning, setStockWarning] = useState(false)
+  const createStarted = useRef(false)
   // Which problems show, live as the form changes: Save's ('save'), Activate's ('activate', Save's
   // included), or none until one of them is tried.
   const [check, setCheck] = useState(null)
@@ -498,14 +511,37 @@ function ProductEditor({ id }) {
   // An id, or a selector starting with "[" (a media card's menu button).
   const [focusId, setFocusId] = useState(null)
   const [confirming, setConfirming] = useState(false)
+  const [deleteBlocked, setDeleteBlocked] = useState(false)
   // A saved variant's stock as typed while it is not a valid stock yet, by row key; and the Stock field
   // being edited (one history entry per edit).
-  const [stockDrafts, setStockDrafts] = useState({})
-  const stockEdit = useRef(null)
   const mediaPreviews = useRef(new Set())
   const mediaUploading = useRef(false)
   // Back to the list as it was left (its filters ride in the address).
   const backTo = `/admin/products${location.state?.back ?? ''}`
+
+  useEffect(() => {
+    let active = true
+    if (!id) {
+      if (createStarted.current) return () => { active = false }
+      createStarted.current = true
+      createAdminProduct()
+        .then((created) => active && navigate(`/admin/products/${created.id}`, { replace: true, state: location.state }))
+        .catch(() => active && setLoadState('error'))
+      return () => { active = false }
+    }
+    getAdminProduct(id)
+      .then((value) => {
+        if (!active) return
+        const adapted = productForEditor(value)
+        setProduct(adapted)
+        const next = formFor(adapted, { categories: referenceCategories, brands: referenceBrands, products: [adapted] })
+        setInitial(next)
+        setForm(next)
+        setLoadState('ready')
+      })
+      .catch((error) => active && setLoadState(error instanceof ApiError && error.status === 404 ? 'not_found' : 'error'))
+    return () => { active = false }
+  }, [id, navigate, location.state, referenceCategories, referenceBrands])
 
   // A field takes focus once its dialog has opened (it focuses Close first) or a new row has rendered.
   useEffect(() => {
@@ -545,32 +581,28 @@ function ProductEditor({ id }) {
     </button>
   )
 
-  if (id && !product) {
+  if (loadState === 'loading') {
+    return <div className="admin-page pe-page" aria-busy="true"><PageHeading title="Loading product…" description="Loading the Product editor." /><Card><span className="visually-hidden" role="status">Loading product</span></Card></div>
+  }
+
+  if (loadState === 'error') {
+    return <div className="admin-page pe-page"><PageHeading title="Product couldn’t be loaded" description="Check your connection, then try again." /><Button onClick={() => window.location.reload()}>Try again</Button></div>
+  }
+
+  if (loadState === 'not_found' || !product || !form) {
     return (
       <div className="admin-page pe-page">
-        <PageHeading title="Product not found" description="It may have been deleted from the mock catalogue." />
+        <PageHeading title="Product not found" description="It may have been deleted." />
         <p>{back}</p>
       </div>
     )
   }
 
   const context = { product, catalog }
-  // Stock is never a draft here: a saved variant's stock is the catalogue's, the one Inventory shows and
-  // adjusts, written as it is typed. `live` is the form with that stock (or what was typed while it is not
-  // a valid stock yet); checks and Save read it. Only a variant not saved yet keeps its stock in the form.
-  const live = {
-    ...form,
-    variants: Object.fromEntries(
-      Object.entries(form.variants).map(([key, row]) => {
-        const saved = savedVariant(product, key)
-        const stock = stockDrafts[key] ?? (saved ? (saved.stockUnset ? '' : String(saved.stock)) : row.stock)
-        return [key, { ...row, stock }]
-      }),
-    ),
-  }
+  const live = form
   const ready = check === 'activate' ? readiness(live) : NOT_CHECKED
   // A malformed value's own message wins over what Activate asks of the same field.
-  const errors = check ? { ...ready.errors, ...productErrors(live, context) } : {}
+  const errors = { ...(check ? { ...ready.errors, ...productErrors(live, context) } : {}), ...serverErrors }
   const update = (changes) => setForm({ ...form, ...changes })
   const field = (name, key) => ({
     id: `product-${name}`,
@@ -589,27 +621,11 @@ function ProductEditor({ id }) {
     if (/^-\d+$/.test(value)) return 'Stock cannot be below 0.'
     return WHOLE.test(value) ? '' : 'Enter the stock as a whole number.'
   }
-  /** A saved variant's Stock field: each valid value goes straight to its catalogue record; invalid text stays here, marked. */
+  /** Stock remains part of the Product aggregate until Save. */
   const liveStock = (key, saved) => ({
-    error: (stockDrafts[key] !== undefined && stockProblem(stockDrafts[key], saved)) || errors[`variant-${key}-stock`],
+    error: stockProblem(form.variants[key]?.stock ?? '', saved) || errors[`variant-${key}-stock`],
     onChange: (event) => {
-      const text = event.target.value
-      setStockDrafts((drafts) => ({ ...drafts, [key]: text }))
-      stockEdit.current ??= { id: newKey(), changed: false }
-      if (text.trim() && !stockProblem(text, saved) && setVariantStock(product.id, saved.id, Number(text.trim()), stockEdit.current.id)) {
-        stockEdit.current.changed = true
-      }
-    },
-    onBlur: () => {
-      if (stockDrafts[key] !== undefined && !stockProblem(stockDrafts[key], saved)) {
-        setStockDrafts((drafts) => {
-          const next = { ...drafts }
-          delete next[key]
-          return next
-        })
-      }
-      if (stockEdit.current?.changed) showToast('Stock updated.')
-      stockEdit.current = null
+      setVariant(key, 'stock', event.target.value)
     },
   })
 
@@ -618,16 +634,39 @@ function ProductEditor({ id }) {
    * editor open: an existing product takes its saved state (nothing left
    * unsaved), a new one takes its own address. The toast confirms.
    */
-  function store(status) {
-    const stored = saveProduct(buildProduct(live, context, status))
-    if (!product) {
-      navigate(`/admin/products/${stored.id}`, { replace: true, state: location.state })
-      return
+  const API_FIELDS = { name: 'product-name', productSku: 'product-sku', basePriceCents: 'product-price', salePriceCents: 'product-sale', media: 'product-images', variants: 'product-variants' }
+  async function store(status, acknowledge = false) {
+    if (saving) return false
+    setSaving(true)
+    setServerErrors({})
+    try {
+      const built = buildProduct(live, context)
+      let stored = await saveAdminProduct(product.id, productPayload(built, catalog, acknowledge))
+      if (status && stored.status !== status) stored = await setAdminProductStatus(product.id, status)
+      const adapted = productForEditor(stored)
+      setProduct(adapted)
+      const saved = formFor(adapted, { ...catalog, products: [adapted] })
+      setInitial(saved)
+      setForm(saved)
+      setCheck(null)
+      setStockWarning(false)
+      showToast(status === 'active' ? 'Product activated.' : 'Product saved.')
+      return true
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'stock_below_reserved') {
+        setStockWarning(true)
+      } else {
+        const mapped = error instanceof ApiError && error.fields
+          ? Object.fromEntries(Object.entries(error.fields).map(([key, message]) => [API_FIELDS[key] ?? key, message]))
+          : { form: 'Product could not be saved. Your changes are still here; try again.' }
+        setServerErrors(mapped)
+        if (status === 'active') setCheck('activate')
+        showToast(status === 'active' ? 'Product can’t be activated. Fix the highlighted fields.' : 'Couldn’t save the product. Your changes are still here.', 'error')
+      }
+      return false
+    } finally {
+      setSaving(false)
     }
-    const saved = formFor(stored, catalog)
-    setInitial(saved)
-    setForm(saved)
-    setCheck(null)
   }
 
   /** The first problem takes the keyboard: its field on the page, else the Manage button of the card that holds it. */
@@ -638,11 +677,11 @@ function ProductEditor({ id }) {
   }
 
   /** Save refuses only malformed values (an unfinished Draft saves): an error toast, and each one marked where it is. */
-  function save(event) {
+  async function save(event) {
     event.preventDefault()
     const found = productErrors(live, context)
     if (Object.keys(found).length === 0) {
-      store()
+      await store()
       return
     }
     setCheck('save')
@@ -657,10 +696,10 @@ function ProductEditor({ id }) {
    * where it is. Otherwise it is saved as Active in one write (unsaved edits
    * included: they are what was checked).
    */
-  function activate() {
+  async function activate() {
     const found = { ...readiness(live).errors, ...productErrors(live, context) }
     if (Object.keys(found).length === 0) {
-      store('active')
+      await store('active')
       return
     }
     setCheck('activate')
@@ -669,10 +708,28 @@ function ProductEditor({ id }) {
   }
 
   const lifecycle = product ? productLifecycle(product) : 'draft'
-  function remove() {
-    // Leave first, so the editor never renders a product that is gone.
-    navigate(backTo)
-    deleteProduct(product.id)
+  async function remove() {
+    if (saving) return
+    setSaving(true)
+    try {
+      await deleteAdminProduct(product.id)
+      navigate(backTo)
+      showToast('Product deleted.')
+    } catch (error) {
+      setConfirming(false)
+      setServerErrors({ form: error instanceof ApiError && error.code === 'product_has_orders' ? 'This Product appears in order history and cannot be deleted. Archive it instead.' : 'Product was not deleted. Nothing changed; try again.' })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function moveStatus(status) {
+    if (status === 'active') return activate()
+    try {
+      const stored = productForEditor(await setAdminProductStatus(product.id, status))
+      setProduct(stored)
+      showToast(status === 'draft' ? 'Product returned to Draft.' : 'Product archived.')
+    } catch { showToast('Product status could not be changed. Try again.', 'error') }
   }
 
   // Options: archive / reactivate what was saved, remove what was only added ----------
@@ -847,9 +904,9 @@ function ProductEditor({ id }) {
   const menuItems = product && [
     ...MOVES[lifecycle].map((to) => ({
       ...MOVE_ITEMS[to],
-      onSelect: () => (to === 'active' ? activate() : setProductStatus(product.id, to)),
+      onSelect: () => moveStatus(to),
     })),
-    { label: 'Delete product', icon: 'trash', tone: 'danger', onSelect: () => setConfirming(true) },
+    { label: 'Delete product', icon: 'trash', tone: 'danger', onSelect: () => product.hasOrderHistory ? setDeleteBlocked(true) : setConfirming(true) },
   ]
 
   return (
@@ -864,20 +921,21 @@ function ProductEditor({ id }) {
           {dirty && <Badge tone="warning">Unsaved changes</Badge>}
         </div>
         <div className="pe-head__actions">
-          <Button type="submit" form="product-form" className="button--compact">
+          <Button type="submit" form="product-form" className="button--compact" loading={saving} loadingText="Saving…">
             Save<span className="visually-hidden"> product</span>
           </Button>
           {product && <RowMenu label={`Actions for ${productName(product)}`} items={menuItems} />}
         </div>
       </header>
 
-      <form id="product-form" className="admin-editor" onSubmit={save} noValidate>
+      <form id="product-form" className="admin-editor" onSubmit={save} noValidate aria-busy={saving || undefined}>
+        {errors.form && <p className="field__message field__message--error" role="alert">{errors.form}</p>}
         <div className="admin-editor__main">
           <Card title="Product basics" icon="products" description="Set the essential information about your product.">
             <div className="admin-fields pe-fields">
               <Input {...field('name', 'name')} label="Name" maxLength={80} required />
               <div className="pe-row pe-row--2">
-                <Select {...field('brand', 'brandSlug')} label="Brand" required>
+                <Select {...field('brand', 'brandSlug')} label={optional('Brand')}>
                   <option value="">Choose a brand</option>
                   {catalog.brands.map((brand) => (
                     <option key={brand.slug} value={brand.slug}>
@@ -886,7 +944,7 @@ function ProductEditor({ id }) {
                     </option>
                   ))}
                 </Select>
-                <Select {...field('category', 'category')} label="Category" required>
+                <Select {...field('category', 'category')} label={optional('Category')}>
                   <option value="">Choose a category</option>
                   {flattenTree(catalog.categories).map(({ node }) => (
                     <option key={node.slug} value={node.slug}>
@@ -1114,7 +1172,7 @@ function ProductEditor({ id }) {
               : spaces > 0
                 ? 'No space remaining after the selected images.'
                 : 'The gallery is full: archive an image to add another.'}{' '}
-            Uploaded files persist on the server; their product assignment remains in this browser session until Product integration.
+            Uploaded files and their Product assignment persist when you save the Product.
           </p>
           <Button
             className="pe-upload"
@@ -1496,7 +1554,13 @@ function ProductEditor({ id }) {
                     inputMode="decimal"
                   />
                   <Input {...cell('sale')} label={named(optional('Sale price'))} placeholder={form.salePrice} inputMode="decimal" />
-                  <Input {...cell('stock')} {...(saved && liveStock(key, saved))} label={named('Stock')} inputMode="numeric" />
+                  <Input
+                    {...cell('stock')}
+                    {...(saved && liveStock(key, saved))}
+                    label={named('On hand')}
+                    inputMode="numeric"
+                    helperText={saved ? `Reserved ${saved.reserved ?? 0} · Available ${Math.max((Number(row.stock) || 0) - (saved.reserved ?? 0), 0)}` : undefined}
+                  />
                   <Select
                     id={`variant-${key}-image`}
                     label={named(values.length ? 'Gallery image' : optional('Gallery image'))}
@@ -1525,11 +1589,31 @@ function ProductEditor({ id }) {
           onCancel={() => setConfirming(false)}
           onConfirm={remove}
           title={`Delete ${productName(product)}?`}
-          message="It leaves the catalogue and the storefront for this session. Orders already placed keep their own copy of it. This cannot be undone."
+          message="This permanently deletes the Product. Products in order history cannot be deleted and should be archived instead."
           confirmLabel="Delete product"
           danger
+          busy={saving}
         />
       )}
+      <ConfirmDialog
+        open={stockWarning}
+        onCancel={() => setStockWarning(false)}
+        onConfirm={() => store(null, true)}
+        title="Set stock below reserved quantity?"
+        message="You are setting physical stock below quantity already reserved by orders. Orders will not be changed."
+        confirmLabel="Save acknowledged stock"
+        danger
+        busy={saving}
+      />
+      <Modal
+        className="admin-modal admin-form-dialog"
+        open={deleteBlocked}
+        onClose={() => setDeleteBlocked(false)}
+        title={`${productName(product)} can’t be deleted`}
+        actions={<Button variant="secondary" onClick={() => setDeleteBlocked(false)}>Close</Button>}
+      >
+        <p>This Product appears in order history and must be preserved. Archive it instead.</p>
+      </Modal>
     </div>
   )
 }

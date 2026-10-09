@@ -78,7 +78,7 @@ test('Gate 3 media CSS keeps the desktop modal compact and gives phones two colu
   assert.match(css, /text-overflow: ellipsis/)
 })
 
-test('Gate 3 keeps archive semantics and the mock-association boundary without adding media features', async () => {
+test('Gate 3 keeps archive semantics while Product associations persist through the Step 4D API', async () => {
   const source = await readFile(new URL('../../src/pages/admin/ProductEditorPage.jsx', import.meta.url), 'utf8')
   const start = source.indexOf('className="admin-modal pe-dialog pe-dialog--media"')
   const end = source.indexOf('className="admin-modal pe-dialog pe-dialog--wide pe-dialog--options"', start)
@@ -86,5 +86,5 @@ test('Gate 3 keeps archive semantics and the mock-association boundary without a
   assert.match(mediaModal, /label: 'Archive'/)
   assert.match(mediaModal, /label: 'Restore'/)
   assert.doesNotMatch(mediaModal, /Delete|crop|camera|cloud|percentage|saved permanently/i)
-  assert.match(mediaModal, /product assignment remains in this browser session until Product integration/)
+  assert.match(mediaModal, /Product assignment persist when you save the Product/)
 })
