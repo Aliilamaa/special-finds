@@ -1,5 +1,6 @@
 import { ApiError, apiRequest } from './client.js'
 
+export const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 const UPLOAD_CONCURRENCY = 3
 
 export const uploadMedia = (file) =>

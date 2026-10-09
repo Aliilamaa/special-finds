@@ -1,13 +1,14 @@
 import { useSyncExternalStore } from 'react'
+import { productsWithBrands, publicBrandsForCatalog, useAdminBrands } from '../api/brands.js'
 import { publicCategoriesForCatalog, useAdminCategories } from '../api/categories.js'
 import { usePublicStorefront } from '../api/store-content.js'
 import { effectivePriceCents, indexCategories } from '../utils/catalog.js'
-import { MOCK_BRANDS, MOCK_PRODUCTS } from './mock-storefront.js'
+import { MOCK_PRODUCTS } from './mock-storefront.js'
 
 // Session mock store (Phase 3): the ONE catalogue that Admin edits and the
-// storefront shows, plus Admin notifications and toasts. Store Details and
-// Website Content and Categories now live behind their APIs. Products,
-// Brands and Inventory remain in memory until their later backend gates.
+// storefront shows, plus Admin notifications and toasts. Store Details,
+// Website Content, Categories and Brands now live behind their APIs. Products
+// and Inventory remain in memory until their later backend gates.
 
 // An edit to this file (or to the mock data it starts from) reloads the page in
 // development: hot-swapping it would leave the old and new copies of these
@@ -72,14 +73,21 @@ export const removeNotification = (id) => notifications.set((list) => list.filte
  * `stockLog` holds this session's stock movements, oldest first:
  * { at, productId, variantId, reason, change, from, to, note? }.
  */
-const catalog = createStore({ products: MOCK_PRODUCTS, brands: MOCK_BRANDS, stockLog: [] })
+const catalog = createStore({ products: MOCK_PRODUCTS, stockLog: [] })
 
-/** Admin's mixed temporary catalogue: real Categories plus the remaining mocks. */
+/** Admin's mixed temporary catalogue: real Categories/Brands plus remaining mocks. */
 export function useCatalog() {
   const state = useSyncExternalStore(catalog.subscribe, catalog.get)
+  const brandState = useAdminBrands()
   const categoryState = useAdminCategories()
+  const brands = brandState.data?.brands ?? []
   return {
     ...state,
+    products: productsWithBrands(state.products, brands),
+    brands,
+    brandCounts: brandState.data?.counts ?? { all: 0, active: 0, archived: 0 },
+    brandStatus: brandState.status,
+    brandError: brandState.error,
     categories: categoryState.data?.categories ?? [],
     categoryStatus: categoryState.status,
     categoryError: categoryState.error,
@@ -105,11 +113,12 @@ export function useStorefrontCatalog() {
   const state = useSyncExternalStore(catalog.subscribe, catalog.get)
   const publicStorefront = usePublicStorefront()
   const categories = publicCategoriesForCatalog(publicStorefront.data)
+  const brands = publicBrandsForCatalog(publicStorefront.data)
   return {
-    products: state.products.filter(isActive),
+    products: productsWithBrands(state.products.filter(isActive), brands),
     categories,
     categoryIndex: indexCategories(categories),
-    brands: state.brands.filter(isActive),
+    brands,
   }
 }
 
@@ -290,65 +299,6 @@ export function slugify(name, taken) {
 
 export const flattenTree = (nodes, depth = 0, parent = null) =>
   nodes.flatMap((node) => [{ node, depth, parent }, ...flattenTree(node.children ?? [], depth + 1, node)])
-
-// Brands ---------------------------------------------------------------------------------
-
-/**
- * Adds or edits a brand (a new one has no logo yet) and returns its slug; a
- * rename reaches every product that carries it.
- */
-export function saveBrand({ slug, name, logo = null, isActive: active, order }) {
-  let saved
-  catalog.set((state) => {
-    const existing = slug && state.brands.find((brand) => brand.slug === slug)
-    const brand = {
-      ...(existing ?? { slug: slugify(name, new Set(state.brands.map((item) => item.slug))) }),
-      name: name.trim(),
-      logo,
-      isActive: active,
-    }
-    saved = brand.slug
-    const brands = state.brands.filter((item) => item.slug !== brand.slug)
-    brands.splice(Math.min(Math.max(order - 1, 0), brands.length), 0, brand)
-    const products = existing
-      ? state.products.map((product) =>
-          product.brandSlug === brand.slug && product.brand !== brand.name ? { ...product, brand: brand.name } : product,
-        )
-      : state.products
-    return { ...state, brands, products }
-  })
-  showToast(slug ? 'Brand updated.' : 'Brand created.')
-  return saved
-}
-
-export function setBrandActive(slug, active) {
-  catalog.set((state) => ({
-    ...state,
-    brands: state.brands.map((brand) => (brand.slug === slug ? { ...brand, isActive: active } : brand)),
-  }))
-  showToast(active ? 'Brand reactivated.' : 'Brand archived.')
-}
-
-/** Session only, for an archived brand no product carries (Admin says why otherwise). */
-export function deleteBrand(slug) {
-  catalog.set((state) => ({ ...state, brands: state.brands.filter((brand) => brand.slug !== slug) }))
-  showToast('Brand deleted.')
-}
-
-/** The image files Admin uploads take (product photos, category images, brand logos). */
-export const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
-
-/**
- * Stands in for the media upload API: an image picked on the Admin's own
- * device becomes a session object URL to preview and keep. Nothing reaches a
- * server and a reload drops it. Resolves to null for any other file type.
- * Async like the real upload, so its callers already wait for one.
- */
-export async function uploadImage(file) {
-  if (!IMAGE_TYPES.includes(file.type)) return null
-  // ponytail: object URLs are never revoked (the mock resets on reload); the media API returns a stored URL instead.
-  return URL.createObjectURL(file)
-}
 
 /** The storefront's fixed words (no longer edited in Admin: Website Content keeps only the bars and policies). */
 export const STOREFRONT_COPY = {

@@ -426,7 +426,8 @@ test('public storefront returns latest eligible content without Admin-only or hi
   assert.equal(dto.content.announcementBar.visible, true)
   assert.equal(dto.content.announcementBar.text, 'Latest announcement')
   assert.equal(dto.settings.freeDelivery, true)
-  assert.deepEqual(Object.keys(dto).sort(), ['categories', 'content', 'settings'])
+  assert.deepEqual(Object.keys(dto).sort(), ['brands', 'categories', 'content', 'settings'])
+  assert.deepEqual(dto.brands, [])
   assert.deepEqual(dto.categories, [])
   assert.deepEqual(Object.keys(dto.settings).sort(), [
     'businessPhone',
@@ -577,7 +578,8 @@ test('public DTO reads settings and content from one repeatable-read snapshot', 
     'SELECT DISTINCT ON (section) section, version, is_enabled, title, body, published_at FROM content_versions ORDER BY section, version DESC',
   ])
   assert.match(queries[4], /^SELECT category\.id, category\.parent_id/)
-  assert.deepEqual(queries.slice(5), ['COMMIT', 'RELEASE'])
+  assert.match(queries[5], /^SELECT brand\.id, brand\.name/)
+  assert.deepEqual(queries.slice(6), ['COMMIT', 'RELEASE'])
 })
 
 test('public database failures return only the safe error envelope', async () => {

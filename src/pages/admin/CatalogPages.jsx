@@ -2,13 +2,20 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ApiError } from '../../api/client.js'
 import {
+  createAdminBrand,
+  deleteAdminBrand,
+  loadAdminBrands,
+  setAdminBrandStatus,
+  updateAdminBrand,
+} from '../../api/brands.js'
+import {
   createAdminCategory,
   deleteAdminCategory,
   loadAdminCategories,
   setAdminCategoryStatus,
   updateAdminCategory,
 } from '../../api/categories.js'
-import { mediaUploadMessage, uploadMedia } from '../../api/media.js'
+import { IMAGE_TYPES, mediaUploadMessage, uploadMedia } from '../../api/media.js'
 import { Icon } from '../../components/admin/AdminIcons.jsx'
 import {
   Card,
@@ -30,11 +37,10 @@ import { STATUS, formatWhen, usePaged, useQueryParam } from '../../components/ad
 import Badge from '../../components/common/Badge.jsx'
 import Button from '../../components/common/Button.jsx'
 import { Skeleton } from '../../components/common/Feedback.jsx'
-import { Input, Textarea, Toggle } from '../../components/common/FormControls.jsx'
+import { Input, Textarea } from '../../components/common/FormControls.jsx'
 import { Modal } from '../../components/common/Overlays.jsx'
 import Price from '../../components/storefront/Price.jsx'
 import {
-  brandProductCount,
   categoryIndexOf,
   categoryPath,
   inventoryRows,
@@ -46,21 +52,16 @@ import {
   useOrders,
 } from '../../data/mock-admin.js'
 import {
-  IMAGE_TYPES,
   adjustStock,
-  deleteBrand,
   flattenTree,
   isActive,
   productName,
-  saveBrand,
-  setBrandActive,
   setStockThreshold,
-  uploadImage,
   useCatalog,
 } from '../../data/mock-store.js'
 
-// Categories are PostgreSQL-backed. Products, Brands and Inventory remain
-// mocked until their own gates and only consume the real Category tree.
+// Categories and Brands are PostgreSQL-backed. Products and Inventory remain
+// mocked until their own gates and only consume those real reference lists.
 
 const WHOLE = /^\d+$/
 const categoryOptions = (categories) => [
@@ -199,68 +200,6 @@ export function ProductsPage() {
         </TableScroll>
         <TableFooter paged={paged} noun="products" />
       </Card>
-    </div>
-  )
-}
-
-// Category images and brand logos ----------------------------------------------------------
-
-/**
- * An image from the Admin's own device (laptop, phone): its preview, Upload
- * or Replace (a file input), Remove, a hint, and a wrong-type error.
- * `uploadImage` stands in for the media API, so `onChange` gets a session
- * URL, or null once removed.
- */
-function ImageUpload({ id, label, noun, src, slot, hint, onChange }) {
-  const [error, setError] = useState('')
-
-  async function pick(event) {
-    const file = event.target.files?.[0]
-    event.target.value = ''
-    if (!file) return
-    const url = await uploadImage(file)
-    setError(url ? '' : 'Choose a JPEG, PNG or WebP image.')
-    if (url) onChange(url)
-  }
-
-  return (
-    <div className="admin-image-field">
-      <p className="field__label">
-        {label} <span className="field__optional">(optional)</span>
-      </p>
-      <div className="admin-image-field__row">
-        <span className={slot}>
-          {src ? <img src={src} alt="" /> : <span>No {noun}</span>}
-          {src && <span className="visually-hidden">Current {noun}</span>}
-        </span>
-        <div className="admin-image-field__actions">
-          <label className="button button--secondary button--compact admin-upload">
-            <input
-              id={id}
-              className="visually-hidden"
-              type="file"
-              accept={IMAGE_TYPES.join(',')}
-              aria-describedby={error ? `${id}-message` : `${id}-hint`}
-              onChange={pick}
-            />
-            <Icon name="upload" size={16} />
-            {src ? `Replace ${noun}` : `Upload ${noun}`}
-          </label>
-          {src && (
-            <Button variant="secondary" className="button--compact" onClick={() => onChange(null)}>
-              Remove {noun}
-            </Button>
-          )}
-        </div>
-      </div>
-      <p className="admin-hint" id={`${id}-hint`}>
-        {hint} JPEG, PNG or WebP from this device, kept for this session until uploads arrive with the backend.
-      </p>
-      {error && (
-        <p className="field__message field__message--error" id={`${id}-message`}>
-          {error}
-        </p>
-      )}
     </div>
   )
 }
@@ -1002,60 +941,194 @@ export function CategoriesPage() {
 
 // Brands ---------------------------------------------------------------------------------
 
-/** After the Cosmic Beauty brand editor: name, logo (from the Admin's device), display order, status. */
-function BrandForm({ brands, brand, onSaved }) {
+const BRAND_SERVER_FIELDS = { name: 'brand-name', logoMediaId: 'brand-logo', position: 'brand-order' }
+
+function BrandLogoUpload({ logo, status, error, disabled, onPick, onRetry, onRemove }) {
+  const src = logo?.src
+  const fileName = logo?.file?.name ?? logo?.fileName
+  const [failedSrc, setFailedSrc] = useState(null)
+  const failed = failedSrc === src
+
+  return (
+    <div className="admin-image-field">
+      <p className="field__label">Logo <span className="field__optional">(optional)</span></p>
+      <div className="admin-image-field__row">
+        <span className="admin-logo-slot">
+          {src && !failed ? <img src={src} alt="" onError={() => setFailedSrc(src)} /> : <span>{src ? 'Preview unavailable' : 'No logo'}</span>}
+          {src && !failed && <span className="visually-hidden">Selected logo</span>}
+        </span>
+        <div className="admin-image-field__actions">
+          <label className="button button--secondary button--compact admin-upload">
+            <input
+              id="brand-logo"
+              className="visually-hidden"
+              type="file"
+              accept={IMAGE_TYPES.join(',')}
+              disabled={disabled || status === 'uploading'}
+              aria-describedby={error ? 'brand-logo-message' : 'brand-logo-hint'}
+              onChange={onPick}
+            />
+            <Icon name="upload" size={16} />
+            {status === 'uploading' ? 'Uploading…' : src ? 'Replace logo' : 'Upload logo'}
+          </label>
+          {status === 'error' && (
+            <Button variant="secondary" className="button--compact" onClick={onRetry} disabled={disabled}>Retry upload</Button>
+          )}
+          {src && (
+            <Button variant="secondary" className="button--compact" onClick={onRemove} disabled={disabled}>Remove logo</Button>
+          )}
+          {fileName && <span className="cat-image-filename" title={fileName}>{fileName}</span>}
+        </div>
+      </div>
+      <p className="admin-hint" id="brand-logo-hint">
+        Shown on its card and Home’s brand wall. JPEG, PNG or WebP from this device.
+      </p>
+      {error && <p className="field__message field__message--error" id="brand-logo-message" role="alert">{error}</p>}
+      {status === 'uploading' && <p className="visually-hidden" role="status">Uploading brand logo.</p>}
+    </div>
+  )
+}
+
+/** Existing Brand editor, now backed by Brand and Media APIs. */
+function BrandForm({ brands, brand, onSaved, onPendingChange }) {
   const [values, setValues] = useState(() => ({
     name: brand?.name ?? '',
     logo: brand?.logo ?? null,
-    isActive: brand ? isActive(brand) : true,
-    order: String(brand ? brands.indexOf(brand) + 1 : brands.length + 1),
+    order: String(brand?.position ?? brands.length + 1),
   }))
   const [errors, setErrors] = useState({})
-  const maxOrder = brand ? brands.length : brands.length + 1
+  const [saving, setSaving] = useState(false)
+  const [upload, setUpload] = useState({ status: 'idle', file: null, error: '' })
+  const uploadToken = useRef(0)
+  const previewUrl = useRef(null)
+  const maxOrder = Math.max(brand?.position ?? 0, brand ? brands.length : brands.length + 1)
   const set = (key, value) => setValues((current) => ({ ...current, [key]: value }))
 
-  function submit(event) {
+  function releasePreview() {
+    if (!previewUrl.current) return
+    URL.revokeObjectURL(previewUrl.current)
+    previewUrl.current = null
+  }
+
+  useEffect(() => () => {
+    uploadToken.current += 1
+    releasePreview()
+  }, [])
+
+  async function uploadFile(file) {
+    const token = ++uploadToken.current
+    setUpload({ status: 'uploading', file, error: '' })
+    onPendingChange('uploading')
+    try {
+      const { media } = await uploadMedia(file)
+      if (token !== uploadToken.current) return
+      releasePreview()
+      set('logo', { ...media, src: media.url, alt: values.name.trim() })
+      setUpload({ status: 'ready', file: null, error: '' })
+      onPendingChange('')
+      setErrors((current) => {
+        const next = { ...current }
+        delete next['brand-logo']
+        return next
+      })
+    } catch (error) {
+      if (token !== uploadToken.current) return
+      setUpload({ status: 'error', file, error: mediaUploadMessage(error) })
+      onPendingChange('')
+    }
+  }
+
+  function pickLogo(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    releasePreview()
+    const src = URL.createObjectURL(file)
+    previewUrl.current = src
+    set('logo', { src, file })
+    uploadFile(file)
+  }
+
+  function removeLogo() {
+    uploadToken.current += 1
+    releasePreview()
+    set('logo', null)
+    setUpload({ status: 'idle', file: null, error: '' })
+    onPendingChange('')
+    setErrors((current) => {
+      const next = { ...current }
+      delete next['brand-logo']
+      return next
+    })
+  }
+
+  async function submit(event) {
     event.preventDefault()
+    if (saving) return
     const found = {}
     const name = values.name.trim()
     if (!name) found['brand-name'] = 'Enter the brand name.'
     else if (brands.some((item) => item !== brand && item.name.toLowerCase() === name.toLowerCase())) {
-      found['brand-name'] = 'Another brand already has this name.'
+      found['brand-name'] = 'A brand with this name already exists.'
     }
     if (!WHOLE.test(values.order.trim()) || Number(values.order) < 1 || Number(values.order) > maxOrder) {
       found['brand-order'] = `Enter a position from 1 to ${maxOrder}.`
     }
+    if (upload.status === 'uploading') found['brand-logo'] = 'Wait for the logo upload to finish.'
+    if (upload.status === 'error') found['brand-logo'] = upload.error
     setErrors(found)
     const first = Object.keys(found)[0]
     if (first) {
       document.getElementById(first)?.focus()
       return
     }
-    saveBrand({ slug: brand?.slug, name, logo: values.logo, isActive: values.isActive, order: Number(values.order) })
-    onSaved()
+    const payload = { name, logoMediaId: values.logo?.id ?? null, position: Number(values.order) }
+    setSaving(true)
+    onPendingChange('saving')
+    try {
+      if (brand) await updateAdminBrand(brand.id, payload)
+      else await createAdminBrand(payload)
+      showToast(brand ? 'Brand updated.' : 'Brand created.')
+      onSaved()
+    } catch (error) {
+      const serverFields = error instanceof ApiError && error.fields
+        ? Object.fromEntries(Object.entries(error.fields).map(([key, message]) => [BRAND_SERVER_FIELDS[key] ?? key, message]))
+        : {}
+      if (error instanceof ApiError && error.code === 'brand_conflict') serverFields['brand-name'] = 'A brand with this name already exists.'
+      const safeMessage = error instanceof ApiError && error.status < 500
+        ? error.message
+        : 'Brand could not be saved. Your changes are still here; try again.'
+      setErrors({ ...serverFields, ...(!Object.keys(serverFields).length && { form: safeMessage }) })
+      const firstField = Object.keys(serverFields)[0]
+      if (firstField) document.getElementById(firstField)?.focus()
+    } finally {
+      setSaving(false)
+      onPendingChange('')
+    }
   }
 
   return (
-    <form id="brand-form" className="admin-fields" onSubmit={submit} noValidate>
+    <form id="brand-form" className="admin-fields" onSubmit={submit} noValidate aria-busy={saving || undefined}>
       <Input
         id="brand-name"
-        label="Name"
+        label="Brand name"
         placeholder="Brand name"
         value={values.name}
         maxLength={40}
         error={errors['brand-name']}
-        helperText={`${values.name.length}/40${brand ? ' · A new name reaches every product of this brand.' : ''}`}
+        helperText={`${values.name.length}/40`}
         onChange={(event) => set('name', event.target.value)}
+        disabled={saving}
         required
       />
-      <ImageUpload
-        id="brand-logo"
-        label="Logo"
-        noun="logo"
-        src={values.logo}
-        slot="admin-logo-slot"
-        hint="Shown on its card and Home’s brand wall."
-        onChange={(src) => set('logo', src)}
+      <BrandLogoUpload
+        logo={values.logo}
+        status={upload.status}
+        error={errors['brand-logo'] || upload.error}
+        disabled={saving}
+        onPick={pickLogo}
+        onRetry={() => upload.file && uploadFile(upload.file)}
+        onRemove={removeLogo}
       />
       <Input
         id="brand-order"
@@ -1065,17 +1138,9 @@ function BrandForm({ brands, brand, onSaved }) {
         error={errors['brand-order']}
         helperText={`Lower numbers come first on Home’s brand wall and in the Shop filter: 1 to ${maxOrder}.`}
         onChange={(event) => set('order', event.target.value)}
+        disabled={saving}
       />
-      <fieldset className="admin-status-field">
-        <legend className="field__label">Status</legend>
-        <Toggle
-          id="brand-active"
-          checked={values.isActive}
-          onChange={(event) => set('isActive', event.target.checked)}
-          label="Active"
-          description="Archived brands leave the brand wall and the Shop filter; their products stay on sale."
-        />
-      </fieldset>
+      {errors.form && <p className="field__message field__message--error" role="alert">{errors.form}</p>}
     </form>
   )
 }
@@ -1103,31 +1168,141 @@ const BRAND_SORTS = [
  * successful save closes it and the toast confirms. An archived brand can be
  * deleted once no product carries it (the dialog says when one still does).
  */
+function BrandsSkeleton() {
+  return (
+    <div className="brand-grid brand-grid--loading" aria-busy="true">
+      <span className="visually-hidden" role="status">Loading brands</span>
+      {[0, 1, 2].map((item) => (
+        <Card className="brand-card brand-card--loading" key={item}>
+          <Skeleton variant="block" />
+          <Skeleton />
+          <Skeleton />
+        </Card>
+      ))}
+    </div>
+  )
+}
+
+function BrandCardLogo({ brand }) {
+  const [failed, setFailed] = useState(false)
+  return (
+    <div className="brand-card__logo">
+      {brand.logo && !failed
+        ? <img src={brand.logo.src} alt="" onError={() => setFailed(true)} />
+        : <span className="brand-card__wordmark" aria-hidden="true">{brand.name}</span>}
+    </div>
+  )
+}
+
+function ArchiveBrandDialog({ brand, busy, error, onConfirm, onClose }) {
+  return (
+    <Modal
+      className="admin-modal admin-form-dialog"
+      open={Boolean(brand)}
+      onClose={busy ? () => {} : onClose}
+      title={brand ? `Archive ${brand.name}?` : 'Archive brand?'}
+      actions={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button onClick={onConfirm} loading={busy} loadingText="Archiving…">Archive brand</Button>
+        </>
+      }
+    >
+      <p>This hides the brand from the storefront. Products and the logo will not be changed.</p>
+      {error && <p className="field__message field__message--error" role="alert">{error}</p>}
+    </Modal>
+  )
+}
+
 export function BrandsPage() {
-  const { brands, products } = useCatalog()
+  const { brands, brandCounts, brandStatus } = useCatalog()
   const [tab, setTab] = useState('all')
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState('order')
-  // { slug (null while adding) }.
   const [editing, setEditing] = useState(null)
+  const [formPending, setFormPending] = useState('')
+  const [archiving, setArchiving] = useState(null)
+  const [archiveBusy, setArchiveBusy] = useState(false)
+  const [archiveError, setArchiveError] = useState('')
   const [deleting, setDeleting] = useState(null)
-  const count = (brand) => brandProductCount(products, brand.slug)
+  const [deleteBusy, setDeleteBusy] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
+  const [deleteRetryable, setDeleteRetryable] = useState(false)
   const text = query.trim().toLowerCase()
   const filter = BRAND_TABS.find((item) => item.value === tab)
   const results = brands.filter((brand) => filter.test(brand) && brand.name.toLowerCase().includes(text))
   if (sort === 'name') results.sort((a, b) => a.name.localeCompare(b.name))
   if (sort === 'name-desc') results.sort((a, b) => b.name.localeCompare(a.name))
-  if (sort === 'products') results.sort((a, b) => count(b) - count(a))
+  if (sort === 'products') results.sort((a, b) => b.productCount - a.productCount)
 
-  const open = (slug) => setEditing({ slug })
-  const setStatus = (brand, active) => setBrandActive(brand.slug, active)
+  useEffect(() => {
+    loadAdminBrands({ force: true }).catch(() => {})
+  }, [])
 
-  function remove() {
-    deleteBrand(deleting.slug)
-    setDeleting(null)
+  const open = (id) => {
+    setFormPending('')
+    setEditing({ id })
+  }
+  const setStatus = async (brand, active) => {
+    if (!active) {
+      setArchiveError('')
+      setArchiving(brand)
+      return
+    }
+    try {
+      await setAdminBrandStatus(brand.id, 'active')
+      showToast('Brand reactivated.')
+    } catch {
+      showToast('Brand could not be reactivated. Try again.', 'error')
+    }
   }
 
-  const editingBrand = editing?.slug ? (brands.find((brand) => brand.slug === editing.slug) ?? null) : null
+  async function confirmArchive() {
+    if (archiveBusy) return
+    setArchiveBusy(true)
+    setArchiveError('')
+    try {
+      await setAdminBrandStatus(archiving.id, 'archived')
+      setArchiving(null)
+      showToast('Brand archived.')
+    } catch {
+      setArchiveError('Brand was not archived. Nothing changed; try again.')
+    } finally {
+      setArchiveBusy(false)
+    }
+  }
+
+  function moveBrandTab(event, index) {
+    const offsets = { ArrowRight: 1, ArrowLeft: -1 }
+    let next = offsets[event.key] == null ? index : (index + offsets[event.key] + BRAND_TABS.length) % BRAND_TABS.length
+    if (event.key === 'Home') next = 0
+    if (event.key === 'End') next = BRAND_TABS.length - 1
+    if (next === index && !['Home', 'End'].includes(event.key)) return
+    event.preventDefault()
+    const value = BRAND_TABS[next].value
+    setTab(value)
+    document.getElementById(`brand-tab-${value}`)?.focus()
+  }
+
+  async function remove() {
+    if (deleteBusy) return
+    setDeleteBusy(true)
+    try {
+      await deleteAdminBrand(deleting.id)
+      setDeleting(null)
+      setDeleteError('')
+      showToast('Brand deleted.')
+    } catch (error) {
+      const retryable = !(error instanceof ApiError) || error.status >= 500
+      setDeleteRetryable(retryable)
+      setDeleteError(!retryable ? error.message : 'Brand was not deleted. Nothing changed; try again.')
+    } finally {
+      setDeleteBusy(false)
+    }
+  }
+
+  const editingBrand = editing?.id ? (brands.find((brand) => brand.id === editing.id) ?? null) : null
+  const tabCounts = { all: brandCounts.all, active: brandCounts.active, archived: brandCounts.archived }
 
   return (
     <div className="admin-page">
@@ -1139,16 +1314,21 @@ export function BrandsPage() {
       </PageHeading>
 
       <div className="brand-bar">
-        <div className="admin-tabs brand-bar__tabs" role="group" aria-label="Show brands">
-          {BRAND_TABS.map((item) => (
+        <div className="admin-tabs brand-bar__tabs" role="tablist" aria-label="Show brands">
+          {BRAND_TABS.map((item, index) => (
             <button
               key={item.value}
+              id={`brand-tab-${item.value}`}
               className="admin-tab"
               type="button"
-              aria-pressed={tab === item.value}
+              role="tab"
+              aria-selected={tab === item.value}
+              aria-controls="brand-results"
+              tabIndex={tab === item.value ? 0 : -1}
               onClick={() => setTab(item.value)}
+              onKeyDown={(event) => moveBrandTab(event, index)}
             >
-              {item.label} ({brands.filter(item.test).length})
+              {item.label} ({tabCounts[item.value]})
             </button>
           ))}
         </div>
@@ -1158,34 +1338,51 @@ export function BrandsPage() {
         </div>
       </div>
 
-      <p className="visually-hidden" role="status">
-        {results.length} {results.length === 1 ? 'brand' : 'brands'} shown
-      </p>
-      {results.length === 0 ? (
-        <p className="pe-empty">{text ? `No brands match “${query.trim()}”.` : tab === 'all' ? 'No brands yet.' : `No ${tab} brands.`}</p>
-      ) : (
-        <ul className="brand-grid" aria-label="Brands">
+      <div id="brand-results" role="tabpanel" aria-labelledby={`brand-tab-${tab}`} tabIndex={0}>
+        <p className="visually-hidden" role="status">
+          {results.length} {results.length === 1 ? 'brand' : 'brands'} shown
+        </p>
+        {(brandStatus === 'loading' || brandStatus === 'idle') && brands.length === 0 ? (
+          <BrandsSkeleton />
+        ) : brandStatus === 'error' ? (
+          <Card className="cat-load-error">
+            <p role="alert">Brands couldn’t be loaded. Check your connection, then try again.</p>
+            <Button onClick={() => loadAdminBrands({ force: true }).catch(() => {})}>Try again</Button>
+          </Card>
+        ) : results.length === 0 ? (
+          <div className="pe-empty cat-empty">
+            <p>{text ? `No brands match “${query.trim()}”.` : tab === 'all' ? 'No brands yet.' : `No ${tab} brands.`}</p>
+            {!text && tab === 'all' && (
+              <Button className="button--compact" onClick={() => open(null)}>
+                <Icon name="plus" size={16} />
+                Add brand
+              </Button>
+            )}
+          </div>
+        ) : (
+          <ul className="brand-grid" aria-label="Brands">
           {results.map((brand) => {
-            const carried = count(brand)
             return (
               <li className="brand-card" key={brand.slug}>
-                <div className="brand-card__logo">
-                  {brand.logo ? <img src={brand.logo} alt="" /> : <span className="brand-card__wordmark" aria-hidden="true">{brand.name}</span>}
-                </div>
+                <BrandCardLogo key={brand.logo?.src ?? 'empty'} brand={brand} />
                 <div className="brand-card__row">
                   <div className="brand-card__text">
                     <h2 className="brand-card__name">{brand.name}</h2>
-                    <p className="brand-card__count">{plural(carried, 'product')}</p>
+                    <p className="brand-card__count">{plural(brand.productCount, 'product')}</p>
                   </div>
                   <RowMenu
                     label={`Actions for ${brand.name}`}
                     items={[
-                      { label: 'Edit', icon: 'edit', onSelect: () => open(brand.slug) },
+                      { label: 'Edit', icon: 'edit', onSelect: () => open(brand.id) },
                       ...(isActive(brand)
                         ? [{ label: 'Archive', icon: 'archive', tone: 'warning', onSelect: () => setStatus(brand, false) }]
                         : [
                             { label: 'Reactivate', icon: 'check', tone: 'success', onSelect: () => setStatus(brand, true) },
-                            { label: 'Delete', icon: 'trash', tone: 'danger', onSelect: () => setDeleting(brand) },
+                            { label: 'Delete', icon: 'trash', tone: 'danger', onSelect: () => {
+                              setDeleteError('')
+                              setDeleteRetryable(false)
+                              setDeleting(brand)
+                            } },
                           ]),
                     ]}
                   />
@@ -1194,26 +1391,64 @@ export function BrandsPage() {
               </li>
             )
           })}
-        </ul>
-      )}
+          </ul>
+        )}
+      </div>
 
       <FormDialog
         open={Boolean(editing)}
-        onClose={() => setEditing(null)}
+        onClose={() => {
+          if (formPending === 'saving') return
+          setFormPending('')
+          setEditing(null)
+        }}
         title={editingBrand ? 'Edit brand' : 'Add brand'}
         formId="brand-form"
-        submitLabel="Save"
+        submitLabel="Save brand"
         firstField="brand-name"
+        busy={Boolean(formPending)}
+        busyLabel={formPending === 'uploading' ? 'Uploading…' : 'Saving…'}
+        closeDisabled={formPending === 'saving'}
       >
-        {editing && <BrandForm brands={brands} brand={editingBrand} onSaved={() => setEditing(null)} />}
+        {editing && (
+          <BrandForm
+            brands={brands}
+            brand={editingBrand}
+            onPendingChange={setFormPending}
+            onSaved={() => {
+              setFormPending('')
+              setEditing(null)
+            }}
+          />
+        )}
       </FormDialog>
+
+      <ArchiveBrandDialog
+        brand={archiving}
+        busy={archiveBusy}
+        error={archiveError}
+        onConfirm={confirmArchive}
+        onClose={() => {
+          setArchiving(null)
+          setArchiveError('')
+        }}
+      />
 
       <DeleteDialog
         item={deleting}
         noun="brand"
-        blockers={deleting && count(deleting) ? [brandBlocker(count(deleting))] : []}
+        blockers={deleting?.productCount ? [brandBlocker(deleting.productCount)] : []}
+        failure={deleteError}
+        retryable={deleteRetryable}
+        busy={deleteBusy}
+        permanent
         onConfirm={remove}
-        onClose={() => setDeleting(null)}
+        onClose={() => {
+          setDeleting(null)
+          setDeleteError('')
+          setDeleteRetryable(false)
+          setDeleteBusy(false)
+        }}
       />
     </div>
   )

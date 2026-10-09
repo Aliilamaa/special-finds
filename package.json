@@ -20,11 +20,14 @@
     "test:store-content": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/store-content-api.test.js",
     "test:media": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/media-api.test.js",
     "test:categories": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/categories-api.test.js",
+    "test:brands": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/brands-api.test.js",
     "test:frontend-auth": "node --test server/tests/frontend-auth.test.js",
     "test:frontend-media": "node --test server/tests/frontend-media.test.js",
     "test:frontend-media-ux": "node --test server/tests/frontend-media-ux.test.js",
     "test:frontend-categories": "node --test server/tests/frontend-categories.test.js",
     "test:frontend-categories-ux": "node --test server/tests/frontend-categories-ux.test.js",
+    "test:frontend-brands": "node --test server/tests/frontend-brands.test.js",
+    "test:frontend-brands-ux": "node --test server/tests/frontend-brands-ux.test.js",
     "test:frontend-content": "node --test server/tests/storefront-announcement.test.js"
   },
   "dependencies": {

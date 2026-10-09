@@ -13,6 +13,7 @@ import { createPublicMediaRouter } from './routes/media.js'
 import { createStorefrontRouter } from './routes/storefront.js'
 import { sessionCookie } from './security/session.js'
 import { createAuthService } from './services/authService.js'
+import { createBrandService } from './services/brandService.js'
 import { createCategoryService } from './services/categoryService.js'
 import { createMediaService } from './services/mediaService.js'
 import { createStoreDetailsService } from './services/storeDetailsService.js'
@@ -40,6 +41,7 @@ export function createApp({
   const authService = createAuthService(db)
   const mediaBaseUrl = config.mediaBaseUrl ?? '/media'
   const mediaService = createMediaService({ db, storage: activeMediaStorage, baseUrl: config.mediaBaseUrl ?? '/media', logger })
+  const brandService = createBrandService({ db, storage: activeMediaStorage, baseUrl: mediaBaseUrl })
   const categoryService = createCategoryService({ db, storage: activeMediaStorage, baseUrl: mediaBaseUrl })
   const storeDetailsService = createStoreDetailsService(db)
   const websiteContentService = createWebsiteContentService(db)
@@ -48,7 +50,7 @@ export function createApp({
   const requireAdmin = createRequireAdmin({ authService, cookie })
   app.use(`${API_PREFIX}/health`, createHealthRouter({ db }))
   app.use(`${API_PREFIX}/auth`, express.json({ limit: '100kb', strict: true }), createAuthRouter({ authService, cookie, rateLimiter: authRateLimiter }))
-  app.use(`${API_PREFIX}/admin`, createAdminRouter({ requireAdmin, categoryService, mediaService, storeDetailsService, websiteContentService }))
+  app.use(`${API_PREFIX}/admin`, createAdminRouter({ requireAdmin, brandService, categoryService, mediaService, storeDetailsService, websiteContentService }))
   app.use(`${API_PREFIX}/storefront`, createStorefrontRouter({ service: storefrontService }))
   app.use(config.mediaBaseUrl ?? '/media', createPublicMediaRouter({ service: mediaService, storage: activeMediaStorage }))
   app.use(notFound)

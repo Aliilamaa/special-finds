@@ -179,6 +179,15 @@ function CategoryCards({ categories, title }) {
   )
 }
 
+function StorefrontBrandLogo({ brand }) {
+  const [failed, setFailed] = useState(false)
+  return brand.logo && !failed ? (
+    <img src={brand.logo.src} alt={brand.logo.alt ?? brand.name} onError={() => setFailed(true)} />
+  ) : (
+    <span className="home-brand__placeholder">{brand.name}</span>
+  )
+}
+
 function HomePage() {
   const { products, categories, brands } = useStorefrontCatalog()
   const copy = STOREFRONT_COPY
@@ -233,11 +242,7 @@ function HomePage() {
           {brands.map((brand) => (
             <li key={brand.slug}>
               <Link className="home-brand" to={`/shop?brand=${brand.slug}`}>
-                {brand.logo ? (
-                  <img src={brand.logo} alt={brand.name} />
-                ) : (
-                  <span className="home-brand__placeholder">{brand.name}</span>
-                )}
+                <StorefrontBrandLogo key={brand.logo?.src ?? 'empty'} brand={brand} />
               </Link>
             </li>
           ))}

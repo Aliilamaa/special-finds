@@ -1,10 +1,8 @@
-// TEMPORARY development mock catalogue (Phase 2A/2B). NOT the client's real
-// products, brands or prices. Every export here is replaced by the backend/API
-// later. Categories and Store Details already come from their APIs. The shapes below are what the UI reads, so the API
+// TEMPORARY development Product catalogue (Phase 2A/2B). NOT the client's real
+// products or prices. Brands, Categories and Store Details come from their APIs. The shapes below are what the UI reads, so the API
 // only has to supply the same fields.
 //
-// One catalogue feeds every surface: header categories, Home (Best Sellers,
-// brands, categories) and Shop. Do not add per-page product lists.
+// One Product catalogue feeds every remaining mock surface. Do not add per-page product lists.
 //
 // Money is integer cents (USD): 4800 = $48. Never use floats for money.
 
@@ -26,18 +24,6 @@ import shoe05 from '../assets/mock/products/shoe-05.png'
 import shoe06 from '../assets/mock/products/shoe-06.png'
 import shoe07 from '../assets/mock/products/shoe-07.png'
 import shoe08 from '../assets/mock/products/shoe-08.png'
-
-// Deliberately generic names so they can never be mistaken for real
-// suppliers. Slugs are stable: Home links to /shop?brand=<slug>. No logo
-// artwork exists, so the tiles render the name as text.
-export const MOCK_BRANDS = [
-  { slug: 'brand-one', name: 'Brand One', logo: null },
-  { slug: 'brand-two', name: 'Brand Two', logo: null },
-  { slug: 'brand-three', name: 'Brand Three', logo: null },
-  { slug: 'brand-four', name: 'Brand Four', logo: null },
-  { slug: 'brand-five', name: 'Brand Five', logo: null },
-  { slug: 'brand-six', name: 'Brand Six', logo: null },
-]
 
 // Development helper for the mock option/variant data (the API will send the
 // same optionGroups + variants shape). Every combination of the groups' values
