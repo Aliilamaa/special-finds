@@ -389,7 +389,7 @@ export function RowMenu({ label, items }) {
  * Enter or Space picks; Escape closes it (not the dialog around it); Tab or a
  * press outside closes it without picking. `options`: [{ value, label }].
  */
-export function SelectMenu({ id, label, value, options, placeholder, onChange, error, helperText, required }) {
+export function SelectMenu({ id, label, value, options, placeholder, onChange, error, helperText, required, disabled = false }) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
   const boxRef = useRef(null)
@@ -465,6 +465,7 @@ export function SelectMenu({ id, label, value, options, placeholder, onChange, e
         aria-required={required || undefined}
         aria-invalid={error ? true : undefined}
         aria-describedby={messageId}
+        disabled={disabled}
         onClick={() => (open ? setOpen(false) : show())}
         onKeyDown={onKeyDown}
         // Space would click the box again on its way up.
@@ -596,7 +597,7 @@ export function Donut({ parts, center, label }) {
  * Cosmic Beauty): Cancel and the submit button sit in its footer; the form's
  * first field takes focus. A successful save closes it (the page decides).
  */
-export function FormDialog({ open, onClose, title, formId, submitLabel, firstField, children }) {
+export function FormDialog({ open, onClose, title, formId, submitLabel, firstField, busy = false, busyLabel = 'Saving…', closeDisabled = busy, children }) {
   useEffect(() => {
     if (!open) return undefined
     // After the dialog has opened (it focuses its Close button first).
@@ -612,10 +613,10 @@ export function FormDialog({ open, onClose, title, formId, submitLabel, firstFie
       title={title}
       actions={
         <>
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="secondary" onClick={onClose} disabled={closeDisabled}>
             Cancel
           </Button>
-          <Button type="submit" form={formId}>
+          <Button type="submit" form={formId} loading={busy} loadingText={busyLabel}>
             {submitLabel}
           </Button>
         </>

@@ -1,5 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { ApiError } from '../../api/client.js'
+import {
+  createAdminCategory,
+  deleteAdminCategory,
+  loadAdminCategories,
+  setAdminCategoryStatus,
+  updateAdminCategory,
+} from '../../api/categories.js'
+import { mediaUploadMessage, uploadMedia } from '../../api/media.js'
 import { Icon } from '../../components/admin/AdminIcons.jsx'
 import {
   Card,
@@ -20,14 +29,14 @@ import {
 import { STATUS, formatWhen, usePaged, useQueryParam } from '../../components/admin/admin-helpers.js'
 import Badge from '../../components/common/Badge.jsx'
 import Button from '../../components/common/Button.jsx'
-import { Input, Select, Textarea, Toggle } from '../../components/common/FormControls.jsx'
+import { Skeleton } from '../../components/common/Feedback.jsx'
+import { Input, Textarea, Toggle } from '../../components/common/FormControls.jsx'
 import { Modal } from '../../components/common/Overlays.jsx'
 import Price from '../../components/storefront/Price.jsx'
 import {
   brandProductCount,
   categoryIndexOf,
   categoryPath,
-  categoryProductCount,
   inventoryRows,
   productStatus,
   stockHistory,
@@ -40,21 +49,18 @@ import {
   IMAGE_TYPES,
   adjustStock,
   deleteBrand,
-  deleteCategory,
   flattenTree,
   isActive,
   productName,
   saveBrand,
-  saveCategory,
   setBrandActive,
-  setCategoryActive,
   setStockThreshold,
   uploadImage,
   useCatalog,
 } from '../../data/mock-store.js'
 
-// Catalog (Phase 3, mock): Products, Categories, Brands and Inventory read
-// and edit the one session catalogue the storefront shows (mock-store.js).
+// Categories are PostgreSQL-backed. Products, Brands and Inventory remain
+// mocked until their own gates and only consume the real Category tree.
 
 const WHOLE = /^\d+$/
 const categoryOptions = (categories) => [
@@ -263,32 +269,34 @@ function ImageUpload({ id, label, noun, src, slot, hint, onChange }) {
  * Delete for an archived category or brand: a confirm, or, while anything
  * still depends on it (`blockers`, a sentence each), why it cannot go yet.
  */
-function DeleteDialog({ item, noun, blockers, onConfirm, onClose }) {
-  const blocked = blockers.length > 0
+function DeleteDialog({ item, noun, blockers, failure = '', retryable = false, busy = false, permanent = false, onConfirm, onClose }) {
+  const blocked = blockers.length > 0 || (Boolean(failure) && !retryable)
   return (
     <Modal
       className="admin-modal admin-form-dialog"
       open={Boolean(item)}
       onClose={onClose}
-      title={!item ? `Delete ${noun}?` : blocked ? `${item.name} can’t be deleted yet` : `Delete ${item.name}?`}
+      title={!item ? `Delete ${noun}?` : failure ? `${item.name} wasn’t deleted` : blocked ? `${item.name} can’t be deleted yet` : `Delete ${item.name}?`}
       actions={
         blocked ? (
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="secondary" onClick={onClose} disabled={busy}>
             Close
           </Button>
         ) : (
           <>
-            <Button variant="secondary" onClick={onClose}>
+            <Button variant="secondary" onClick={onClose} disabled={busy}>
               Cancel
             </Button>
-            <Button variant="danger" onClick={onConfirm}>
+            <Button variant="danger" onClick={onConfirm} loading={busy} loadingText="Deleting…">
               Delete {noun}
             </Button>
           </>
         )
       }
     >
-      {blocked ? (
+      {failure ? (
+        <p className="field__message field__message--error" role="alert">{failure}</p>
+      ) : blocked ? (
         <>
           <p>{item.name} is still in use:</p>
           <ul className="admin-reasons">
@@ -298,7 +306,7 @@ function DeleteDialog({ item, noun, blockers, onConfirm, onClose }) {
           </ul>
         </>
       ) : (
-        <p>It is deleted for this session and cannot be undone.</p>
+        <p>{permanent ? 'It will be permanently deleted and cannot be undone.' : 'It is deleted for this session and cannot be undone.'}</p>
       )}
     </Modal>
   )
@@ -308,79 +316,229 @@ function DeleteDialog({ item, noun, blockers, onConfirm, onClose }) {
 
 const subcategories = (count) => `${count} ${count === 1 ? 'subcategory' : 'subcategories'}`
 
+function descendantIds(node) {
+  return new Set([node.id, ...(node.children ?? []).flatMap((child) => [...descendantIds(child)])])
+}
+
 /** The categories a category may sit under: anything but itself and its own subcategories. */
-function parentOptions(categories, slug) {
-  const own = slug ? categoryIndexOf(categories).get(slug).slugs : new Set()
-  return flattenTree(categories).filter(({ node }) => !own.has(node.slug))
+function parentOptions(categories, id) {
+  const current = id && flattenTree(categories).find(({ node }) => node.id === id)?.node
+  const own = current ? descendantIds(current) : new Set()
+  return flattenTree(categories).filter(({ node }) => !own.has(node.id))
 }
 
-function siblingsOf(categories, parent) {
-  if (!parent) return categories
-  return flattenTree(categories).find(({ node }) => node.slug === parent)?.node.children ?? []
+function siblingsOf(categories, parentId) {
+  if (!parentId) return categories
+  return flattenTree(categories).find(({ node }) => node.id === parentId)?.node.children ?? []
 }
 
-/** `slug` and every category above it, so a saved subcategory can be shown open. */
-function withAncestors(categories, slug) {
-  const parents = new Map(flattenTree(categories).map(({ node, parent }) => [node.slug, parent?.slug]))
+/** `id` and every category above it, so a saved subcategory can be shown open. */
+function withAncestors(categories, id) {
+  const parents = new Map(flattenTree(categories).map(({ node, parent }) => [node.id, parent?.id]))
   const chain = []
-  for (let at = slug; at; at = parents.get(at)) chain.push(at)
+  for (let at = id; at; at = parents.get(at)) chain.push(at)
   return chain
+}
+
+const CATEGORY_SERVER_FIELDS = {
+  name: 'category-name',
+  parentId: 'category-parent',
+  imageMediaId: 'category-image',
+  position: 'category-order',
+}
+
+function CategoryImageUpload({ image, status, error, disabled, onPick, onRetry, onRemove }) {
+  const src = image?.src
+  const fileName = image?.file?.name ?? image?.fileName
+  return (
+    <div className="admin-image-field">
+      <p className="field__label">
+        Image <span className="field__optional">(optional)</span>
+      </p>
+      <div className="admin-image-field__row">
+        <span className="admin-image-field__preview cat-image-preview">
+          {src ? <img key={src} src={src} alt="" onError={(event) => { event.currentTarget.hidden = true }} /> : <span>No image</span>}
+          {src && <span className="visually-hidden">Selected image</span>}
+        </span>
+        <div className="admin-image-field__actions">
+          <label className="button button--secondary button--compact admin-upload">
+            <input
+              id="category-image"
+              className="visually-hidden"
+              type="file"
+              accept={IMAGE_TYPES.join(',')}
+              disabled={disabled || status === 'uploading'}
+              aria-describedby={error ? 'category-image-message' : 'category-image-hint'}
+              onChange={onPick}
+            />
+            <Icon name="upload" size={16} />
+            {status === 'uploading' ? 'Uploading…' : src ? 'Replace image' : 'Upload image'}
+          </label>
+          {status === 'error' && (
+            <Button variant="secondary" className="button--compact" onClick={onRetry} disabled={disabled}>
+              Retry upload
+            </Button>
+          )}
+          {src && (
+            <Button variant="secondary" className="button--compact" onClick={onRemove} disabled={disabled}>
+              Remove image
+            </Button>
+          )}
+          {fileName && <span className="cat-image-filename" title={fileName}>{fileName}</span>}
+        </div>
+      </div>
+      <p className="admin-hint" id="category-image-hint">
+        The photo on its card, here and on Home. JPEG, PNG or WebP from this device.
+      </p>
+      {error && (
+        <p className="field__message field__message--error" id="category-image-message" role="alert">
+          {error}
+        </p>
+      )}
+      {status === 'uploading' && <p className="visually-hidden" role="status">Uploading category image.</p>}
+    </div>
+  )
 }
 
 /**
  * After the Cosmic Beauty category editor: name, image (from the Admin's
- * device), parent, display order, status.
+ * device), parent and display order. Lifecycle stays in the action menu.
  */
-function CategoryForm({ categories, editing, onSaved }) {
+function CategoryForm({ categories, editing, onSaved, onPendingChange }) {
   const node = editing.node
-  const startParent = editing.parent ?? ''
+  const startParent = editing.parentId ?? ''
   const [values, setValues] = useState(() => ({
     name: node?.name ?? '',
-    parent: startParent,
-    image: node?.image?.src ?? null,
-    isActive: node ? isActive(node) : true,
+    parentId: startParent,
+    image: node?.image ?? null,
     order: String(
       node ? siblingsOf(categories, startParent).indexOf(node) + 1 : siblingsOf(categories, startParent).length + 1,
     ),
   }))
   const [errors, setErrors] = useState({})
-  const siblings = siblingsOf(categories, values.parent).filter((item) => item.slug !== node?.slug)
+  const [saving, setSaving] = useState(false)
+  const [upload, setUpload] = useState({ status: 'idle', file: null, error: '' })
+  const uploadToken = useRef(0)
+  const previewUrl = useRef(null)
+  const siblings = siblingsOf(categories, values.parentId).filter((item) => item.id !== node?.id)
   const maxOrder = siblings.length + 1
   const set = (key, value) => setValues((current) => ({ ...current, [key]: value }))
 
-  function submit(event) {
+  function releasePreview() {
+    if (!previewUrl.current) return
+    URL.revokeObjectURL(previewUrl.current)
+    previewUrl.current = null
+  }
+
+  useEffect(() => () => {
+    uploadToken.current += 1
+    releasePreview()
+  }, [])
+
+  async function uploadFile(file) {
+    const token = ++uploadToken.current
+    setUpload({ status: 'uploading', file, error: '' })
+    onPendingChange('uploading')
+    try {
+      const { media } = await uploadMedia(file)
+      if (token !== uploadToken.current) return
+      releasePreview()
+      set('image', { ...media, src: media.url, alt: values.name.trim() })
+      setUpload({ status: 'ready', file: null, error: '' })
+      onPendingChange('')
+      setErrors((current) => {
+        const next = { ...current }
+        delete next['category-image']
+        return next
+      })
+    } catch (error) {
+      if (token !== uploadToken.current) return
+      setUpload({ status: 'error', file, error: mediaUploadMessage(error) })
+      onPendingChange('')
+    }
+  }
+
+  function pickImage(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    releasePreview()
+    const src = URL.createObjectURL(file)
+    previewUrl.current = src
+    set('image', { src, file })
+    uploadFile(file)
+  }
+
+  function removeImage() {
+    uploadToken.current += 1
+    releasePreview()
+    set('image', null)
+    setUpload({ status: 'idle', file: null, error: '' })
+    onPendingChange('')
+    setErrors((current) => {
+      const next = { ...current }
+      delete next['category-image']
+      return next
+    })
+  }
+
+  async function submit(event) {
     event.preventDefault()
+    if (saving) return
     const found = {}
     const name = values.name.trim()
     if (!name) found['category-name'] = 'Enter the category name.'
     else if (siblings.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
-      found['category-name'] = 'A category with this name already sits here.'
+      found['category-name'] = `A category named “${name}” already exists here.`
     }
-    if (node && values.parent && categoryIndexOf(categories).get(node.slug).slugs.has(values.parent)) {
+    if (node && values.parentId && descendantIds(node).has(values.parentId)) {
       found['category-parent'] = 'A category cannot sit inside itself or one of its own subcategories.'
     }
     if (!WHOLE.test(values.order.trim()) || Number(values.order) < 1 || Number(values.order) > maxOrder) {
       found['category-order'] = `Enter a position from 1 to ${maxOrder}.`
     }
+    if (upload.status === 'uploading') found['category-image'] = 'Wait for the image upload to finish.'
+    if (upload.status === 'error') found['category-image'] = upload.error
     setErrors(found)
     const first = Object.keys(found)[0]
     if (first) {
       document.getElementById(first)?.focus()
       return
     }
-    saveCategory({
-      slug: node?.slug,
+    const payload = {
       name,
-      parent: values.parent || null,
-      image: values.image ? { src: values.image, alt: name } : null,
-      isActive: values.isActive,
-      order: Number(values.order),
-    })
-    onSaved(values.parent)
+      parentId: values.parentId || null,
+      imageMediaId: values.image?.id ?? null,
+      position: Number(values.order),
+    }
+    setSaving(true)
+    onPendingChange('saving')
+    try {
+      if (node) await updateAdminCategory(node.id, payload)
+      else await createAdminCategory(payload)
+      showToast(node ? 'Category updated.' : 'Category created.')
+      onSaved(values.parentId)
+    } catch (error) {
+      const serverFields = error instanceof ApiError && error.fields
+        ? Object.fromEntries(Object.entries(error.fields).map(([key, message]) => [CATEGORY_SERVER_FIELDS[key] ?? key, message]))
+        : {}
+      if (error instanceof ApiError && error.code === 'category_conflict') {
+        serverFields['category-name'] = `A category named “${name}” already exists here.`
+      }
+      const safeMessage = error instanceof ApiError && error.status < 500
+        ? error.message
+        : 'Category could not be saved. Your changes are still here; try again.'
+      setErrors({ ...serverFields, ...(!Object.keys(serverFields).length && { form: safeMessage }) })
+      const first = Object.keys(serverFields)[0]
+      if (first) document.getElementById(first)?.focus()
+    } finally {
+      setSaving(false)
+      onPendingChange('')
+    }
   }
 
   return (
-    <form id="category-form" className="admin-fields" onSubmit={submit} noValidate>
+    <form id="category-form" className="admin-fields" onSubmit={submit} noValidate aria-busy={saving || undefined}>
       <Input
         id="category-name"
         label="Category name"
@@ -390,38 +548,40 @@ function CategoryForm({ categories, editing, onSaved }) {
         error={errors['category-name']}
         helperText={`${values.name.length}/40`}
         onChange={(event) => set('name', event.target.value)}
+        disabled={saving}
         required
       />
-      <ImageUpload
-        id="category-image"
-        label="Image"
-        noun="image"
-        src={values.image}
-        slot="admin-image-field__preview"
-        hint="The photo on its card, here and on Home."
-        onChange={(src) => set('image', src)}
+      <CategoryImageUpload
+        image={values.image}
+        status={upload.status}
+        error={errors['category-image'] || upload.error}
+        disabled={saving}
+        onPick={pickImage}
+        onRetry={() => upload.file && uploadFile(upload.file)}
+        onRemove={removeImage}
       />
-      <Select
+      <SelectMenu
         id="category-parent"
         label="Parent category"
-        value={values.parent}
+        value={values.parentId}
+        options={[
+          { value: '', label: 'None (Top level category)' },
+          ...parentOptions(categories, node?.id).map(({ node: option }) => ({
+            value: option.id,
+            label: categoryPath(categories, option.slug),
+          })),
+        ]}
         error={errors['category-parent']}
         helperText={`Top level categories get their own card in the grid.${node ? ' Its subcategories move with it.' : ''}`}
-        onChange={(event) =>
+        disabled={saving}
+        onChange={(parentId) =>
           setValues((current) => ({
             ...current,
-            parent: event.target.value,
-            order: String(siblingsOf(categories, event.target.value).filter((item) => item.slug !== node?.slug).length + 1),
+            parentId,
+            order: String(siblingsOf(categories, parentId).filter((item) => item.id !== node?.id).length + 1),
           }))
         }
-      >
-        <option value="">None (Top level category)</option>
-        {parentOptions(categories, node?.slug).map(({ node: option }) => (
-          <option key={option.slug} value={option.slug}>
-            {categoryPath(categories, option.slug)}
-          </option>
-        ))}
-      </Select>
+      />
       <Input
         id="category-order"
         label="Display order"
@@ -430,28 +590,20 @@ function CategoryForm({ categories, editing, onSaved }) {
         error={errors['category-order']}
         helperText={`Lower numbers appear first among categories sharing a parent: 1 to ${maxOrder}.`}
         onChange={(event) => set('order', event.target.value)}
+        disabled={saving}
       />
-      <fieldset className="admin-status-field">
-        <legend className="field__label">Status</legend>
-        <Toggle
-          id="category-active"
-          checked={values.isActive}
-          onChange={(event) => set('isActive', event.target.checked)}
-          label="Active"
-          description="Archived categories (and their subcategories) are hidden from the storefront’s menus, Home cards and Shop filters."
-        />
-      </fieldset>
+      {errors.form && <p className="field__message field__message--error" role="alert">{errors.form}</p>}
     </form>
   )
 }
 
 /** A category's menu: Edit, Add subcategory and Archive while active; Edit, Reactivate and Delete once archived. */
 function categoryActions(node, parent, { onEdit, onStatus, onDelete }) {
-  const edit = { label: 'Edit', icon: 'edit', onSelect: () => onEdit({ node, parent: parent?.slug ?? null }) }
+  const edit = { label: 'Edit', icon: 'edit', onSelect: () => onEdit({ node, parentId: parent?.id ?? null }) }
   return isActive(node)
     ? [
         edit,
-        { label: 'Add subcategory', icon: 'plus', onSelect: () => onEdit({ node: null, parent: node.slug }) },
+        { label: 'Add subcategory', icon: 'plus', onSelect: () => onEdit({ node: null, parentId: node.id }) },
         { label: 'Archive', icon: 'archive', tone: 'warning', onSelect: () => onStatus(node, false) },
       ]
     : [
@@ -462,13 +614,14 @@ function categoryActions(node, parent, { onEdit, onStatus, onDelete }) {
 }
 
 /** Subcategories inside a card, any depth: each level nests (and indents) under its parent's row. */
-function CategoryTree({ nodes, parent, id, view }) {
-  const { catalog, expanded, toggle } = view
+function CategoryTree({ nodes, parent, id, view, ancestorArchived = false }) {
+  const { expanded, toggle } = view
   return (
     <ul className="cat-tree" id={id}>
       {nodes.map((node) => {
         const children = node.children ?? []
-        const open = expanded.has(node.slug)
+        const hiddenByAncestor = ancestorArchived || !isActive(parent)
+        const open = expanded.has(node.id)
         const listId = `cat-${node.slug}-children`
         return (
           <li key={node.slug}>
@@ -479,7 +632,7 @@ function CategoryTree({ nodes, parent, id, view }) {
                   type="button"
                   aria-expanded={open}
                   aria-controls={open ? listId : undefined}
-                  onClick={() => toggle(node.slug)}
+                  onClick={() => toggle(node.id)}
                 >
                   <Icon name="chevron" size={18} />
                   <span className="visually-hidden">
@@ -495,7 +648,7 @@ function CategoryTree({ nodes, parent, id, view }) {
                   <span className="visually-hidden">, in {parent.name}</span>
                 </span>
                 <span className="cat-tree__meta">
-                  {plural(categoryProductCount(catalog, node.slug), 'product')}
+                  {plural(node.productCount, 'product')}
                   {children.length > 0 && ` · ${subcategories(children.length)}`}
                   {!isActive(node) && (
                     <>
@@ -503,11 +656,25 @@ function CategoryTree({ nodes, parent, id, view }) {
                       <span className="cat-tree__archived">Archived</span>
                     </>
                   )}
+                  {isActive(node) && hiddenByAncestor && (
+                    <>
+                      {' · '}
+                      <span className="cat-tree__hidden">Hidden with parent</span>
+                    </>
+                  )}
                 </span>
               </span>
               <RowMenu label={`Actions for ${node.name}`} items={categoryActions(node, parent, view)} />
             </div>
-            {open && children.length > 0 && <CategoryTree nodes={children} parent={node} id={listId} view={view} />}
+            {open && children.length > 0 && (
+              <CategoryTree
+                nodes={children}
+                parent={node}
+                id={listId}
+                view={view}
+                ancestorArchived={hiddenByAncestor || !isActive(node)}
+              />
+            )}
           </li>
         )
       })}
@@ -515,11 +682,22 @@ function CategoryTree({ nodes, parent, id, view }) {
   )
 }
 
+function CategoryCardImage({ image }) {
+  const [failed, setFailed] = useState(false)
+  return (
+    <div className="cat-card__media">
+      {image && !failed
+        ? <img src={image.src} alt="" loading="lazy" onError={() => setFailed(true)} />
+        : <span>No image</span>}
+    </div>
+  )
+}
+
 /** A top-level category's card (Cosmic Beauty): name, count and menu, its photo, its subcategories, Add subcategory. */
 function CategoryCard({ node, view }) {
-  const { catalog, expanded, toggle, onEdit } = view
+  const { expanded, toggle, onEdit } = view
   const children = node.children ?? []
-  const open = expanded.has(node.slug)
+  const open = expanded.has(node.id)
   const listId = `cat-${node.slug}-children`
   return (
     <li className="cat-card">
@@ -527,20 +705,20 @@ function CategoryCard({ node, view }) {
         <div className="cat-card__titles">
           <h2 className="cat-card__name">{node.name}</h2>
           <p className="cat-card__meta">
-            {plural(categoryProductCount(catalog, node.slug), 'product')}
+            {plural(node.productCount, 'product')}
             <StatusBadge status={activeStatus(node)} />
           </p>
         </div>
         <RowMenu label={`Actions for ${node.name}`} items={categoryActions(node, null, view)} />
       </div>
-      <div className="cat-card__media">{node.image ? <img src={node.image.src} alt="" loading="lazy" /> : <span>No image</span>}</div>
+      <CategoryCardImage key={node.image?.src ?? 'empty'} image={node.image} />
       {children.length > 0 ? (
         <button
           className="cat-card__toggle"
           type="button"
           aria-expanded={open}
           aria-controls={open ? listId : undefined}
-          onClick={() => toggle(node.slug)}
+          onClick={() => toggle(node.id)}
         >
           <Icon name="chevron" size={18} />
           {subcategories(children.length)}
@@ -549,10 +727,12 @@ function CategoryCard({ node, view }) {
       ) : (
         <p className="cat-card__none">No subcategories yet</p>
       )}
-      {open && children.length > 0 && <CategoryTree nodes={children} parent={node} id={listId} view={view} />}
+      {open && children.length > 0 && (
+        <CategoryTree nodes={children} parent={node} id={listId} view={view} ancestorArchived={!isActive(node)} />
+      )}
       {isActive(node) && (
         <div className="cat-card__foot">
-          <Button className="button--compact" onClick={() => onEdit({ node: null, parent: node.slug })}>
+          <Button className="button--compact" onClick={() => onEdit({ node: null, parentId: node.id })}>
             <Icon name="plus" size={16} />
             Add subcategory<span className="visually-hidden"> to {node.name}</span>
           </Button>
@@ -563,15 +743,62 @@ function CategoryCard({ node, view }) {
 }
 
 /** Why a category cannot be deleted yet: its subcategories, then the products filed under it. */
-function categoryBlockers(catalog, node) {
-  const children = node.children?.length ?? 0
-  const products = catalog.products.filter((product) => product.category === node.slug).length
+function categoryBlockers(node) {
+  const children = node.childCount
+  const products = node.directProductCount
   return [
     ...(children ? [`It still has ${subcategories(children)}: delete or move ${children === 1 ? 'it' : 'them'} first.`] : []),
     ...(products
       ? [`${plural(products, 'product')} still ${products === 1 ? 'uses' : 'use'} it: move ${products === 1 ? 'it' : 'them'} to another category first.`]
       : []),
   ]
+}
+
+function CategoriesSkeleton() {
+  return (
+    <div className="cat-grid cat-grid--loading" aria-busy="true">
+      <span className="visually-hidden" role="status">Loading categories</span>
+      {[0, 1, 2].map((item) => (
+        <Card className="cat-card cat-card--loading" key={item}>
+          <Skeleton />
+          <Skeleton variant="block" />
+          <Skeleton />
+        </Card>
+      ))}
+    </div>
+  )
+}
+
+function ArchiveCategoryDialog({ category, busy, error, onConfirm, onClose }) {
+  const descendants = category?.children?.length ?? 0
+  return (
+    <Modal
+      className="admin-modal admin-form-dialog"
+      open={Boolean(category)}
+      onClose={busy ? () => {} : onClose}
+      title={category ? `Archive ${category.name}?` : 'Archive category?'}
+      actions={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button onClick={onConfirm} loading={busy} loadingText="Archiving…">Archive category</Button>
+        </>
+      }
+    >
+      <p>
+        This hides the category{descendants ? ' and its subcategories' : ''} from the storefront.
+        {descendants ? ' Subcategory statuses will not change.' : ''}
+      </p>
+      {error && <p className="field__message field__message--error" role="alert">{error}</p>}
+    </Modal>
+  )
+}
+
+function hasArchivedAncestor(categories, id) {
+  const parents = new Map(flattenTree(categories).map(({ node, parent }) => [node.id, parent]))
+  for (let parent = parents.get(id); parent; parent = parents.get(parent.id)) {
+    if (!isActive(parent)) return true
+  }
+  return false
 }
 
 /**
@@ -583,43 +810,127 @@ function categoryBlockers(catalog, node) {
  */
 export function CategoriesPage() {
   const catalog = useCatalog()
-  const { categories } = catalog
+  const { categories, categoryStatus } = catalog
   const [expanded, setExpanded] = useState(() => new Set())
-  // { slug (null while adding), parent (for a new one) }.
+  // { id (null while adding), parentId (for a new one) }.
   const [editing, setEditing] = useState(null)
+  const [formPending, setFormPending] = useState('')
+  const [archiving, setArchiving] = useState(null)
+  const [archiveBusy, setArchiveBusy] = useState(false)
+  const [archiveError, setArchiveError] = useState('')
   const [deleting, setDeleting] = useState(null)
+  const [deleteError, setDeleteError] = useState('')
+  const [deleteRetryable, setDeleteRetryable] = useState(false)
+  const [deleteBusy, setDeleteBusy] = useState(false)
 
-  function toggle(slug) {
+  useEffect(() => {
+    loadAdminCategories({ force: true }).catch(() => {})
+  }, [])
+
+  function toggle(id) {
     setExpanded((current) => {
       const next = new Set(current)
-      if (next.has(slug)) next.delete(slug)
-      else next.add(slug)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
       return next
     })
   }
 
-  const onEdit = ({ node, parent }) => setEditing({ slug: node?.slug ?? null, parent })
-  const onStatus = (node, active) => setCategoryActive(node.slug, active)
-  const view = { catalog, expanded, toggle, onEdit, onStatus, onDelete: setDeleting }
-  const entry = editing?.slug && flattenTree(categories).find(({ node }) => node.slug === editing.slug)
-  const target = editing && (entry ? { node: entry.node, parent: entry.parent?.slug ?? null } : { node: null, parent: editing.parent })
+  const onEdit = ({ node, parentId }) => {
+    setFormPending('')
+    setEditing({ id: node?.id ?? null, parentId })
+  }
+  const onStatus = async (node, active) => {
+    if (!active) {
+      setArchiveError('')
+      setArchiving(node)
+      return
+    }
+    try {
+      await setAdminCategoryStatus(node.id, 'active')
+      showToast(
+        hasArchivedAncestor(categories, node.id)
+          ? 'Category reactivated. It remains hidden while its parent is archived.'
+          : 'Category reactivated.',
+      )
+    } catch {
+      showToast('Category could not be reactivated. Try again.', 'error')
+    }
+  }
+  const view = {
+    expanded,
+    toggle,
+    onEdit,
+    onStatus,
+    onDelete: (node) => {
+      setDeleteError('')
+      setDeleteRetryable(false)
+      setDeleting(node)
+    },
+  }
+  const entry = editing?.id && flattenTree(categories).find(({ node }) => node.id === editing.id)
+  const target = editing && (entry ? { node: entry.node, parentId: entry.parent?.id ?? null } : { node: null, parentId: editing.parentId })
 
-  function remove() {
-    deleteCategory(deleting.slug)
-    setDeleting(null)
+  async function confirmArchive() {
+    if (archiveBusy) return
+    setArchiveBusy(true)
+    setArchiveError('')
+    try {
+      await setAdminCategoryStatus(archiving.id, 'archived')
+      setArchiving(null)
+      showToast('Category archived.')
+    } catch {
+      setArchiveError('Category was not archived. Nothing changed; try again.')
+    } finally {
+      setArchiveBusy(false)
+    }
+  }
+
+  async function remove() {
+    if (deleteBusy) return
+    setDeleteBusy(true)
+    try {
+      await deleteAdminCategory(deleting.id)
+      setDeleting(null)
+      setDeleteError('')
+      showToast('Category deleted.')
+    } catch (error) {
+      const retryable = !(error instanceof ApiError) || error.status >= 500
+      setDeleteRetryable(retryable)
+      setDeleteError(
+        !retryable
+          ? error.message
+          : 'Category was not deleted. Nothing changed; try again.',
+      )
+    } finally {
+      setDeleteBusy(false)
+    }
   }
 
   return (
     <div className="admin-page">
       <PageHeading icon="categories" title="Categories" description="Organise the storefront’s categories, nested as deep as they need to go.">
-        <Button onClick={() => onEdit({ node: null, parent: null })}>
+        <Button onClick={() => onEdit({ node: null, parentId: null })}>
           <Icon name="plus" size={18} />
           Add category
         </Button>
       </PageHeading>
 
-      {categories.length === 0 ? (
-        <p className="pe-empty">No categories yet. Add the first one.</p>
+      {(categoryStatus === 'loading' || categoryStatus === 'idle') && categories.length === 0 ? (
+        <CategoriesSkeleton />
+      ) : categoryStatus === 'error' ? (
+        <Card className="cat-load-error">
+          <p role="alert">Categories couldn’t be loaded. Check your connection, then try again.</p>
+          <Button onClick={() => loadAdminCategories({ force: true }).catch(() => {})}>Try again</Button>
+        </Card>
+      ) : categories.length === 0 ? (
+        <div className="pe-empty cat-empty">
+          <p>No categories yet.</p>
+          <Button className="button--compact" onClick={() => onEdit({ node: null, parentId: null })}>
+            <Icon name="plus" size={16} />
+            Add category
+          </Button>
+        </div>
       ) : (
         <ul className="cat-grid" aria-label="Top level categories">
           {categories.map((node) => (
@@ -630,31 +941,60 @@ export function CategoriesPage() {
 
       <FormDialog
         open={Boolean(editing)}
-        onClose={() => setEditing(null)}
+        onClose={() => {
+          if (formPending === 'saving') return
+          setFormPending('')
+          setEditing(null)
+        }}
         title={target?.node ? 'Edit category' : 'Add category'}
         formId="category-form"
         submitLabel="Save category"
         firstField="category-name"
+        busy={Boolean(formPending)}
+        busyLabel={formPending === 'uploading' ? 'Uploading…' : 'Saving…'}
+        closeDisabled={formPending === 'saving'}
       >
         {target && (
           <CategoryForm
             categories={categories}
             editing={target}
-            onSaved={(parent) => {
+            onPendingChange={setFormPending}
+            onSaved={(parentId) => {
+              setFormPending('')
               setEditing(null)
               // Open the cards and rows above it, so the saved category is in view.
-              if (parent) setExpanded((current) => new Set([...current, ...withAncestors(categories, parent)]))
+              if (parentId) setExpanded((current) => new Set([...current, ...withAncestors(categories, parentId)]))
             }}
           />
         )}
       </FormDialog>
 
+      <ArchiveCategoryDialog
+        category={archiving}
+        busy={archiveBusy}
+        error={archiveError}
+        onConfirm={confirmArchive}
+        onClose={() => {
+          setArchiving(null)
+          setArchiveError('')
+        }}
+      />
+
       <DeleteDialog
         item={deleting}
         noun="category"
-        blockers={deleting ? categoryBlockers(catalog, deleting) : []}
+        blockers={deleting ? categoryBlockers(deleting) : []}
+        failure={deleteError}
+        retryable={deleteRetryable}
+        busy={deleteBusy}
+        permanent
         onConfirm={remove}
-        onClose={() => setDeleting(null)}
+        onClose={() => {
+          setDeleting(null)
+          setDeleteError('')
+          setDeleteRetryable(false)
+          setDeleteBusy(false)
+        }}
       />
     </div>
   )

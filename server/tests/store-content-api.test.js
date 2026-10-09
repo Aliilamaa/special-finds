@@ -426,7 +426,8 @@ test('public storefront returns latest eligible content without Admin-only or hi
   assert.equal(dto.content.announcementBar.visible, true)
   assert.equal(dto.content.announcementBar.text, 'Latest announcement')
   assert.equal(dto.settings.freeDelivery, true)
-  assert.deepEqual(Object.keys(dto).sort(), ['content', 'settings'])
+  assert.deepEqual(Object.keys(dto).sort(), ['categories', 'content', 'settings'])
+  assert.deepEqual(dto.categories, [])
   assert.deepEqual(Object.keys(dto.settings).sort(), [
     'businessPhone',
     'deliveryFeeInsideCents',
@@ -569,14 +570,14 @@ test('public DTO reads settings and content from one repeatable-read snapshot', 
   const dto = await createStorefrontService({ async connect() { return client } }).get()
   assert.equal(dto.settings.supportEmail, 'support@example.com')
   assert.equal(dto.settings.orderNotificationEmail, undefined)
-  assert.deepEqual(queries, [
+  assert.deepEqual(queries.slice(0, 4), [
     'BEGIN',
     'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY',
     'SELECT support_email, business_phone, instagram_url, order_notification_email, free_delivery, delivery_fee_inside_cents, delivery_fee_outside_cents, updated_at FROM store_settings WHERE id = 1',
     'SELECT DISTINCT ON (section) section, version, is_enabled, title, body, published_at FROM content_versions ORDER BY section, version DESC',
-    'COMMIT',
-    'RELEASE',
   ])
+  assert.match(queries[4], /^SELECT category\.id, category\.parent_id/)
+  assert.deepEqual(queries.slice(5), ['COMMIT', 'RELEASE'])
 })
 
 test('public database failures return only the safe error envelope', async () => {

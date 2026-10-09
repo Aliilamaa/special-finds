@@ -403,12 +403,6 @@ export function categoryIndexOf(categories) {
 /** "Bags › Shoulder Bags". */
 export const categoryPath = (categories, slug) => categoryIndexOf(categories).get(slug)?.names.join(' › ') ?? ''
 
-/** Products in a category or any of its descendants. */
-export function categoryProductCount({ products, categories }, slug) {
-  const entry = categoryIndexOf(categories).get(slug)
-  return entry ? products.filter((product) => entry.slugs.has(product.category)).length : 0
-}
-
 export const brandProductCount = (products, slug) => products.filter((product) => product.brandSlug === slug).length
 
 export const totalStock = (product) => product.variants.reduce((sum, variant) => sum + variant.stock, 0)

@@ -1,11 +1,13 @@
 import { useSyncExternalStore } from 'react'
+import { publicCategoriesForCatalog, useAdminCategories } from '../api/categories.js'
+import { usePublicStorefront } from '../api/store-content.js'
 import { effectivePriceCents, indexCategories } from '../utils/catalog.js'
-import { MOCK_BRANDS, MOCK_CATEGORIES, MOCK_PRODUCTS } from './mock-storefront.js'
+import { MOCK_BRANDS, MOCK_PRODUCTS } from './mock-storefront.js'
 
 // Session mock store (Phase 3): the ONE catalogue that Admin edits and the
 // storefront shows, plus Admin notifications and toasts. Store Details and
-// Website Content now live behind their APIs. Catalogue edits remain in
-// memory for the session until their later backend gate.
+// Website Content and Categories now live behind their APIs. Products,
+// Brands and Inventory remain in memory until their later backend gates.
 
 // An edit to this file (or to the mock data it starts from) reloads the page in
 // development: hot-swapping it would leave the old and new copies of these
@@ -70,10 +72,19 @@ export const removeNotification = (id) => notifications.set((list) => list.filte
  * `stockLog` holds this session's stock movements, oldest first:
  * { at, productId, variantId, reason, change, from, to, note? }.
  */
-const catalog = createStore({ products: MOCK_PRODUCTS, categories: MOCK_CATEGORIES, brands: MOCK_BRANDS, stockLog: [] })
+const catalog = createStore({ products: MOCK_PRODUCTS, brands: MOCK_BRANDS, stockLog: [] })
 
-/** The whole catalogue, inactive items included (Admin). */
-export const useCatalog = () => useSyncExternalStore(catalog.subscribe, catalog.get)
+/** Admin's mixed temporary catalogue: real Categories plus the remaining mocks. */
+export function useCatalog() {
+  const state = useSyncExternalStore(catalog.subscribe, catalog.get)
+  const categoryState = useAdminCategories()
+  return {
+    ...state,
+    categories: categoryState.data?.categories ?? [],
+    categoryStatus: categoryState.status,
+    categoryError: categoryState.error,
+  }
+}
 
 /**
  * Live on the storefront. Categories and brands carry `isActive`; products a
@@ -85,30 +96,22 @@ export const isActive = (item) => item.isActive !== false && (item.status ?? 'ac
 /** A product's lifecycle: draft (not shown yet), active (on the storefront) or archived (withdrawn). */
 export const productLifecycle = (product) => product.status ?? 'active'
 
-const activeTree = (nodes) =>
-  nodes.filter(isActive).map((node) => (node.children ? { ...node, children: activeTree(node.children) } : node))
-
-const views = new WeakMap()
-/** One storefront view per catalogue state, so readers re-render only when it changes. */
-function storefrontView(state) {
-  if (!views.has(state)) {
-    const categories = activeTree(state.categories)
-    views.set(state, {
-      products: state.products.filter(isActive),
-      categories,
-      categoryIndex: indexCategories(categories),
-      brands: state.brands.filter(isActive),
-    })
-  }
-  return views.get(state)
-}
-
 /**
- * What shoppers see: active products, categories and brands only, plus the
- * category index. A product in an inactive category stays on sale; only the
- * category leaves menus and filters.
+ * What shoppers see. The backend has already removed archived Category
+ * subtrees. Mock Products temporarily keep their Category slugs, which are
+ * matched against the real tree by the existing category index.
  */
-export const useStorefrontCatalog = () => useSyncExternalStore(catalog.subscribe, () => storefrontView(catalog.get()))
+export function useStorefrontCatalog() {
+  const state = useSyncExternalStore(catalog.subscribe, catalog.get)
+  const publicStorefront = usePublicStorefront()
+  const categories = publicCategoriesForCatalog(publicStorefront.data)
+  return {
+    products: state.products.filter(isActive),
+    categories,
+    categoryIndex: indexCategories(categories),
+    brands: state.brands.filter(isActive),
+  }
+}
 
 // Products ----------------------------------------------------------------------------
 
@@ -276,7 +279,7 @@ export function setStockThreshold(productId, variantId, threshold) {
   showToast(threshold == null ? 'Threshold removed.' : 'Threshold updated.')
 }
 
-// Categories (a tree of any depth) ------------------------------------------------------
+// Shared Category tree helpers ---------------------------------------------------------
 
 export function slugify(name, taken) {
   const base = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'item'
@@ -287,74 +290,6 @@ export function slugify(name, taken) {
 
 export const flattenTree = (nodes, depth = 0, parent = null) =>
   nodes.flatMap((node) => [{ node, depth, parent }, ...flattenTree(node.children ?? [], depth + 1, node)])
-
-function removeNode(nodes, slug) {
-  let removed = null
-  const walk = (list) =>
-    list.flatMap((node) => {
-      if (node.slug === slug) {
-        removed = node
-        return []
-      }
-      return node.children ? [{ ...node, children: walk(node.children) }] : [node]
-    })
-  return [walk(nodes), removed]
-}
-
-function insertNode(nodes, parentSlug, node, index) {
-  const place = (list) => {
-    const next = [...list]
-    next.splice(Math.min(Math.max(index, 0), next.length), 0, node)
-    return next
-  }
-  if (!parentSlug) return place(nodes)
-  return nodes.map((item) => {
-    if (item.slug === parentSlug) return { ...item, children: place(item.children ?? []) }
-    return item.children ? { ...item, children: insertNode(item.children, parentSlug, node, index) } : item
-  })
-}
-
-/**
- * Adds a category (no `slug`) or edits one: name, image, active, and its
- * place, under `parent` (none = top level) at 1-based `order` among siblings.
- * Its subcategories travel with it; products keep pointing at its slug.
- * Returns its slug.
- */
-export function saveCategory({ slug, name, parent, image, isActive: active, order }) {
-  let saved
-  catalog.set((state) => {
-    const [tree, existing] = slug ? removeNode(state.categories, slug) : [state.categories, null]
-    const node = {
-      ...(existing ?? { slug: slugify(name, new Set(flattenTree(state.categories).map(({ node: item }) => item.slug))) }),
-      name: name.trim(),
-      image,
-      isActive: active,
-    }
-    saved = node.slug
-    return { ...state, categories: insertNode(tree, parent, node, order - 1) }
-  })
-  showToast(slug ? 'Category updated.' : 'Category created.')
-  return saved
-}
-
-function mapTree(nodes, slug, change) {
-  return nodes.map((node) => {
-    if (node.slug === slug) return change(node)
-    return node.children ? { ...node, children: mapTree(node.children, slug, change) } : node
-  })
-}
-
-/** Archives (hides from the storefront, subcategories included) or reactivates a category. */
-export function setCategoryActive(slug, active) {
-  catalog.set((state) => ({ ...state, categories: mapTree(state.categories, slug, (item) => ({ ...item, isActive: active })) }))
-  showToast(active ? 'Category reactivated.' : 'Category archived.')
-}
-
-/** Session only, for an archived category with no subcategories and no products (Admin says why otherwise). */
-export function deleteCategory(slug) {
-  catalog.set((state) => ({ ...state, categories: removeNode(state.categories, slug)[0] }))
-  showToast('Category deleted.')
-}
 
 // Brands ---------------------------------------------------------------------------------
 

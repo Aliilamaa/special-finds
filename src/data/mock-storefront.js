@@ -1,7 +1,6 @@
 // TEMPORARY development mock catalogue (Phase 2A/2B). NOT the client's real
-// products, categories, brands or prices. Every export here is replaced by the
-// backend/API later: catalogue data from the product API, the category tree
-// from Admin → Categories, the promotion from Store Details. The shapes below are what the UI reads, so the API
+// products, brands or prices. Every export here is replaced by the backend/API
+// later. Categories and Store Details already come from their APIs. The shapes below are what the UI reads, so the API
 // only has to supply the same fields.
 //
 // One catalogue feeds every surface: header categories, Home (Best Sellers,
@@ -10,9 +9,7 @@
 // Money is integer cents (USD): 4800 = $48. Never use floats for money.
 
 // Temporary mock photography (development only; replaced by the product and
-// category images the API returns). Imported so Vite fingerprints them.
-import bagsCategoryImage from '../assets/mock/categories/bags.png'
-import shoesCategoryImage from '../assets/mock/categories/shoes.png'
+// product images the API returns). Imported so Vite fingerprints them.
 import bag01 from '../assets/mock/products/bag-01.png'
 import bag02 from '../assets/mock/products/bag-02.png'
 import bag03 from '../assets/mock/products/bag-03.png'
@@ -40,35 +37,6 @@ export const MOCK_BRANDS = [
   { slug: 'brand-four', name: 'Brand Four', logo: null },
   { slug: 'brand-five', name: 'Brand Five', logo: null },
   { slug: 'brand-six', name: 'Brand Six', logo: null },
-]
-
-// Recursive tree of any depth: { slug, name, image?, children? }. Nothing in
-// the UI knows about Bags or Shoes specifically. `image` ({ src, alt }) is the
-// Home category card photo; null or missing shows the neutral placeholder.
-export const MOCK_CATEGORIES = [
-  {
-    slug: 'bags',
-    name: 'Bags',
-    image: { src: bagsCategoryImage, alt: 'Bags' },
-    children: [
-      { slug: 'shoulder-bags', name: 'Shoulder Bags' },
-      { slug: 'tote-bags', name: 'Tote Bags' },
-      { slug: 'handbags', name: 'Handbags' },
-      { slug: 'mini-bags', name: 'Mini Bags' },
-      { slug: 'crossbody-bags', name: 'Crossbody Bags' },
-    ],
-  },
-  {
-    slug: 'shoes',
-    name: 'Shoes',
-    image: { src: shoesCategoryImage, alt: 'Shoes' },
-    children: [
-      { slug: 'sneakers', name: 'Sneakers' },
-      { slug: 'heels', name: 'Heels' },
-      { slug: 'sandals', name: 'Sandals' },
-      { slug: 'flats', name: 'Flats' },
-    ],
-  },
 ]
 
 // Development helper for the mock option/variant data (the API will send the

@@ -161,7 +161,13 @@ function CategoryCards({ categories, title }) {
               <span className="home-cat__media">
                 {category.image && (
                   // The name below is the link text; the photo is decorative.
-                  <img src={category.image.src} alt="" loading="lazy" />
+                  <img
+                    key={category.image.src}
+                    src={category.image.src}
+                    alt=""
+                    loading="lazy"
+                    onError={(event) => { event.currentTarget.hidden = true }}
+                  />
                 )}
               </span>
               <span className="home-cat__name">{category.name}</span>

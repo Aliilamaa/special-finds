@@ -132,6 +132,32 @@ test('category names, cycles, and dependencies are protected', async () => {
   await expectPgError(pool.query('DELETE FROM categories WHERE id = $1', [parentA]), ['23001', '23503'])
 })
 
+test('concurrent Category reparenting cannot commit a cycle', async () => {
+  const first = (await pool.query("INSERT INTO categories (name, slug, position) VALUES ('Concurrent A', 'concurrent-a', 1) RETURNING id")).rows[0].id
+  const second = (await pool.query("INSERT INTO categories (name, slug, position) VALUES ('Concurrent B', 'concurrent-b', 2) RETURNING id")).rows[0].id
+  const left = await pool.connect()
+  const right = await pool.connect()
+  try {
+    await Promise.all([left.query('BEGIN'), right.query('BEGIN')])
+    await Promise.all([
+      left.query('UPDATE categories SET parent_id = $1 WHERE id = $2', [second, first]),
+      right.query('UPDATE categories SET parent_id = $1 WHERE id = $2', [first, second]),
+    ])
+    const commits = await Promise.allSettled([left.query('COMMIT'), right.query('COMMIT')])
+    assert.deepEqual(commits.map(({ status }) => status).sort(), ['fulfilled', 'rejected'])
+    const rejected = commits.find(({ status }) => status === 'rejected')
+    assert.equal(rejected.reason.code, '23514')
+  } finally {
+    await Promise.allSettled([left.query('ROLLBACK'), right.query('ROLLBACK')])
+    left.release()
+    right.release()
+  }
+
+  const rows = await pool.query('SELECT id, parent_id FROM categories WHERE id = ANY($1::bigint[])', [[first, second]])
+  const parents = new Map(rows.rows.map((row) => [String(row.id), row.parent_id == null ? null : String(row.parent_id)]))
+  assert.ok(!(parents.get(String(first)) === String(second) && parents.get(String(second)) === String(first)))
+})
+
 test('draft products may be incomplete while active products require only basic sellable fields', async () => {
   await pool.query('INSERT INTO products DEFAULT VALUES')
   await expectPgError(

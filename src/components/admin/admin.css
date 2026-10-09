@@ -2901,6 +2901,11 @@
   outline-offset: 0.1875rem;
 }
 
+.admin-upload:has(input:disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 /* Categories (Cosmic Beauty): a card per top-level category. ---------------------------- */
 
 .cat-grid {
@@ -2911,6 +2916,51 @@
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.cat-grid--loading {
+  min-height: 22rem;
+}
+
+.cat-card--loading {
+  min-height: 22rem;
+  align-content: start;
+}
+
+.cat-card--loading .skeleton--block {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+}
+
+.cat-load-error,
+.cat-empty {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-sm);
+  text-align: center;
+}
+
+.cat-load-error {
+  padding: var(--space-md);
+}
+
+.cat-empty p {
+  margin: 0;
+}
+
+.cat-image-preview {
+  width: 8rem;
+  aspect-ratio: 16 / 10;
+}
+
+.cat-image-filename {
+  width: min(16rem, 100%);
+  flex-basis: 100%;
+  overflow: hidden;
+  color: var(--color-muted);
+  font-size: var(--font-size-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cat-card {
@@ -3096,6 +3146,21 @@
 .cat-tree__archived {
   color: var(--color-text);
   font-weight: var(--font-weight-semibold);
+}
+
+.cat-tree__hidden {
+  font-weight: var(--font-weight-semibold);
+}
+
+@media (max-width: 24rem) {
+  .cat-image-preview {
+    width: min(100%, 8rem);
+  }
+
+  .admin-image-field__row,
+  .admin-image-field__actions {
+    align-items: stretch;
+  }
 }
 
 /* Brands (Cosmic Beauty): tabs, search and sort, then a grid of cards. ---------------- */
