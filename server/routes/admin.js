@@ -1,10 +1,13 @@
-import { Router } from 'express'
+import express, { Router } from 'express'
+import { createMediaUploadRouter } from './media.js'
 import { createStoreDetailsRouter } from './storeDetails.js'
 import { createWebsiteContentRouter } from './websiteContent.js'
 
-export function createAdminRouter({ requireAdmin, storeDetailsService, websiteContentService }) {
+export function createAdminRouter({ requireAdmin, mediaService, storeDetailsService, websiteContentService }) {
   const router = Router()
   router.use(requireAdmin)
+  router.use('/media', createMediaUploadRouter({ service: mediaService }))
+  router.use(express.json({ limit: '100kb', strict: true }))
   router.use('/store-details', createStoreDetailsRouter({ service: storeDetailsService }))
   router.use('/website-content', createWebsiteContentRouter({ service: websiteContentService }))
   return router

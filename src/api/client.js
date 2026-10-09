@@ -15,13 +15,13 @@ export function setUnauthorizedHandler(handler) {
   unauthorizedHandler = handler ?? (() => {})
 }
 
-export async function apiRequest(path, { method = 'GET', body, signal, authFailure = true } = {}) {
-  const headers = { Accept: 'application/json' }
+export async function apiRequest(path, { method = 'GET', body, rawBody, headers: requestHeaders, signal, authFailure = true } = {}) {
+  const headers = { Accept: 'application/json', ...requestHeaders }
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   const response = await fetch(`/api/v1${path}`, {
     method,
     headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? rawBody : JSON.stringify(body),
     credentials: 'same-origin',
     signal,
   })

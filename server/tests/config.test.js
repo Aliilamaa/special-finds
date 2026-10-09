@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import path from 'node:path'
 import test from 'node:test'
 import { ConfigError, loadConfig } from '../config.js'
 
@@ -15,6 +16,17 @@ test('test configuration uses only TEST_DATABASE_URL', () => {
   const config = loadConfig(SAFE_ENV)
   assert.equal(config.databaseUrl, new URL(SAFE_ENV.TEST_DATABASE_URL).href)
   assert.equal(config.pgPoolMax, 4)
+  assert.equal(config.mediaDir, path.resolve('server/uploads'))
+  assert.equal(config.mediaBaseUrl, '/media')
+})
+
+test('media configuration accepts a local directory and only a safe URL path', () => {
+  const config = loadConfig({ ...SAFE_ENV, MEDIA_DIR: 'tmp/media-test', MEDIA_BASE_URL: '/assets/media/' })
+  assert.equal(config.mediaDir, path.resolve('tmp/media-test'))
+  assert.equal(config.mediaBaseUrl, '/assets/media')
+  for (const mediaBaseUrl of ['https://cdn.example.com/media', '../media', '/media/../private', '//server/share']) {
+    assert.throws(() => loadConfig({ ...SAFE_ENV, MEDIA_BASE_URL: mediaBaseUrl }), /MEDIA_BASE_URL/)
+  }
 })
 
 test('test configuration requires TEST_DATABASE_URL', () => {

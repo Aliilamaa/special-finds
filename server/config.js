@@ -1,4 +1,5 @@
 import { NODE_ENVIRONMENTS } from '../shared/vocabulary.js'
+import path from 'node:path'
 
 export class ConfigError extends Error {
   constructor(message) {
@@ -40,6 +41,14 @@ function databaseTarget(url) {
   return `${url.protocol}//${url.hostname}:${url.port || '5432'}/${databaseName(url)}`
 }
 
+function mediaBaseUrl(value = '/media') {
+  const normalized = value.trim().replace(/\/$/, '')
+  if (!/^\/[A-Za-z0-9/_-]+$/.test(normalized) || normalized.includes('//') || normalized.includes('..')) {
+    throw new ConfigError('MEDIA_BASE_URL must be a safe absolute URL path such as /media.')
+  }
+  return normalized
+}
+
 export function loadConfig(env = process.env) {
   const nodeEnv = env.NODE_ENV?.trim() || 'development'
   if (!NODE_ENVIRONMENTS.includes(nodeEnv)) {
@@ -78,6 +87,8 @@ export function loadConfig(env = process.env) {
     developmentDatabaseUrl: developmentDatabaseUrl.href,
     testDatabaseUrl: testDatabaseUrl?.href ?? null,
     pgPoolMax: parseInteger(env.PG_POOL_MAX, 'PG_POOL_MAX', 10, { min: 1, max: 100 }),
+    mediaDir: path.resolve(env.MEDIA_DIR?.trim() || 'server/uploads'),
+    mediaBaseUrl: mediaBaseUrl(env.MEDIA_BASE_URL),
   })
 }
 

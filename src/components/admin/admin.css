@@ -2187,13 +2187,65 @@
   object-fit: cover;
 }
 
-.pe-pending__name {
+.pe-pending__details {
   min-width: 0;
   flex: 1;
+  display: grid;
+  gap: 0.125rem;
+}
+
+.pe-pending__name {
   overflow: hidden;
   font-size: var(--font-size-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.pe-pending__error {
+  color: var(--color-error);
+  font-size: var(--font-size-xs);
+}
+
+.pe-pending__status {
+  color: var(--color-muted);
+  font-size: var(--font-size-xs);
+}
+
+.pe-pending__status.is-error {
+  color: var(--color-error);
+}
+
+.pe-pending__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2xs);
+}
+
+.pe-media-summary {
+  margin-block-start: var(--space-sm);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-xs) var(--space-sm);
+  font-size: var(--font-size-xs);
+}
+
+.pe-media-summary.is-success {
+  border-color: var(--color-success);
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.pe-media-summary.is-warning {
+  border-color: var(--color-warning);
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+
+.pe-media-summary.is-error {
+  border-color: var(--color-error);
+  background: var(--color-error-soft);
+  color: var(--color-error);
 }
 
 .button.pe-upload {
@@ -2298,6 +2350,70 @@
 .pe-media-full,
 .pe-media-error {
   margin-block-start: var(--space-sm);
+}
+
+@media (max-width: 30rem) {
+  .dialog.dialog--modal.pe-dialog--media {
+    width: calc(100% - 1rem);
+  }
+
+  .pe-dialog--media .dialog__body {
+    padding: var(--space-sm);
+  }
+
+  .pe-dialog--media .dialog__actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pe-dialog--media .pe-dialog__count {
+    text-align: center;
+  }
+
+  .pe-dialog--media .pe-segment {
+    display: flex;
+    width: 100%;
+  }
+
+  .pe-dialog--media .pe-segment__tab {
+    min-height: 2.75rem;
+    flex: 1;
+  }
+
+  .pe-drop {
+    padding: var(--space-md) var(--space-sm);
+  }
+
+  .pe-pending__item {
+    display: grid;
+    grid-template-columns: 2.5rem minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .pe-pending__actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+  }
+
+  .pe-pending__actions .pe-text-button {
+    min-height: 2.75rem;
+  }
+
+  .pe-media-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-xs);
+  }
+
+  .pe-media-card .admin-row-action {
+    top: 0;
+    right: 0;
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .pe-media-card .admin-row-action::after {
+    content: none;
+  }
 }
 
 /* Product options (Cosmic Beauty): "n/3 active" and Add option, then a card

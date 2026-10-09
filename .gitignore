@@ -29,6 +29,7 @@ dist-ssr
 
 # Test / generated output
 coverage/
+server/uploads/
 
 # OS files
 .DS_Store

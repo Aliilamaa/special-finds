@@ -6,9 +6,9 @@ import Badge from '../../components/common/Badge.jsx'
 import Button from '../../components/common/Button.jsx'
 import { Checkbox, Input, Select, Textarea } from '../../components/common/FormControls.jsx'
 import { ConfirmDialog, Modal } from '../../components/common/Overlays.jsx'
+import { uploadMediaBatch } from '../../api/media.js'
 import { categoryPath, stockStatus } from '../../data/mock-admin.js'
 import {
-  IMAGE_TYPES,
   deleteProduct,
   flattenTree,
   isActive,
@@ -20,12 +20,19 @@ import {
   setVariantStock,
   showToast,
   slugify,
-  uploadImage,
   useCatalog,
   variantSku,
 } from '../../data/mock-store.js'
 import { mediaId } from '../../utils/catalog.js'
 import { formatPrice } from '../../utils/money.js'
+import {
+  MAX_PRODUCT_IMAGES,
+  PRODUCT_MEDIA_TYPES,
+  mergeUploadedProductMedia,
+  releaseProductMedia,
+  selectProductMedia,
+  summarizeMediaUpload,
+} from '../../utils/product-media.js'
 
 // Product Create/Edit (Phase 3, mock), after the Cosmic Beauty editor's
 // structure: Back to Products, then the header (photo, name and its status;
@@ -54,9 +61,8 @@ const WHOLE = /^\d+$/
 const SKU = /^[A-Za-z0-9-]+$/
 const MAX_GROUPS = 3
 const MAX_VALUES = 100
-// ponytail: a mock gallery cap mirroring the reference; the media API sets the real limits.
-const MAX_IMAGES = 8
-const MAX_IMAGE_BYTES = 3 * 1024 * 1024
+// shortcut: product gallery associations stay in mock state until Product APIs own them.
+const MAX_IMAGES = MAX_PRODUCT_IMAGES
 
 const toDollars = (cents) => (cents == null ? '' : (cents / 100).toFixed(cents % 100 ? 2 : 0))
 const toCents = (text) => Math.round(Number(text) * 100)
@@ -225,7 +231,7 @@ const MEDIA_TABS = [
   ['active', 'Product images'],
   ['archived', 'Archived images'],
 ]
-const MEDIA_START = { tab: 'active', pending: [], refused: [], over: false, describing: null }
+const MEDIA_START = { tab: 'active', pending: [], refused: [], summary: null, over: false, describing: null }
 
 function formFor(product, catalog) {
   if (!product) {
@@ -496,6 +502,8 @@ function ProductEditor({ id }) {
   // being edited (one history entry per edit).
   const [stockDrafts, setStockDrafts] = useState({})
   const stockEdit = useRef(null)
+  const mediaPreviews = useRef(new Set())
+  const mediaUploading = useRef(false)
   // Back to the list as it was left (its filters ride in the address).
   const backTo = `/admin/products${location.state?.back ?? ''}`
 
@@ -521,6 +529,14 @@ function ProductEditor({ id }) {
       window.removeEventListener('drop', keep)
     }
   }, [panel])
+
+  useEffect(
+    () => () => {
+      mediaPreviews.current.forEach((src) => URL.revokeObjectURL(src))
+      mediaPreviews.current.clear()
+    },
+    [],
+  )
 
   const back = (
     <button className="pe-back" type="button" onClick={() => navigate(backTo)}>
@@ -685,45 +701,71 @@ function ProductEditor({ id }) {
   const spaces = MAX_IMAGES - form.images.length
   // What another selection may still add, after the files already waiting.
   const room = spaces - media.pending.length
+  const isUploading = media.pending.some((item) => item.status === 'uploading')
+  const readyToUpload = media.pending.filter((item) => item.status === 'pending')
+  const failedUploads = media.pending.filter((item) => item.status === 'error')
   const cardMenu = (src) => `[data-image="${CSS.escape(src)}"] .admin-row-action`
+  const retryButton = (src) => `[data-pending="${CSS.escape(src)}"] .pe-retry`
   function openMedia() {
     setMediaState(MEDIA_START)
     setPanel('media')
   }
   /** Chosen or dropped files wait as previews for Upload; a file of another type, over 3 MB or past the cap is turned away, and says why. */
   function choose(files) {
-    const refused = []
-    const fit = []
-    for (const file of files) {
-      if (!IMAGE_TYPES.includes(file.type)) refused.push(`${file.name} is not a JPEG, PNG, or WebP image.`)
-      else if (file.size > MAX_IMAGE_BYTES) refused.push(`${file.name} is larger than 3 MB.`)
-      else fit.push(file)
-    }
-    const kept = fit.slice(0, Math.max(room, 0))
-    if (fit.length > kept.length) {
-      refused.push(`${plural(fit.length - kept.length, 'image')} not added: a product can have up to ${MAX_IMAGES} active images.`)
-    }
-    setMedia({ pending: [...media.pending, ...kept.map((file) => ({ file, src: URL.createObjectURL(file) }))], refused, over: false })
+    const selected = selectProductMedia(files, room)
+    selected.pending.forEach((item) => mediaPreviews.current.add(item.src))
+    setMedia({ pending: [...media.pending, ...selected.pending], refused: selected.refused, summary: null, over: false })
   }
   function unchoose(item) {
-    URL.revokeObjectURL(item.src)
-    setMedia({ pending: media.pending.filter((other) => other !== item), refused: [] })
+    if (item.status === 'uploading') return
+    releaseProductMedia([item])
+    mediaPreviews.current.delete(item.src)
+    setMedia({ pending: media.pending.filter((other) => other !== item), refused: [], summary: null })
     setFocusId('pe-media-drop')
   }
   /**
-   * Upload selected images: each file goes through the mock upload (a session
-   * URL, nothing leaves the browser) into this product's active images,
-   * described by the product's name until edited. The first image is the primary one.
+   * Upload selected images to Media, then keep their returned ids and URLs in
+   * the mock Product association. Results stay in selection order.
    */
-  async function uploadChosen() {
-    const chosen = media.pending
-    const added = await Promise.all(
-      chosen.map(async ({ file }) => ({ src: await uploadImage(file), alt: form.name.trim(), fileName: file.name })),
-    )
-    chosen.forEach((item) => URL.revokeObjectURL(item.src))
-    setForm((current) => ({ ...current, images: [...current.images, ...added] }))
-    setMedia({ pending: [], refused: [] })
-    setFocusId(cardMenu(added[0].src))
+  async function uploadItems(chosen) {
+    if (mediaUploading.current) return
+    if (chosen.length === 0) return
+    mediaUploading.current = true
+    setMedia({ summary: null })
+    try {
+      const results = await uploadMediaBatch(chosen, {
+        onState(item, status, error) {
+          setMediaState((current) => ({
+            ...current,
+            pending: current.pending.map((pending) =>
+              pending.src === item.src ? { ...pending, status, error } : pending,
+            ),
+          }))
+        },
+      })
+      const successful = results.filter((result) => result.media)
+      const successfulUrls = new Set(successful.map(({ item }) => item.src))
+      releaseProductMedia(successful.map(({ item }) => item))
+      successfulUrls.forEach((src) => mediaPreviews.current.delete(src))
+      const { added } = mergeUploadedProductMedia([], results, form.name.trim())
+      if (added.length > 0) {
+        setForm((current) => ({ ...current, images: [...current.images, ...added] }))
+      }
+      const failed = results.filter((result) => result.error)
+      setMediaState((current) => ({
+        ...current,
+        pending: current.pending.filter((item) => !successfulUrls.has(item.src)),
+        refused: [],
+        summary: summarizeMediaUpload(results),
+      }))
+      setFocusId(failed.length > 0 ? retryButton(failed[0].item.src) : cardMenu(added[0].src))
+      return results
+    } finally {
+      mediaUploading.current = false
+    }
+  }
+  function uploadChosen() {
+    return uploadItems(readyToUpload.length > 0 ? readyToUpload : failedUploads)
   }
   function moveImage(index, to) {
     const images = [...form.images]
@@ -739,6 +781,7 @@ function ProductEditor({ id }) {
     setFocusId(next ? cardMenu(next.src) : 'pe-media-drop')
   }
   function restoreImage(index) {
+    if (room <= 0) return
     const archivedImages = form.archivedImages.filter((_, i) => i !== index)
     update({ images: [...form.images, form.archivedImages[index]], archivedImages })
     const next = archivedImages[index] ?? archivedImages[index - 1]
@@ -791,6 +834,13 @@ function ProductEditor({ id }) {
   const dirty = JSON.stringify(form) !== JSON.stringify(initial)
   const cover = form.images[0]
   const close = () => setPanel(null)
+  const closeMedia = () => {
+    if (mediaUploading.current) return
+    releaseProductMedia(media.pending)
+    mediaPreviews.current.clear()
+    setMediaState(MEDIA_START)
+    setPanel(null)
+  }
   const groupNames = valued.map((group) => group.name.trim()).filter(Boolean)
   const basePrice = MONEY.test(form.basePrice.trim()) ? toCents(form.basePrice) : null
   const imageIds = new Set(form.images.map(mediaId))
@@ -944,14 +994,14 @@ function ProductEditor({ id }) {
         className="admin-modal pe-dialog pe-dialog--media"
         closeOnBackdrop
         open={panel === 'media'}
-        onClose={close}
+        onClose={closeMedia}
         title="Manage product media"
         actions={
           <>
             <p className="pe-dialog__count">
-              {form.images.length} of {MAX_IMAGES} active images. Maximum {MAX_IMAGES}.
+              {form.images.length} of {MAX_IMAGES} active images{media.pending.length > 0 && `; ${media.pending.length} selected`}.
             </p>
-            <Button className="button--compact" onClick={close}>
+            <Button className="button--compact" onClick={closeMedia} disabled={isUploading}>
               Done
             </Button>
           </>
@@ -983,7 +1033,7 @@ function ProductEditor({ id }) {
           Add this product’s images from your device. Changes apply to the product when you save it, gallery order included.
         </p>
 
-        <section className="pe-media-panel" role="tabpanel" id="pe-media-active" aria-labelledby="pe-media-tab-active" hidden={media.tab !== 'active'}>
+        <section className="pe-media-panel" role="tabpanel" id="pe-media-active" aria-labelledby="pe-media-tab-active" aria-busy={isUploading || undefined} hidden={media.tab !== 'active'}>
           {/* The file input is the control (click, tap or keyboard opens the device's picker); the panel around it takes drops. */}
           <label
             className={`pe-drop${media.over ? ' is-over' : ''}`}
@@ -1004,17 +1054,19 @@ function ProductEditor({ id }) {
               type="file"
               id="pe-media-drop"
               multiple
-              accept={IMAGE_TYPES.join(',')}
-              disabled={room <= 0}
-              aria-describedby="pe-media-limits"
+              accept={PRODUCT_MEDIA_TYPES.join(',')}
+              disabled={room <= 0 || isUploading}
+              aria-label="Choose one or more product images"
+              aria-describedby="pe-media-formats pe-media-limits"
               onChange={(event) => {
                 choose([...event.target.files])
                 event.target.value = ''
               }}
             />
             <Icon name="upload" size={20} />
-            <span className="pe-drop__title">Drop images here or click to select</span>
-            <span className="pe-drop__hint">JPEG, PNG, or WebP · 3 MB maximum per image</span>
+            <span className="pe-drop__title">Drop images here or click to choose</span>
+            <span className="pe-drop__hint" id="pe-media-formats">JPEG, PNG, or WebP · 3 MB maximum each</span>
+            <span className="pe-drop__hint">Choose multiple · {MAX_IMAGES} active images maximum</span>
           </label>
           {media.refused.length > 0 && (
             <div role="alert">
@@ -1026,17 +1078,35 @@ function ProductEditor({ id }) {
             </div>
           )}
           {media.pending.length > 0 && (
-            <ul className="pe-pending" aria-label="Selected images, not uploaded yet">
+            <ul className="pe-pending" aria-label="Selected images, not uploaded yet" aria-busy={isUploading || undefined}>
               {media.pending.map((item) => (
-                <li className="pe-pending__item" key={item.src}>
+                <li className="pe-pending__item" key={item.src} data-pending={item.src}>
                   <img src={item.src} alt="" />
-                  <span className="pe-pending__name">{item.file.name}</span>
-                  <button className="pe-text-button" type="button" onClick={() => unchoose(item)}>
-                    Remove<span className="visually-hidden"> {item.file.name}</span>
-                  </button>
+                  <span className="pe-pending__details">
+                    <span className="pe-pending__name">{item.file.name}</span>
+                    <span className={`pe-pending__status is-${item.status}`}>
+                      {item.status === 'pending' ? 'Ready to upload' : item.status === 'uploading' ? 'Uploading\u2026' : 'Upload failed'}
+                    </span>
+                    {item.error && <span className="pe-pending__error">{item.error}</span>}
+                  </span>
+                  <span className="pe-pending__actions">
+                    {item.status === 'error' && (
+                      <button className="pe-text-button pe-retry" type="button" onClick={() => uploadItems([item])}>
+                        Retry<span className="visually-hidden"> {item.file.name}</span>
+                      </button>
+                    )}
+                    <button className="pe-text-button" type="button" disabled={item.status === 'uploading'} onClick={() => unchoose(item)}>
+                      Remove<span className="visually-hidden"> {item.file.name}</span>
+                    </button>
+                  </span>
                 </li>
               ))}
             </ul>
+          )}
+          {media.summary && (
+            <p className={`pe-media-summary is-${media.summary.tone}`} role="status" aria-live="polite">
+              {media.summary.text}
+            </p>
           )}
           <p className="pe-media-limits" id="pe-media-limits">
             {room > 0
@@ -1044,10 +1114,20 @@ function ProductEditor({ id }) {
               : spaces > 0
                 ? 'No space remaining after the selected images.'
                 : 'The gallery is full: archive an image to add another.'}{' '}
-            Images stay in this browser session until uploads arrive with the backend.
+            Uploaded files persist on the server; their product assignment remains in this browser session until Product integration.
           </p>
-          <Button className="pe-upload" disabled={media.pending.length === 0} onClick={uploadChosen}>
-            Upload selected images{media.pending.length > 0 && ` (${media.pending.length})`}
+          <Button
+            className="pe-upload"
+            disabled={readyToUpload.length === 0 && failedUploads.length === 0}
+            loading={isUploading}
+            loadingText={'Uploading\u2026'}
+            onClick={uploadChosen}
+          >
+            {readyToUpload.length > 0
+              ? `Upload selected images (${readyToUpload.length})`
+              : failedUploads.length > 0
+                ? `Retry failed uploads (${failedUploads.length})`
+                : 'Upload selected images'}
           </Button>
           {errors['product-images'] && <p className="field__message field__message--error pe-media-error">{errors['product-images']}</p>}
           {form.images.length === 0 ? (
@@ -1114,13 +1194,13 @@ function ProductEditor({ id }) {
             <p className="admin-hint">No archived images.</p>
           ) : (
             <>
-            {spaces === 0 && <p className="admin-hint pe-media-full">The gallery is full: archive an image to restore one.</p>}
+            {room <= 0 && <p className="admin-hint pe-media-full">No space available: remove a selected image or archive an active image to restore one.</p>}
             <ol className="pe-media-grid" aria-label="Archived images">
               {form.archivedImages.map((image, index) => (
                 <li className="pe-media-card" key={image.src} data-image={image.src}>
                   <div className="pe-media-card__preview">
                     <img src={image.src} alt="" />
-                    {spaces > 0 && (
+                    {room > 0 && (
                       <RowMenu
                         label={`Actions for archived image ${index + 1}`}
                         items={[{ label: 'Restore', icon: 'restore', tone: 'success', onSelect: () => restoreImage(index) }]}
