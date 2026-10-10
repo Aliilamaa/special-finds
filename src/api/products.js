@@ -138,7 +138,7 @@ export function productForEditor(product) {
     })),
     sku: item.sku ?? undefined, priceCents: item.priceOverrideCents,
     salePriceCents: item.salePriceOverrideCents, stock: item.onHand ?? 0,
-    stockUnset: item.onHand == null, reserved: item.reserved, available: item.available,
+    stockUnset: item.onHand == null, stockBaseline: item.onHand, reserved: item.reserved, available: item.available,
     imageId: item.media?.key, lowStockThreshold: item.threshold,
   })
   return {
@@ -167,7 +167,8 @@ export function productPayload(product, catalog, acknowledgeStockBelowReserved =
     sku: variant.sku ?? null,
     priceOverrideCents: variant.priceOverrideCents ?? null, salePriceOverrideCents: variant.salePriceOverrideCents ?? null,
     onHand: variant.stockUnset ? null : variant.stock,
-    threshold: variant.lowStockThreshold ?? null,
+    // A saved variant: the stock the editor loaded, and no threshold (Inventory owns it).
+    ...(variant.expectedOnHand !== undefined ? { expectedOnHand: variant.expectedOnHand } : { threshold: variant.lowStockThreshold ?? null }),
     mediaKey: variant.imageId ?? null, isActive,
   })
   return {

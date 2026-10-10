@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Icon } from '../../components/admin/AdminIcons.jsx'
 import { Card, PageHeading, RowMenu, StatusBadge } from '../../components/admin/AdminUI.jsx'
+import { stockStatus } from '../../components/admin/admin-helpers.js'
 import Badge from '../../components/common/Badge.jsx'
 import Button from '../../components/common/Button.jsx'
 import { Checkbox, Input, Select, Textarea } from '../../components/common/FormControls.jsx'
@@ -17,7 +18,7 @@ import {
   saveAdminProduct,
   setAdminProductStatus,
 } from '../../api/products.js'
-import { categoryPath, stockStatus } from '../../data/mock-admin.js'
+import { categoryPath } from '../../data/mock-admin.js'
 import {
   flattenTree,
   isActive,
@@ -212,6 +213,11 @@ function fieldPlace(key, form) {
 /** A variant as last saved, live or archived (its threshold comes back with it). */
 const savedVariant = (product, id) =>
   product?.variants.find((variant) => variant.id === id) ?? product?.archivedVariants?.find((variant) => variant.id === id)
+/** A saved variant as loaded (by database id), with the stock it had then: what Save sends back as expectedOnHand. */
+const loadedStock = (product, databaseId) => {
+  const loaded = databaseId && [...(product?.variants ?? []), ...(product?.archivedVariants ?? [])].find((variant) => variant.databaseId === databaseId)
+  return loaded ? { expectedOnHand: loaded.stockBaseline ?? null } : {}
+}
 
 /** The moves each lifecycle state allows; the menu never offers the state a product is already in. */
 const MOVES = { draft: ['active', 'archived'], active: ['draft', 'archived'], archived: ['active', 'draft'] }
@@ -414,6 +420,7 @@ function buildProduct(form, { product, catalog }, status = product ? productLife
     const threshold = savedVariant(product, key)?.lowStockThreshold
     return {
       databaseId: row.databaseId,
+      ...loadedStock(product, row.databaseId),
       id: variantId(values),
       options: Object.fromEntries(optionGroups.map((group, i) => [group.id, values[i]])),
       priceCents,
@@ -443,6 +450,7 @@ function buildProduct(form, { product, catalog }, status = product ? productLife
     return [
       {
         databaseId: row.databaseId,
+        ...loadedStock(product, row.databaseId),
         id: variantId(values.map((value) => value.label)),
         stock: Number(stock),
         ...(!row.stock.trim() && { stockUnset: true }),
@@ -1509,7 +1517,8 @@ function ProductEditor({ id }) {
                     <span>
                       SKU <span className="admin-sku">{sku}</span>
                     </span>
-                    {stock != null && <StatusBadge status={stockStatus(stock, threshold ?? null)} />}
+                    {/* The same Available-based state as Inventory: On hand less what orders hold. */}
+                    {stock != null && <StatusBadge status={stockStatus(Math.max(stock - (saved?.reserved ?? 0), 0), threshold ?? null)} />}
                   </p>
                 </div>
                 {missing && <p className="field__message field__message--error">{missing}</p>}

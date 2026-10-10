@@ -1,3 +1,4 @@
+import { LOW_STOCK_THRESHOLD_MAX, STOCK_ON_HAND_MAX } from '../../shared/limits.js'
 import { HttpError } from '../utils/http-error.js'
 
 const PRODUCT_FIELDS = new Set([
@@ -116,14 +117,14 @@ export function validateProduct(body) {
   }).filter(Boolean) : []
   const variants = Array.isArray(body.variants) ? body.variants.map((variant, index) => {
     const key = `variants.${index}.`; if (!object(variant)) { fields[`variants.${index}`] = 'Send an object.'; return null }
-    own(variant, new Set(['id', 'key', 'valueKeys', 'sku', 'priceOverrideCents', 'salePriceOverrideCents', 'onHand', 'threshold', 'mediaKey', 'isActive']), fields, key)
+    own(variant, new Set(['id', 'key', 'valueKeys', 'sku', 'priceOverrideCents', 'salePriceOverrideCents', 'onHand', 'expectedOnHand', 'threshold', 'mediaKey', 'isActive']), fields, key)
     const sku = text(variant.sku, `${key}sku`, fields, 32)
     if (sku && !SKU.test(sku)) fields[`${key}sku`] = 'Use letters, numbers, and hyphens only.'
     if (!Array.isArray(variant.valueKeys) || variant.valueKeys.some((value) => typeof value !== 'string')) fields[`${key}valueKeys`] = 'Send valid option value keys.'
     const priceOverrideCents = integer(variant.priceOverrideCents, `${key}priceOverrideCents`, fields, { min: 1 })
     const salePriceOverrideCents = integer(variant.salePriceOverrideCents, `${key}salePriceOverrideCents`, fields, { min: 1 })
     if (priceOverrideCents != null && salePriceOverrideCents != null && salePriceOverrideCents >= priceOverrideCents) fields[`${key}salePriceOverrideCents`] = 'Sale price must be lower than the variant price.'
-    return { id: id(variant.id, `${key}id`, fields), key: text(variant.key, `${key}key`, fields, 160, { nullable: false }), valueKeys: Array.isArray(variant.valueKeys) ? variant.valueKeys : [], sku, priceOverrideCents, salePriceOverrideCents, onHand: integer(variant.onHand, `${key}onHand`, fields), threshold: integer(variant.threshold, `${key}threshold`, fields, { min: 1 }), mediaKey: variant.mediaKey == null ? null : text(variant.mediaKey, `${key}mediaKey`, fields, 80, { nullable: false }), isActive: boolean(variant.isActive, `${key}isActive`, fields) }
+    return { id: id(variant.id, `${key}id`, fields), key: text(variant.key, `${key}key`, fields, 160, { nullable: false }), valueKeys: Array.isArray(variant.valueKeys) ? variant.valueKeys : [], sku, priceOverrideCents, salePriceOverrideCents, onHand: integer(variant.onHand, `${key}onHand`, fields, { max: STOCK_ON_HAND_MAX }), expectedOnHand: 'expectedOnHand' in variant ? integer(variant.expectedOnHand, `${key}expectedOnHand`, fields, { max: STOCK_ON_HAND_MAX }) : undefined, threshold: 'threshold' in variant ? integer(variant.threshold, `${key}threshold`, fields, { min: 0, max: LOW_STOCK_THRESHOLD_MAX }) : undefined, mediaKey: variant.mediaKey == null ? null : text(variant.mediaKey, `${key}mediaKey`, fields, 80, { nullable: false }), isActive: boolean(variant.isActive, `${key}isActive`, fields) }
   }).filter(Boolean) : []
   if (Object.keys(fields).length) throw invalid(fields)
   return { name, description, productSku, categoryId, brandId, basePriceCents, salePriceCents, isBestSeller, isKdRecommendation, kdRecommendationOrder, media, options, variants, acknowledgeStockBelowReserved }

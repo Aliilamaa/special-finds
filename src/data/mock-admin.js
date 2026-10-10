@@ -14,7 +14,7 @@ import { useSyncExternalStore } from 'react'
 import { CASH_ON_DELIVERY, orderTotals } from '../orders/orders.js'
 import { effectivePriceCents, indexCategories } from '../utils/catalog.js'
 import { formatPrice } from '../utils/money.js'
-import { createStore, productLifecycle, seedNotifications, showToast, variantSku } from './mock-store.js'
+import { createStore, seedNotifications, showToast } from './mock-store.js'
 import { MOCK_PRODUCTS } from './mock-storefront.js'
 
 /** Order statuses in their lifecycle order; words and tones live in admin-helpers.js (STATUS). */
@@ -272,19 +272,6 @@ export const itemCount = (order) => order.lines.reduce((sum, line) => sum + line
 /** In progress: confirmed, not out for delivery yet. */
 export const inProgress = (order) => order.status === 'confirmed'
 
-/**
- * Reserved: units of one variant (an Inventory row id, "productId::variantId",
- * as order lines are keyed) in orders that have not gone out for delivery:
- * pending confirmation or confirmed. Informational: the mock never takes
- * them off the stock on hand.
- */
-export const reservedUnits = (list, rowId) =>
-  list
-    .filter((order) => order.status === 'reserved' || order.status === 'confirmed')
-    .flatMap((order) => order.lines)
-    .filter((line) => line.id === rowId)
-    .reduce((sum, line) => sum + line.quantity, 0)
-
 // Periods ------------------------------------------------------------------------
 
 const today = new Date(NOW)
@@ -417,71 +404,3 @@ export function categoryIndexOf(categories) {
 
 /** "Bags › Shoulder Bags". */
 export const categoryPath = (categories, slug) => categoryIndexOf(categories).get(slug)?.names.join(' › ') ?? ''
-
-export const totalStock = (product) => product.variants.reduce((sum, variant) => sum + variant.stock, 0)
-
-/** A product's state in Admin: a draft or archived (both hidden), else sold out, running low, or on sale. */
-export function productStatus(product) {
-  const lifecycle = productLifecycle(product)
-  if (lifecycle !== 'active') return lifecycle
-  return totalStock(product) === 0 ? 'out_of_stock' : product.isLowStock ? 'low_stock' : 'active'
-}
-
-/** Low stock only below a saved threshold (null = none saved: in stock or out, never low). */
-export const stockStatus = (stock, threshold) =>
-  stock === 0 ? 'out_of_stock' : threshold != null && stock <= threshold ? 'low_stock' : 'in_stock'
-
-/** One row per variant (each variant is one SKU), with its own low-stock threshold, if saved. */
-export const inventoryRows = (products) =>
-  products.flatMap((product) =>
-    product.variants.map((variant) => {
-      const threshold = variant.lowStockThreshold ?? null
-      return {
-        id: `${product.id}::${variant.id}`,
-        product,
-        variant,
-        sku: variantSku(product, variant),
-        options: Object.values(variant.options).join(' / ') || 'One option',
-        stock: variant.stock,
-        threshold,
-        status: stockStatus(variant.stock, threshold),
-      }
-    }),
-  )
-
-// Stock history ----------------------------------------------------------------------------
-
-// Sample movements before this session, oldest first: [reason, change, days ago].
-// `s` is the variant's stock when the mock loaded; each pattern ends there.
-const SAMPLE_HISTORY = [
-  (s) => [['restock', s + 2, 26], ['sale-correction', -1, 15], ['damaged', -1, 5]],
-  (s) => [['restock', s + 1, 22], ['returned', 1, 12], ['manual', -2, 3]],
-  (s) => [['restock', s + 3, 19], ['damaged', -1, 10], ['sale-correction', -2, 4]],
-  (s) => [['restock', s + 1, 24], ['manual', -1, 8]],
-]
-const SEED_STOCK = new Map(
-  MOCK_PRODUCTS.flatMap((product) => product.variants.map((variant) => [`${product.id}::${variant.id}`, variant.stock])),
-)
-
-/**
- * A variant's stock movements, newest first: this session's (adjustments,
- * editor saves) above sample entries for the seed catalogue. Mock only: the
- * audit log comes with the backend.
- */
-export function stockHistory(stockLog, row) {
-  const session = stockLog
-    .filter((entry) => entry.productId === row.product.id && entry.variantId === row.variant.id)
-    .map((entry) => ({ ...entry, session: true }))
-  const seed = SEED_STOCK.get(row.id)
-  let sample = []
-  if (seed !== undefined) {
-    const hash = [...row.id].reduce((sum, char) => sum + char.charCodeAt(0), 0)
-    let stock = 0
-    sample = SAMPLE_HISTORY[hash % SAMPLE_HISTORY.length](seed).map(([reason, change, days]) => {
-      const from = stock
-      stock += change
-      return { at: new Date(today.getTime() - days * DAY + 10 * 3600000).toISOString(), reason, change, from, to: stock }
-    })
-  }
-  return [...sample, ...session].reverse()
-}

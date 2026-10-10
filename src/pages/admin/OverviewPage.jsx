@@ -1,10 +1,11 @@
+import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { getInventory, getInventorySummary } from '../../api/inventory.js'
 import { useAuth } from '../../auth/auth-context.js'
 import { BarChart, Card, Donut, StatCard, StatusBadge, Thumb, Trend } from '../../components/admin/AdminUI.jsx'
 import { STATUS } from '../../components/admin/admin-helpers.js'
 import {
   inProgress,
-  inventoryRows,
   revenueCents,
   revenueSeries,
   reversedIn,
@@ -13,14 +14,27 @@ import {
   totalOf,
   useOrders,
 } from '../../data/mock-admin.js'
-import { inventoryLink, productName, useCatalog } from '../../data/mock-store.js'
+import { productName } from '../../data/mock-store.js'
 import { formatPrice } from '../../utils/money.js'
 import { OrdersTable } from './OrdersPage.jsx'
+
+/** Overview's Inventory figures: the summary (Restock needed) and the first five alerts. */
+function useInventoryOverview() {
+  const [state, setState] = useState({ status: 'loading', summary: null, alerts: null })
+  useEffect(() => {
+    const controller = new AbortController()
+    const signal = controller.signal
+    Promise.all([getInventorySummary({ signal }), getInventory({ status: 'alerts', pageSize: 5 }, { signal })])
+      .then(([summary, alerts]) => setState({ status: 'ready', summary, alerts: alerts.items }))
+      .catch(() => !signal.aborted && setState({ status: 'error', summary: null, alerts: null }))
+    return () => controller.abort()
+  }, [])
+  return state
+}
 
 function OverviewPage() {
   const { admin } = useAuth()
   const navigate = useNavigate()
-  const { products } = useCatalog()
   const orders = useOrders()
   const firstName = admin.name.trim().split(/\s+/)[0]
 
@@ -30,12 +44,11 @@ function OverviewPage() {
   const revenue = revenueCents(orders, 30)
   const reversed = totalOf(reversedIn(orders, 30))
   const moneySeries = revenueSeries(orders, 30)
-  // From the live catalogue, so a stock adjustment shows here at once. Low
-  // stock first (still sellable, worth restocking), then sold out. Rows and
-  // "View all" open Inventory in the app (buttons: no address on hover).
-  const stock = inventoryRows(products)
-  const outOfStock = stock.filter((row) => row.status === 'out_of_stock')
-  const alerts = [...stock.filter((row) => row.status === 'low_stock'), ...outOfStock]
+  // Inventory from the server: Restock needed counts out-of-stock variants
+  // (SKUs, never products); the alerts list is Inventory's own "Low or out of
+  // stock" view (low first). Rows and "View all" open Inventory in the app
+  // (buttons: no address on hover).
+  const inventory = useInventoryOverview()
   const top = topProducts(soldIn(orders, 30)).slice(0, 5)
 
   return (
@@ -61,7 +74,7 @@ function OverviewPage() {
             {confirmed} confirmed {confirmed === 1 ? 'order' : 'orders'}
           </StatCard>
           {/* Restock needed: Inventory's Out of stock rows (variants at 0), from the same live stock. */}
-          <StatCard icon="inventory" label="Restock needed" value={outOfStock.length} to="/admin/inventory?status=out_of_stock">
+          <StatCard icon="inventory" label="Restock needed" value={inventory.summary?.restockNeeded ?? '—'} to="/admin/inventory?status=out_of_stock">
             Out-of-stock variants
           </StatCard>
           <StatCard
@@ -123,25 +136,29 @@ function OverviewPage() {
               </button>
             }
           >
-            {alerts.length === 0 ? (
+            {inventory.status === 'error' ? (
+              <p role="alert">Inventory alerts couldn’t be loaded.</p>
+            ) : !inventory.alerts ? (
+              <p className="text-muted" role="status">Loading inventory…</p>
+            ) : inventory.alerts.length === 0 ? (
               <p className="text-muted">No variant is low or out of stock.</p>
             ) : (
               <ul className="ov-list">
-                {alerts.slice(0, 5).map((row) => (
-                  <li key={row.id}>
+                {inventory.alerts.map((row) => (
+                  <li key={row.variantId}>
                     <button
                       className="ov-list__item ov-list__button"
                       type="button"
-                      onClick={() => navigate(inventoryLink(row.product, row.variant))}
+                      onClick={() => navigate(`/admin/inventory?q=${encodeURIComponent(row.sku)}`)}
                     >
-                      <Thumb image={row.product.images?.[0]} />
+                      <Thumb image={row.image ? { src: row.image.url } : null} />
                       <span className="ov-list__text">
-                        <span className="ov-list__name">{productName(row.product)}</span>
+                        <span className="ov-list__name">{productName({ name: row.productName })}</span>
                         <span className="text-muted">
-                          {row.options} · {row.stock === 0 ? 'none left' : `${row.stock} left`}
+                          {row.options ? `${row.options} · ` : ''}{row.available === 0 ? 'none available' : `${row.available} available`}
                         </span>
                       </span>
-                      <StatusBadge status={row.status} />
+                      <StatusBadge status={row.stockState} />
                     </button>
                   </li>
                 ))}

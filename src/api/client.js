@@ -1,12 +1,13 @@
 let unauthorizedHandler = () => {}
 
 export class ApiError extends Error {
-  constructor(status, code, message, { fields, retryAfter } = {}) {
+  constructor(status, code, message, { fields, details, retryAfter } = {}) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
     this.fields = fields
+    this.details = details
     this.retryAfter = retryAfter
   }
 }
@@ -35,7 +36,7 @@ export async function apiRequest(path, { method = 'GET', body, rawBody, headers:
     response.status,
     error?.code ?? 'request_failed',
     error?.message ?? 'The request could not be completed.',
-    { fields: error?.fields, retryAfter: response.headers.get('retry-after') },
+    { fields: error?.fields, details: error?.details, retryAfter: response.headers.get('retry-after') },
   )
   if (response.status === 401 && authFailure) unauthorizedHandler()
   throw apiError

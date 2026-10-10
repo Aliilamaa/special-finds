@@ -2,14 +2,14 @@ import { useSyncExternalStore } from 'react'
 import { productsWithBrands, publicBrandsForCatalog, useAdminBrands } from '../api/brands.js'
 import { publicCategoriesForCatalog, useAdminCategories } from '../api/categories.js'
 import { usePublicStorefront } from '../api/store-content.js'
-import { effectivePriceCents, indexCategories } from '../utils/catalog.js'
+import { indexCategories } from '../utils/catalog.js'
 import { MOCK_PRODUCTS } from './mock-storefront.js'
 
 // Session mock store (Phase 3): the mock catalogue that Admin's remaining mock
-// pages (Inventory, Overview, Orders) read, plus Admin notifications and
-// toasts. Store Details, Website Content, Categories, Brands and Products now
-// live behind their APIs (the storefront reads only those). Inventory remains
-// in memory until its later backend gate.
+// pages (mock Orders and their Overview figures, the product editor's
+// reference checks) read, plus Admin notifications and toasts. Store Details,
+// Website Content, Categories, Brands, Products and Inventory (stock, its
+// history and thresholds) live behind their APIs; nothing here holds stock.
 
 // An edit to this file (or to the mock data it starts from) reloads the page in
 // development: hot-swapping it would leave the old and new copies of these
@@ -70,11 +70,7 @@ export const removeNotification = (id) => notifications.set((list) => list.filte
 
 // Catalogue -----------------------------------------------------------------------------
 
-/**
- * `stockLog` holds this session's stock movements, oldest first:
- * { at, productId, variantId, reason, change, from, to, note? }.
- */
-const catalog = createStore({ products: MOCK_PRODUCTS, stockLog: [] })
+const catalog = createStore({ products: MOCK_PRODUCTS })
 
 /** Admin's mixed temporary catalogue: real Categories/Brands plus remaining mocks. */
 export function useCatalog() {
@@ -125,43 +121,6 @@ export function useStorefrontCatalog() {
 
 // Products ----------------------------------------------------------------------------
 
-/** Low stock needs a threshold Admin saved for that variant: none means never low, only in or out. */
-export const isLowStock = (variant) =>
-  variant.lowStockThreshold != null && variant.stock > 0 && variant.stock <= variant.lowStockThreshold
-
-/** Product fields the storefront reads but the variants decide, recomputed on every change. */
-function withDerived(product) {
-  const sales = product.variants.map((variant) => variant.salePriceCents).filter((cents) => cents != null)
-  return {
-    ...product,
-    priceCents: Math.min(...product.variants.map((variant) => variant.priceCents)),
-    salePriceCents: sales.length ? Math.min(...sales) : undefined,
-    hasPriceRange: new Set(product.variants.map(effectivePriceCents)).size > 1,
-    isLowStock: product.variants.some(isLowStock),
-  }
-}
-
-/** Changes one variant, live or waiting in `archivedVariants` (an archived option value's), in place. */
-function updateVariant(productId, variantId, change) {
-  let found
-  const apply = (list) => list.map((variant) => (variant.id === variantId ? change(variant) : variant))
-  const all = (product) => [...product.variants, ...(product.archivedVariants ?? [])]
-  catalog.set((state) => ({
-    ...state,
-    products: state.products.map((product) => {
-      if (product.id !== productId) return product
-      const next = withDerived({
-        ...product,
-        variants: apply(product.variants),
-        ...(product.archivedVariants && { archivedVariants: apply(product.archivedVariants) }),
-      })
-      found = { product: next, before: all(product).find((variant) => variant.id === variantId), variant: all(next).find((variant) => variant.id === variantId) }
-      return next
-    }),
-  }))
-  return found
-}
-
 // Seed products had no SKUs: they get one from their catalogue position.
 const SEED_SKUS = new Map(MOCK_PRODUCTS.map((product, index) => [product.id, `SF-${String(index + 1).padStart(3, '0')}`]))
 
@@ -174,57 +133,6 @@ export const productName = (product) => product.name || 'Untitled product'
 export const variantSku = (product, variant) =>
   variant.sku ??
   [productSku(product), ...Object.values(variant.options).map((value) => value.slice(0, 3).toUpperCase())].filter(Boolean).join('-')
-
-/** Inventory, searched for this variant's SKU. */
-export const inventoryLink = (product, variant) => `/admin/inventory?q=${encodeURIComponent(variantSku(product, variant))}`
-
-// Stock: each variant record above is the one stock. Inventory's Adjust and the product editor's Stock
-// field both change it here, so Inventory, the editor, the storefront and every stock count read it at once.
-
-/**
- * Inventory's Adjust: moves one variant's stock by `change` and logs it with
- * its reason and, if written, a note. Refused (false) if it would go below
- * zero, never clamped: the dialog says so first. A Draft variant whose stock
- * was never entered now has one.
- */
-export function adjustStock(productId, variantId, change, reason, note) {
-  const current = catalog.get().products.find((item) => item.id === productId)?.variants.find((item) => item.id === variantId)
-  if (!current || current.stock + change < 0) return false
-  const { before, variant } = updateVariant(productId, variantId, (item) => ({ ...item, stock: item.stock + change, stockUnset: undefined }))
-  const entry = { at: new Date().toISOString(), productId, variantId, reason, change, from: before.stock, to: variant.stock }
-  catalog.set((state) => ({ ...state, stockLog: [...state.stockLog, { ...entry, ...(note && { note }) }] }))
-  showToast('Stock adjusted.')
-  return true
-}
-
-/**
- * The product editor's Stock field, as it is typed: sets a saved variant's
- * stock (a whole number) on the same record. One edit of the field (`edit`,
- * a token per focus) is one history entry however many keystrokes it took;
- * typed back to where it started, none. Returns whether the stock changed.
- */
-export function setVariantStock(productId, variantId, stock, edit) {
-  const product = catalog.get().products.find((item) => item.id === productId)
-  const old = [...(product?.variants ?? []), ...(product?.archivedVariants ?? [])].find((item) => item.id === variantId)
-  if (!old || (old.stock === stock && !old.stockUnset)) return false
-  updateVariant(productId, variantId, (item) => ({ ...item, stock, stockUnset: undefined }))
-  catalog.set((state) => {
-    const last = state.stockLog.at(-1)
-    const same = Boolean(edit) && last?.edit === edit
-    const from = same ? last.from : old.stock
-    const log = same ? state.stockLog.slice(0, -1) : state.stockLog
-    if (stock === from) return { ...state, stockLog: log }
-    const entry = { at: new Date().toISOString(), productId, variantId, reason: 'correction', change: stock - from, from, to: stock, note: 'Product editor', edit }
-    return { ...state, stockLog: [...log, entry] }
-  })
-  return true
-}
-
-/** Saves (a whole number) or removes (null) one variant's low-stock threshold. */
-export function setStockThreshold(productId, variantId, threshold) {
-  updateVariant(productId, variantId, (item) => ({ ...item, lowStockThreshold: threshold ?? undefined }))
-  showToast(threshold == null ? 'Threshold removed.' : 'Threshold updated.')
-}
 
 // Shared Category tree helpers ---------------------------------------------------------
 

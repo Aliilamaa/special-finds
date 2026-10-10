@@ -35,6 +35,10 @@ const LONG_DAY = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long
 const TIME = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' })
 
 /** "2 Oct, 2:43 PM". */
+/** Stock state from Available (the server's own rule; for previews). No threshold: never Low stock. */
+export const stockStatus = (available, threshold) =>
+  available <= 0 ? 'out_of_stock' : threshold != null && available <= threshold ? 'low_stock' : 'in_stock'
+
 export const formatWhen = (iso) => `${DAY.format(new Date(iso))}, ${TIME.format(new Date(iso))}`
 
 /** "2 October 2026, 2:43 PM". */

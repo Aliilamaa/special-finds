@@ -16,6 +16,7 @@ import {
   updateAdminCategory,
 } from '../../api/categories.js'
 import { IMAGE_TYPES, mediaUploadMessage, uploadMedia } from '../../api/media.js'
+import { adjustInventory, getInventory, getStockMovements, setInventoryThreshold } from '../../api/inventory.js'
 import { getAdminProducts } from '../../api/products.js'
 import { Icon } from '../../components/admin/AdminIcons.jsx'
 import {
@@ -34,42 +35,25 @@ import {
   Thumb,
   Toolbar,
 } from '../../components/admin/AdminUI.jsx'
-import { STATUS, formatWhen, usePaged, useQueryParam } from '../../components/admin/admin-helpers.js'
+import { STATUS, formatWhen, stockStatus, useQueryParam } from '../../components/admin/admin-helpers.js'
 import Badge from '../../components/common/Badge.jsx'
 import Button from '../../components/common/Button.jsx'
 import { Skeleton } from '../../components/common/Feedback.jsx'
 import { Input, Textarea } from '../../components/common/FormControls.jsx'
-import { Modal } from '../../components/common/Overlays.jsx'
+import { ConfirmDialog, Modal } from '../../components/common/Overlays.jsx'
 import Price from '../../components/storefront/Price.jsx'
-import {
-  categoryIndexOf,
-  categoryPath,
-  inventoryRows,
-  stockHistory,
-  reservedUnits,
-  stockStatus,
-  useOrders,
-} from '../../data/mock-admin.js'
-import {
-  adjustStock,
-  flattenTree,
-  isActive,
-  productName,
-  setStockThreshold,
-  useCatalog,
-} from '../../data/mock-store.js'
+import { categoryPath } from '../../data/mock-admin.js'
+import { flattenTree, isActive, productName, showToast, useCatalog } from '../../data/mock-store.js'
+import { LOW_STOCK_THRESHOLD_MAX } from '../../../shared/limits.js'
 import { effectivePriceCents } from '../../utils/catalog.js'
 
-// Categories and Brands are PostgreSQL-backed. Products and Inventory remain
-// mocked until their own gates and only consume those real reference lists.
+// Categories, Brands, Products and Inventory are PostgreSQL-backed.
 
 const WHOLE = /^\d+$/
 const categoryOptions = (categories) => [
   { value: '', label: 'All categories' },
   ...flattenTree(categories).map(({ node }) => ({ value: node.slug, label: categoryPath(categories, node.slug) })),
 ]
-const inCategory = (categories, category) => (product) =>
-  !category || categoryIndexOf(categories).get(category)?.slugs.has(product.category)
 const activeStatus = (item) => (isActive(item) ? 'active' : 'archived')
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`
 
@@ -1476,6 +1460,9 @@ export function BrandsPage() {
 }
 
 // Inventory ------------------------------------------------------------------------------
+// PostgreSQL-backed (Step 4F): one row per active Variant (SKU). On hand is the
+// one stock; Reserved (pending and confirmed orders) and Available are derived
+// by the server and only shown here.
 
 /** Adjust inventory's reasons, in its Reason list. */
 const ADJUST_REASONS = [
@@ -1485,18 +1472,17 @@ const ADJUST_REASONS = [
   { value: 'correction', label: 'Inventory correction' },
   { value: 'other', label: 'Other' },
 ]
+const REASON_LABELS = Object.fromEntries(ADJUST_REASONS.map(({ value, label }) => [value, label]))
 
-/** What moved stock, as history names it: Adjust's reasons (the product editor's Stock field logs a correction), then older ones. */
-const REASONS = {
-  ...Object.fromEntries(ADJUST_REASONS.map(({ value, label }) => [value, label])),
-  adjustment: 'Stock adjustment',
-  manual: 'Manual correction',
-  restock: 'Restock',
-  'sale-correction': 'Sale correction',
-  returned: 'Returned',
+/** What moved stock, as history names it: Adjust's reason, the product editor, or (Step 5) an order. */
+function movementLabel(movement) {
+  if (movement.source === 'product_editor') return 'Product editor'
+  if (movement.reason === 'order_dispatch') return movement.orderNumber ? `Order #${String(movement.orderNumber).padStart(3, '0')} out for delivery` : 'Order out for delivery'
+  if (movement.reason === 'delivery_failed_return') return 'Returned after a failed delivery'
+  return REASON_LABELS[movement.reason] ?? 'Stock change'
 }
-const reasonLabel = (value) => REASONS[value] ?? value
 const signed = (change) => (change > 0 ? `+${change}` : `−${Math.abs(change)}`)
+const variantLabel = (row) => (row.options ? `${productName({ name: row.productName })} / ${row.options}` : productName({ name: row.productName }))
 
 /** Focuses `id` once its modal has opened (it focuses its Close button first). */
 function useFocusOnOpen(id, open = true) {
@@ -1513,51 +1499,59 @@ function VariantFacts({ row, children }) {
     <dl className="order-facts admin-adjust__facts">
       <div>
         <dt>Product</dt>
-        <dd>{productName(row.product)}</dd>
+        <dd>{productName({ name: row.productName })}</dd>
       </div>
       <div>
         <dt>Option</dt>
-        <dd>{row.options}</dd>
+        <dd>{row.options || 'One option'}</dd>
       </div>
       <div>
         <dt>SKU</dt>
-        <dd>{row.sku}</dd>
+        <dd>{row.sku || '—'}</dd>
       </div>
       <div>
-        <dt>Current stock</dt>
-        <dd>{row.stock}</dd>
+        <dt>Available</dt>
+        <dd>{row.available}</dd>
       </div>
       {children}
     </dl>
   )
 }
 
+const problem = (error, fallback) => (error instanceof ApiError && error.status < 500 ? error.message : fallback)
+
 /**
- * One variant's explicit low-stock threshold. Without one the variant is
- * never Low stock (no default is assumed); Remove threshold returns it there.
- * Saving or removing closes the panel; the toast confirms.
+ * One variant's explicit low-stock threshold: blank for none (never Low
+ * stock), or a whole number from 0. No default is ever assumed. Saving or
+ * removing closes the panel; the toast confirms.
  */
-function ThresholdForm({ row, onDone }) {
+function ThresholdForm({ row, onSaved, setBusy, busy }) {
   const [value, setValue] = useState(row.threshold == null ? '' : String(row.threshold))
   const [error, setError] = useState('')
   useFocusOnOpen('threshold-value')
   const text = value.trim()
-  const valid = WHOLE.test(text) && Number(text) >= 1 && Number(text) <= 999
+  const valid = text === '' || (WHOLE.test(text) && Number(text) <= LOW_STOCK_THRESHOLD_MAX)
+  const preview = valid ? (text === '' ? null : Number(text)) : row.threshold
+
+  async function save(threshold) {
+    setBusy(true)
+    try {
+      onSaved(await setInventoryThreshold(row.variantId, threshold), threshold == null ? 'Threshold removed.' : 'Threshold updated.')
+    } catch (failure) {
+      setError(problem(failure, 'The threshold couldn’t be saved. Try again.'))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   function submit(event) {
     event.preventDefault()
     if (!valid) {
-      setError(`Enter a whole number from 1 to 999${row.threshold == null ? '' : ', or remove the threshold'}.`)
+      setError(`Enter a whole number from 0 to ${LOW_STOCK_THRESHOLD_MAX}, or leave it blank for no threshold.`)
       document.getElementById('threshold-value')?.focus()
       return
     }
-    setStockThreshold(row.product.id, row.variant.id, Number(text))
-    onDone()
-  }
-
-  function remove() {
-    setStockThreshold(row.product.id, row.variant.id, null)
-    onDone()
+    save(preview)
   }
 
   return (
@@ -1575,19 +1569,18 @@ function ThresholdForm({ row, onDone }) {
         inputMode="numeric"
         maxLength={3}
         error={error}
-        helperText="Shows Low stock at or below this number while any are left. With no threshold, this variant never shows Low stock."
+        helperText="Low stock at or below this many available while any are left. Leave blank for no threshold: this variant then never shows Low stock."
         onChange={(event) => {
           setValue(event.target.value)
           setError('')
         }}
-        required
       />
       <p className="admin-adjust__result" aria-live="polite">
-        Status with this threshold: <StatusBadge status={stockStatus(row.stock, valid ? Number(text) : row.threshold)} />
+        Status with this threshold: <StatusBadge status={stockStatus(row.available, preview)} />
       </p>
       {row.threshold != null && (
         <div>
-          <Button variant="secondary" className="button--compact" onClick={remove}>
+          <Button variant="secondary" className="button--compact" disabled={busy} onClick={() => save(null)}>
             <Icon name="close" size={16} />
             Remove threshold
           </Button>
@@ -1597,73 +1590,100 @@ function ThresholdForm({ row, onDone }) {
   )
 }
 
-/** Read-only: this session's movements above the mock's sample entries, newest first. */
-function StockHistory({ row, stockLog }) {
-  const entries = stockHistory(stockLog, row)
+/** Read-only movement history from the server, newest first. */
+function StockHistory({ row }) {
+  const [state, setState] = useState({ status: 'loading', items: [], total: 0 })
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    let active = true
+    getStockMovements(row.variantId)
+      .then(({ items, pagination }) => active && setState({ status: 'ready', items, total: pagination.total }))
+      .catch(() => active && setState({ status: 'error', items: [], total: 0 }))
+    return () => { active = false }
+  }, [row.variantId, attempt])
+
   return (
     <div className="admin-fields">
       <VariantFacts row={row} />
-      {entries.length === 0 ? (
+      {state.status === 'loading' ? (
+        <p className="text-muted" role="status">Loading stock history…</p>
+      ) : state.status === 'error' ? (
+        <div>
+          <p role="alert">Stock history couldn’t be loaded.</p>
+          <Button className="button--compact" onClick={() => { setState({ status: 'loading', items: [], total: 0 }); setAttempt((n) => n + 1) }}>Try again</Button>
+        </div>
+      ) : state.items.length === 0 ? (
         <p className="text-muted">No stock movements recorded yet.</p>
       ) : (
         <ol className="admin-history" aria-label="Stock movements, newest first">
-          {entries.map((entry) => (
-            <li className="admin-history__item" key={`${entry.at}-${entry.from}-${entry.to}`}>
-              <span className="admin-history__reason">{reasonLabel(entry.reason)}</span>
-              <span className={`admin-history__change ${entry.change > 0 ? 'is-up' : 'is-down'}`}>
-                {signed(entry.change)}
-              </span>
+          {state.items.map((entry) => (
+            <li className="admin-history__item" key={entry.id}>
+              <span className="admin-history__reason">{movementLabel(entry)}</span>
+              <span className={`admin-history__change ${entry.change > 0 ? 'is-up' : 'is-down'}`}>{signed(entry.change)}</span>
               <span className="admin-history__meta">
-                <time dateTime={entry.at}>{formatWhen(entry.at)}</time> · Stock {entry.from} → {entry.to}
+                <time dateTime={entry.at}>{formatWhen(entry.at)}</time> · On hand after: {entry.stockAfter}
+                {entry.by && ` · ${entry.by}`}
                 {entry.note && ` · ${entry.note}`}
-                {entry.session && ' · This session'}
               </span>
             </li>
           ))}
         </ol>
       )}
-      <p className="admin-hint">
-        Mock history: older entries are sample data, and changes made this session are added at the top. The full
-        audit log arrives with the backend.
-      </p>
+      {state.total > state.items.length && (
+        <p className="admin-hint">Showing the latest {state.items.length} of {state.total} movements.</p>
+      )}
     </div>
   )
 }
 
-/** "Luna Shoulder Bag / Rose", or the product's name when it has no options: what the Adjust title names. */
-const variantName = (row) =>
-  Object.keys(row.variant.options).length ? `${productName(row.product)} / ${row.options}` : productName(row.product)
-
 /**
  * Adjust inventory (after Cosmic Beauty), in this one dialog: the variant's
- * On hand and Reserved, a signed quantity change, its reason (Admin's own
- * list, never the browser's) and an optional note. Apply adjustment changes
- * the one shared stock (never below zero: refused, not clamped), logs it in
- * the variant's history (the note only when written) and closes; the toast
- * confirms.
+ * On hand, Reserved and Available, a signed quantity change, its reason
+ * (Admin's own list, never the browser's) and an optional note. The server
+ * applies it (never below zero: refused, not clamped) and logs it in the
+ * variant's history. Lowering On hand below Reserved needs an explicit
+ * confirmation; nothing about the orders changes.
  */
-function AdjustStockForm({ row, reserved, onDone }) {
+function AdjustStockForm({ row, onSaved, setBusy, busy }) {
   const [change, setChange] = useState('')
   const [reason, setReason] = useState('')
   const [note, setNote] = useState('')
   const [errors, setErrors] = useState({})
+  const [shortage, setShortage] = useState(null)
+  const onHand = row.onHand ?? 0
   const parsed = /^[+-]?\d+$/.test(change.trim()) ? Number(change.trim()) : null
-  const result = parsed === null ? null : row.stock + parsed
+  const result = parsed === null ? null : onHand + parsed
   useFocusOnOpen('adjust-change')
+
+  async function apply(acknowledgeStockBelowReserved) {
+    setBusy(true)
+    try {
+      const saved = await adjustInventory(row.variantId, { delta: parsed, reason, note: note.trim() || null, acknowledgeStockBelowReserved })
+      onSaved(saved, 'Stock adjusted.')
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.code === 'stock_below_reserved') setShortage(failure.details ?? { requestedOnHand: result, reserved: row.reserved })
+      else if (failure instanceof ApiError && failure.code === 'stock_below_zero') setErrors({ change: failure.message })
+      else setErrors({ form: problem(failure, 'The adjustment couldn’t be saved. Your entries are still here; try again.') })
+    } finally {
+      setBusy(false)
+    }
+  }
 
   function submit(event) {
     event.preventDefault()
+    if (busy) return
     const found = {}
     if (parsed === null || parsed === 0) found.change = 'Enter a whole number other than zero, like +5 or -2.'
-    else if (result < 0) found.change = `That would leave ${result}: stock cannot go below 0 (${row.stock} on hand).`
+    else if (result < 0) found.change = `That would leave ${result}: On hand cannot go below 0. At most ${onHand} can be removed.`
     if (!reason) found.reason = 'Choose a reason.'
     setErrors(found)
+    setShortage(null)
     const first = Object.keys(found)[0]
     if (first) {
       document.getElementById(`adjust-${first}`)?.focus()
       return
     }
-    if (adjustStock(row.product.id, row.variant.id, parsed, reason, note.trim() || undefined)) onDone()
+    apply(false)
   }
 
   return (
@@ -1671,11 +1691,15 @@ function AdjustStockForm({ row, reserved, onDone }) {
       <dl className="admin-adjust__stock">
         <div>
           <dt>On hand</dt>
-          <dd>{row.stock}</dd>
+          <dd>{row.onHand ?? 0}</dd>
         </div>
         <div>
           <dt>Reserved</dt>
-          <dd>{reserved}</dd>
+          <dd>{row.reserved}</dd>
+        </div>
+        <div>
+          <dt>Available</dt>
+          <dd>{row.available}</dd>
         </div>
       </dl>
       <Input
@@ -1689,12 +1713,13 @@ function AdjustStockForm({ row, reserved, onDone }) {
           result === null
             ? 'A positive number adds stock; a negative one deducts it.'
             : result < 0
-              ? `Resulting stock: ${result}. Stock cannot go below 0.`
-              : `Resulting stock: ${row.stock} → ${result}`
+              ? `Resulting On hand: ${result}. On hand cannot go below 0.`
+              : `Resulting On hand: ${onHand} → ${result}`
         }
         onChange={(event) => {
           setChange(event.target.value)
-          setErrors({ ...errors, change: '' })
+          setErrors({ ...errors, change: '', form: '' })
+          setShortage(null)
         }}
         required
       />
@@ -1724,6 +1749,22 @@ function AdjustStockForm({ row, reserved, onDone }) {
         helperText="Kept with this change in the variant’s stock history."
         onChange={(event) => setNote(event.target.value)}
       />
+      {errors.form && <p className="field__message field__message--error" role="alert">{errors.form}</p>}
+      {/* The Product editor's own below-Reserved confirmation, with the numbers. */}
+      <ConfirmDialog
+        open={Boolean(shortage)}
+        onCancel={() => setShortage(null)}
+        onConfirm={() => apply(true)}
+        title="Set stock below reserved quantity?"
+        message={
+          shortage
+            ? `This leaves ${shortage.requestedOnHand} on hand while ${shortage.reserved} ${shortage.reserved === 1 ? 'is' : 'are'} reserved by pending or confirmed orders. Orders will not be cancelled or changed, but some may not be fulfilled until stock is restored.`
+            : ''
+        }
+        confirmLabel="Apply below reserved"
+        danger
+        busy={busy}
+      />
     </form>
   )
 }
@@ -1732,71 +1773,106 @@ function AdjustStockForm({ row, reserved, onDone }) {
  * "Low or out of stock" first: Overview's Inventory alerts open on it
  * (?status=alerts); its Restock needed opens Out of stock.
  */
-const STOCK_FILTERS = {
-  alerts: { label: 'Low or out of stock', test: (row) => row.status !== 'in_stock' },
-  ...Object.fromEntries(
-    ['in_stock', 'low_stock', 'out_of_stock'].map((value) => [value, { label: STATUS[value].label, test: (row) => row.status === value }]),
-  ),
-}
-const stockOptions = (rows) => [
+const STOCK_FILTERS = [
+  { value: 'alerts', label: 'Low or out of stock', count: (counts) => counts.lowStock + counts.outOfStock },
+  { value: 'in_stock', label: STATUS.in_stock.label, count: (counts) => counts.inStock },
+  { value: 'low_stock', label: STATUS.low_stock.label, count: (counts) => counts.lowStock },
+  { value: 'out_of_stock', label: STATUS.out_of_stock.label, count: (counts) => counts.outOfStock },
+]
+const stockOptions = (counts) => [
   { value: '', label: 'All stock states' },
-  ...Object.entries(STOCK_FILTERS).map(([value, filter]) => ({
-    value,
-    label: `${filter.label} (${rows.filter(filter.test).length})`,
-  })),
+  ...STOCK_FILTERS.map((filter) => ({ value: filter.value, label: counts ? `${filter.label} (${filter.count(counts)})` : filter.label })),
 ]
 
 const PANELS = {
   threshold: { title: () => 'Low-stock threshold', form: 'threshold-form', submit: 'Save threshold' },
   history: { title: () => 'Stock history' },
-  adjust: { title: (row) => `Adjust inventory: ${variantName(row)}, SKU ${row.sku}`, form: 'adjust-form', submit: 'Apply adjustment' },
+  adjust: { title: (row) => `Adjust inventory: ${variantLabel(row)}${row.sku ? `, SKU ${row.sku}` : ''}`, form: 'adjust-form', submit: 'Apply adjustment' },
 }
+const EMPTY_RESULT = { items: [], pagination: { page: 1, pageSize: 10, total: 0, pages: 1 }, counts: null }
 
 /**
- * One row per variant (SKU). Its three-dot menu holds Threshold, History and
- * Adjust, each in a focused modal. Search, category and status sit in the
+ * One row per variant (SKU), from the server: search, category, stock state
+ * and page are all applied there. Its three-dot menu holds Threshold, History
+ * and Adjust, each in a focused modal. Search, category and status sit in the
  * address: Overview's alerts open ?status=alerts, an alert row ?q=<SKU>.
  */
 export function InventoryPage() {
-  const { products, categories, stockLog } = useCatalog()
-  const orders = useOrders()
+  const { categories } = useCatalog()
   const [query, setQuery] = useQueryParam('q')
   const [category, setCategory] = useQueryParam('category')
   const [status, setStatus] = useQueryParam('status')
-  // { kind, id (the variant row) }: a successful save closes it.
+  const [page, setPage] = useState(1)
+  const [retry, setRetry] = useState(0)
+  const [result, setResult] = useState(EMPTY_RESULT)
+  const requestKey = `${page}|${query}|${category}|${status}|${retry}`
+  const [load, setLoad] = useState({ key: '', status: 'loading' })
+  const loadState = load.key === requestKey ? load.status : 'loading'
+  // { kind, row }: a successful save closes it and reloads the list.
   const [panel, setPanel] = useState(null)
+  const [busy, setBusy] = useState(false)
+  // The variant whose panel just closed: its actions button takes focus back
+  // (after a save, once the list has reloaded). Set by close/save, not render.
+  const returnFocus = useRef(null)
 
-  const rows = inventoryRows(products)
-  // Every word typed must appear in the product, option or SKU ("ivory 38", "luna rose").
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
-  const results = rows.filter(
-    (row) =>
-      inCategory(categories, category)(row.product) &&
-      (!STOCK_FILTERS[status] || STOCK_FILTERS[status].test(row)) &&
-      words.every((word) => `${productName(row.product)} ${row.options} ${row.sku}`.toLowerCase().includes(word)),
-  )
-  const paged = usePaged(results, `${query}|${category}|${status}`)
+  useEffect(() => {
+    const controller = new AbortController()
+    getInventory({ page, pageSize: 10, search: query, category, status }, { signal: controller.signal })
+      .then((value) => { setResult(value); setLoad({ key: requestKey, status: 'ready' }) })
+      .catch(() => !controller.signal.aborted && setLoad({ key: requestKey, status: 'error' }))
+    return () => controller.abort()
+  }, [page, query, category, status, retry, requestKey])
+
+  const filter = (setter) => (value) => { setPage(1); setter(value) }
+  const paged = {
+    ...result.pagination,
+    from: result.pagination.total ? (result.pagination.page - 1) * result.pagination.pageSize + 1 : 0,
+    to: Math.min(result.pagination.page * result.pagination.pageSize, result.pagination.total),
+    setPage,
+  }
   const shown = panel && PANELS[panel.kind]
-  const row = panel && rows.find((item) => item.id === panel.id)
-  const close = () => setPanel(null)
+  const row = panel?.row
+  // Runs after the Modal's own focus return (child effects first), so it wins.
+  // A row the filters no longer show hands focus to the table instead.
+  useEffect(() => {
+    if (panel || !returnFocus.current || loadState !== 'ready') return
+    const target = document.querySelector(`tr[data-variant="${returnFocus.current}"] .is-action button`) ?? document.querySelector('.admin-table-scroll')
+    target?.focus()
+    returnFocus.current = null
+  }, [panel, loadState])
+  function close() {
+    if (busy) return
+    returnFocus.current = panel?.row.variantId ?? null
+    setPanel(null)
+  }
+  function saved(_item, message) {
+    returnFocus.current = panel.row.variantId
+    setPanel(null)
+    showToast(message)
+    setRetry((value) => value + 1)
+  }
 
   return (
     <div className="admin-page">
       <PageHeading
         title="Inventory"
-        description="Stock on hand for every option a shopper can choose. A variant counts as Low stock only once it has an explicitly saved threshold."
+        description="Stock for every option a shopper can choose. On hand is what you hold, Reserved is held by pending and confirmed orders, Available is what can still sell. A variant counts as Low stock only once it has an explicitly saved threshold."
       />
 
       <Card>
         <div className="admin-filterbar">
-          <SearchField showLabel label="Search" placeholder="Product name, option or SKU" value={query} onChange={setQuery} />
-          <FilterSelect showLabel label="Category" value={category} onChange={setCategory} options={categoryOptions(categories)} />
-          <FilterSelect showLabel label="Stock" value={status} onChange={setStatus} options={stockOptions(rows)} />
+          <SearchField showLabel label="Search" placeholder="Product name, option or SKU" value={query} onChange={filter(setQuery)} />
+          <FilterSelect showLabel label="Category" value={category} onChange={filter(setCategory)} options={categoryOptions(categories)} />
+          <FilterSelect showLabel label="Stock" value={status} onChange={filter(setStatus)} options={stockOptions(result.counts)} />
         </div>
         <p className="admin-results" role="status">
-          {results.length === 0
-            ? 'No variants match these filters.'
-            : `${results.length} ${results.length === 1 ? 'variant' : 'variants'}, showing ${paged.from}–${paged.to}.`}
+          {loadState === 'loading'
+            ? 'Loading inventory…'
+            : loadState === 'error'
+              ? ''
+              : result.pagination.total === 0
+                ? 'No variants match these filters.'
+                : `${result.pagination.total} ${result.pagination.total === 1 ? 'variant' : 'variants'}, showing ${paged.from}–${paged.to}.`}
         </p>
 
         <TableScroll label="Inventory">
@@ -1805,48 +1881,50 @@ export function InventoryPage() {
             <thead>
               <tr>
                 <th scope="col">Product / Variant / SKU</th>
-                <th scope="col" className="is-num">
-                  On hand
-                </th>
-                <th scope="col" className="is-num">
-                  Threshold
-                </th>
+                <th scope="col" className="is-num">On hand</th>
+                <th scope="col" className="is-num">Reserved</th>
+                <th scope="col" className="is-num">Available</th>
+                <th scope="col" className="is-num">Threshold</th>
                 <th scope="col">State</th>
-                <th scope="col" className="is-action">
-                  Actions
-                </th>
+                <th scope="col" className="is-action">Actions</th>
               </tr>
             </thead>
             <tbody>
-              {paged.rows.length === 0 ? (
-                <EmptyRow colSpan={5}>No stock matches these filters.</EmptyRow>
+              {loadState === 'loading' ? (
+                <tr><td colSpan={7}><Skeleton variant="block" /></td></tr>
+              ) : loadState === 'error' ? (
+                <tr><td className="admin-table__empty" colSpan={7}><p role="alert">Inventory couldn’t be loaded.</p><Button className="button--compact" onClick={() => setRetry((value) => value + 1)}>Try again</Button></td></tr>
+              ) : result.items.length === 0 ? (
+                <EmptyRow colSpan={7}>No stock matches these filters.</EmptyRow>
               ) : (
-                paged.rows.map((row) => (
-                  <tr key={row.id}>
+                result.items.map((item) => (
+                  <tr key={item.variantId} data-variant={item.variantId}>
                     <th scope="row">
                       <span className="admin-item">
-                        <Thumb image={row.product.images?.[0]} />
+                        <Thumb image={item.image ? { src: item.image.url } : null} />
                         <span className="admin-item__text">
-                          <span className="admin-item__name">{productName(row.product)}</span>
-                          <span className="admin-item__meta">{row.options}</span>
+                          <span className="admin-item__name">{productName({ name: item.productName })}</span>
+                          {item.options && <span className="admin-item__meta">{item.options}</span>}
                           <span className="admin-item__meta">
-                            SKU <span className="admin-sku">{row.sku}</span>
+                            SKU <span className="admin-sku">{item.sku || '—'}</span>
                           </span>
                         </span>
                       </span>
                     </th>
-                    <td className="is-num">{row.stock}</td>
-                    <td className="is-num">{row.threshold ?? <span className="text-muted">Not set</span>}</td>
+                    <td className="is-num">{item.onHand ?? <span className="text-muted">Not entered</span>}</td>
+                    <td className="is-num">{item.reserved}</td>
+                    <td className="is-num">{item.available}</td>
+                    <td className="is-num">{item.threshold ?? <span className="text-muted">Not set</span>}</td>
                     <td>
-                      <StatusBadge status={row.status} />
+                      <StatusBadge status={item.stockState} />
                     </td>
                     <td className="is-action">
                       <RowMenu
-                        label={`Actions for ${productName(row.product)}, ${row.options}`}
+                        label={`Actions for ${variantLabel(item)}`}
                         items={[
-                          { label: 'Threshold', icon: 'threshold', onSelect: () => setPanel({ kind: 'threshold', id: row.id }) },
-                          { label: 'History', icon: 'history', onSelect: () => setPanel({ kind: 'history', id: row.id }) },
-                          { label: 'Adjust', icon: 'adjust', onSelect: () => setPanel({ kind: 'adjust', id: row.id }) },
+                          { label: 'Threshold', icon: 'threshold', onSelect: () => setPanel({ kind: 'threshold', row: item }) },
+                          { label: 'History', icon: 'history', onSelect: () => setPanel({ kind: 'history', row: item }) },
+                          { label: 'Adjust', icon: 'adjust', onSelect: () => setPanel({ kind: 'adjust', row: item }) },
                         ]}
                       />
                     </td>
@@ -1867,10 +1945,10 @@ export function InventoryPage() {
         actions={
           shown?.form ? (
             <>
-              <Button variant="secondary" onClick={close}>
+              <Button variant="secondary" onClick={close} disabled={busy}>
                 Cancel
               </Button>
-              <Button type="submit" form={shown.form}>
+              <Button type="submit" form={shown.form} loading={busy} loadingText="Saving…">
                 {shown.submit}
               </Button>
             </>
@@ -1881,9 +1959,9 @@ export function InventoryPage() {
           )
         }
       >
-        {row && panel.kind === 'threshold' && <ThresholdForm key={row.id} row={row} onDone={close} />}
-        {row && panel.kind === 'history' && <StockHistory row={row} stockLog={stockLog} />}
-        {row && panel.kind === 'adjust' && <AdjustStockForm key={row.id} row={row} reserved={reservedUnits(orders, row.id)} onDone={close} />}
+        {row && panel.kind === 'threshold' && <ThresholdForm key={row.variantId} row={row} onSaved={saved} setBusy={setBusy} busy={busy} />}
+        {row && panel.kind === 'history' && <StockHistory key={row.variantId} row={row} />}
+        {row && panel.kind === 'adjust' && <AdjustStockForm key={row.variantId} row={row} onSaved={saved} setBusy={setBusy} busy={busy} />}
       </Modal>
     </div>
   )

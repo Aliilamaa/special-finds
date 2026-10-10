@@ -7,8 +7,9 @@ import {
   productListFacts,
   productOrderCount,
 } from '../repositories/productRepository.js'
+import { insertStockMovement } from '../repositories/inventoryRepository.js'
 import { HttpError } from '../utils/http-error.js'
-import { availableQuantity, stockState, variantPrice } from '../domain/product.js'
+import { availableQuantity, needsBelowReservedAcknowledgement, stockMovement, stockState, variantPrice } from '../domain/product.js'
 
 const notFound = () => new HttpError(404, 'product_not_found', 'Product not found.')
 const conflict = (code, message, fields) => new HttpError(409, code, message, fields ? { fields } : undefined)
@@ -173,6 +174,12 @@ async function reconcileOptions(db, productId, options) {
   return valueKeyTo
 }
 
+/** The Product Editor's stock movement: a correction from the editor, as it has always been logged. */
+const editorMovement = (current, next) => {
+  const { change, after } = stockMovement(current, next)
+  return { change, after, reason: 'correction', source: 'product_editor' }
+}
+
 function cartesian(groups) {
   return groups.reduce((rows, values) => rows.flatMap((row) => values.map((value) => [...row, value])), [[]])
 }
@@ -203,7 +210,17 @@ async function reconcileVariants(db, productId, variants, valueKeyTo, mediaKeyTo
   for (const variant of [...resolved, ...inactive]) {
     if (variant.id && !byId.has(variant.id)) throw invalid({ variants: 'Variant does not belong to this Product.' })
     const existing = (variant.id && byId.get(variant.id)) || byCombination.get(variant.combination)
-    if (existing && Number(variant.onHand ?? 0) < Number(existing.reserved) && !acknowledge) throw conflict('stock_below_reserved', 'On hand stock is below the quantity reserved by orders.', { variants: 'Acknowledge stock below reserved before saving.' })
+    // A saved Variant's stock comes with the value the editor loaded
+    // (expectedOnHand): left as loaded, the current stock stands, so an
+    // Inventory change made meanwhile is kept; changed, it applies only if no
+    // one changed the stock first. A threshold the editor leaves out stays.
+    let onHand = variant.onHand
+    if (existing && variant.id && variant.expectedOnHand !== undefined) {
+      if (onHand === variant.expectedOnHand) onHand = existing.stock
+      else if (existing.stock !== variant.expectedOnHand) throw conflict('stock_changed', 'Stock changed since this Product was opened.', { variants: `Stock${variant.sku ? ` for ${variant.sku}` : ''} is now ${existing.stock ?? 0} on hand: it changed after this product was opened. Reload, then enter the stock again.` })
+    }
+    const threshold = variant.threshold === undefined ? (existing?.low_stock_threshold ?? null) : variant.threshold
+    if (existing && needsBelowReservedAcknowledgement(existing.stock, onHand ?? 0, existing.reserved) && !acknowledge) throw conflict('stock_below_reserved', 'On hand stock is below the quantity reserved by orders.', { variants: 'Acknowledge stock below reserved before saving.' })
     const mediaId = variant.mediaKey == null ? null : mediaKeyToId.get(variant.mediaKey)
     if (variant.mediaKey != null && !mediaId) throw invalid({ variants: 'Variant image must be an active image from this Product.' })
     const activeMedia = variant.mediaKey == null ? null : await db.query('SELECT id FROM product_media WHERE product_id=$1 AND id=$2 AND archived_at IS NULL', [productId, mediaId])
@@ -211,10 +228,12 @@ async function reconcileVariants(db, productId, variants, valueKeyTo, mediaKeyTo
     let variantId
     if (existing) {
       variantId = String(existing.id)
-      await db.query(`UPDATE product_variants SET combination_key=$3,sku=$4,price_cents=$5,sale_price_cents=$6,stock=$7,low_stock_threshold=$8,media_id=$9,is_active=$10 WHERE product_id=$1 AND id=$2`, [productId, variantId, variant.combination, variant.sku, variant.priceOverrideCents, variant.salePriceOverrideCents, variant.onHand, variant.threshold, mediaId, variant.isActive])
-      if (variant.onHand != null && variant.onHand !== existing.stock && variant.onHand - (existing.stock ?? 0) !== 0) await db.query(`INSERT INTO stock_movements (variant_id,quantity_change,stock_after,reason,source,admin_id) VALUES ($1,$2,$3,'correction','product_editor',$4)`, [variantId, variant.onHand - (existing.stock ?? 0), variant.onHand, adminId])
+      await db.query(`UPDATE product_variants SET combination_key=$3,sku=$4,price_cents=$5,sale_price_cents=$6,stock=$7,low_stock_threshold=$8,media_id=$9,is_active=$10 WHERE product_id=$1 AND id=$2`, [productId, variantId, variant.combination, variant.sku, variant.priceOverrideCents, variant.salePriceOverrideCents, onHand, threshold, mediaId, variant.isActive])
+      if (onHand != null && onHand - (existing.stock ?? 0) !== 0) await insertStockMovement(db, { variantId, ...editorMovement(existing.stock, onHand), adminId })
     } else {
-      variantId = String((await db.query(`INSERT INTO product_variants (product_id,combination_key,sku,price_cents,sale_price_cents,stock,low_stock_threshold,media_id,is_active) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, [productId, variant.combination, variant.sku, variant.priceOverrideCents, variant.salePriceOverrideCents, variant.onHand, variant.threshold, mediaId, variant.isActive])).rows[0].id)
+      variantId = String((await db.query(`INSERT INTO product_variants (product_id,combination_key,sku,price_cents,sale_price_cents,stock,low_stock_threshold,media_id,is_active) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, [productId, variant.combination, variant.sku, variant.priceOverrideCents, variant.salePriceOverrideCents, onHand, threshold, mediaId, variant.isActive])).rows[0].id)
+      // A new variant's entered stock is history too: the same editor correction, from nothing.
+      if (onHand > 0) await insertStockMovement(db, { variantId, ...editorMovement(null, onHand), adminId })
     }
     kept.push(variantId)
     await db.query('DELETE FROM variant_option_values WHERE variant_id=$1', [variantId])

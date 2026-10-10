@@ -3,7 +3,7 @@ import { API_PREFIX } from '../shared/vocabulary.js'
 import { errorHandler, notFound } from './middleware/errors.js'
 import { createRequireAdmin } from './middleware/require-admin.js'
 import { requestId } from './middleware/request-id.js'
-import { securityHeaders } from './middleware/security.js'
+import { jsonBody, securityHeaders } from './middleware/security.js'
 import { requireSameOrigin } from './middleware/origin.js'
 import { createLoginRateLimiter } from './rate-limit/login.js'
 import { createAdminRouter } from './routes/admin.js'
@@ -15,6 +15,7 @@ import { sessionCookie } from './security/session.js'
 import { createAuthService } from './services/authService.js'
 import { createBrandService } from './services/brandService.js'
 import { createCategoryService } from './services/categoryService.js'
+import { createInventoryService } from './services/inventoryService.js'
 import { createMediaService } from './services/mediaService.js'
 import { createProductService } from './services/productService.js'
 import { createStoreDetailsService } from './services/storeDetailsService.js'
@@ -44,6 +45,7 @@ export function createApp({
   const mediaBaseUrl = config.mediaBaseUrl ?? '/media'
   const mediaService = createMediaService({ db, storage: activeMediaStorage, baseUrl: config.mediaBaseUrl ?? '/media', logger })
   const productService = createProductService({ db, baseUrl: mediaBaseUrl })
+  const inventoryService = createInventoryService({ db, baseUrl: mediaBaseUrl })
   const brandService = createBrandService({ db, storage: activeMediaStorage, baseUrl: mediaBaseUrl })
   const categoryService = createCategoryService({ db, storage: activeMediaStorage, baseUrl: mediaBaseUrl })
   const storeDetailsService = createStoreDetailsService(db)
@@ -53,8 +55,8 @@ export function createApp({
   const cookie = sessionCookie(config)
   const requireAdmin = createRequireAdmin({ authService, cookie })
   app.use(`${API_PREFIX}/health`, createHealthRouter({ db }))
-  app.use(`${API_PREFIX}/auth`, express.json({ limit: '100kb', strict: true }), createAuthRouter({ authService, cookie, rateLimiter: authRateLimiter }))
-  app.use(`${API_PREFIX}/admin`, createAdminRouter({ requireAdmin, brandService, categoryService, mediaService, productService, storeDetailsService, websiteContentService }))
+  app.use(`${API_PREFIX}/auth`, jsonBody(), createAuthRouter({ authService, cookie, rateLimiter: authRateLimiter }))
+  app.use(`${API_PREFIX}/admin`, createAdminRouter({ requireAdmin, brandService, categoryService, inventoryService, mediaService, productService, storeDetailsService, websiteContentService }))
   app.use(`${API_PREFIX}/storefront`, createStorefrontRouter({ service: storefrontService, productService: storefrontProductService }))
   app.use(config.mediaBaseUrl ?? '/media', createPublicMediaRouter({ service: mediaService, storage: activeMediaStorage }))
   app.use(notFound)

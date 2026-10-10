@@ -6,3 +6,5 @@ export const LIVE_VARIANTS_PER_PRODUCT = 200
 export const ORDER_LINES_MAX = 50
 export const LOW_STOCK_THRESHOLD_MAX = 999
 export const ADMIN_PAGE_SIZE = 10
+/** Largest On hand a variant can hold, so no adjustment can overflow the stock column. */
+export const STOCK_ON_HAND_MAX = 1_000_000
