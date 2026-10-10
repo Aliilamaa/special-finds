@@ -11,6 +11,7 @@ export const trackOrder = (body) => apiRequest('/storefront/track-order', { meth
 
 export const getOrders = (filters = {}, { signal } = {}) => apiRequest(`/admin/orders?${query(filters)}`, { signal })
 export const getOrder = (id, { signal } = {}) => apiRequest(`/admin/orders/${id}`, { signal }).then(({ order }) => order)
+export const getOrderEmails = (id, { signal } = {}) => apiRequest(`/admin/orders/${id}/emails`, { signal }).then(({ emails }) => emails)
 export const runOrderAction = (id, action) => apiRequest(`/admin/orders/${id}/${action}`, { method: 'POST', body: {} }).then(({ order }) => order)
 export const markWhishPaid = (id, publicId) => apiRequest(`/admin/orders/${id}/mark-whish-paid`, { method: 'POST', body: { publicId } }).then(({ order }) => order)
 

@@ -7,6 +7,7 @@ export async function resetTestDatabase(pool) {
     TRUNCATE TABLE
       admin_sessions,
       stock_movements,
+      email_outbox,
       admin_notifications,
       payment_transactions,
       order_status_history,

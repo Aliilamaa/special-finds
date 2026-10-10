@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import pg from 'pg'
@@ -10,6 +10,54 @@ import { MigrationError, runMigrations } from '../db/migrate.js'
 
 const { Pool } = pg
 const silent = { info() {}, error() {} }
+
+test('all migrations build a clean schema including the Order email outbox', async () => {
+  const config = loadConfig(process.env)
+  const control = new Pool({ connectionString: config.databaseUrl })
+  const schema = `migration_clean_${process.pid}`
+  await assertTestDatabase(control)
+  await control.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
+  await control.query(`CREATE SCHEMA ${schema}`)
+  const isolated = new Pool({ connectionString: config.databaseUrl, options: `-c search_path=${schema}` })
+  try {
+    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 12)
+    const state = (await isolated.query(
+      "SELECT to_regclass('email_outbox') AS outbox,(SELECT count(*)::int FROM schema_migrations) AS migrations",
+    )).rows[0]
+    assert.equal(state.outbox, 'email_outbox')
+    assert.equal(state.migrations, 12)
+    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 0)
+  } finally {
+    await isolated.end()
+    await control.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
+    await control.end()
+  }
+})
+
+test('migration 012 upgrades a schema already at 011 and then applies nothing more', async () => {
+  const config = loadConfig(process.env)
+  const control = new Pool({ connectionString: config.databaseUrl })
+  const schema = `migration_upgrade_${process.pid}`
+  const source = new URL('../db/migrations/', import.meta.url)
+  const upTo011 = await mkdtemp(path.join(os.tmpdir(), 'sf-migrations-'))
+  await assertTestDatabase(control)
+  await control.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
+  await control.query(`CREATE SCHEMA ${schema}`)
+  const isolated = new Pool({ connectionString: config.databaseUrl, options: `-c search_path=${schema}` })
+  try {
+    for (const name of (await readdir(source)).filter((file) => file < '012')) await copyFile(new URL(name, source), path.join(upTo011, name))
+    assert.equal(await runMigrations({ pool: isolated, directory: upTo011, logger: silent }), 11)
+    assert.equal((await isolated.query("SELECT to_regclass('email_outbox') AS outbox")).rows[0].outbox, null)
+    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 1)
+    assert.equal((await isolated.query("SELECT to_regclass('email_outbox') AS outbox")).rows[0].outbox, 'email_outbox')
+    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 0)
+  } finally {
+    await isolated.end()
+    await control.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
+    await control.end()
+    await rm(upTo011, { recursive: true, force: true })
+  }
+})
 
 test('migration runner refuses an edited applied migration in an isolated test schema', async () => {
   const config = loadConfig(process.env)

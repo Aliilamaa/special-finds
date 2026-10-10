@@ -7,6 +7,7 @@ import {
   deleteNotification,
   getNotifications,
   getOrder,
+  getOrderEmails,
   getOrders,
   getOverview,
   getRevenue,
@@ -46,6 +47,7 @@ test('Order API helpers use the public and protected contracts with exact mutati
     if (url.includes('/finance/revenue')) return json({ current: { revenueCents: 0 } })
     if (url.endsWith('/overview')) return json({ orderCounts: {} })
     if (url.endsWith('/notifications')) return json({ items: [], unreadCount: 0 })
+    if (url.endsWith('/orders/7/emails')) return json({ emails: [{ type: 'customer_order_acknowledgment', status: 'pending' }] })
     if (url.match(/\/orders\/7(?:\/|$)/)) return json({ order: { id: '7' } })
     return json({ items: [], pagination: {}, counts: {} })
   }
@@ -53,20 +55,20 @@ test('Order API helpers use the public and protected contracts with exact mutati
   assert.equal((await placeOrder(body)).reference, 'SF-ABC234')
   assert.equal((await trackOrder({ trackingId: 'SF-ABC234', phone: '03 123 456' })).reference, 'SF-ABC234')
   await getOrders({ page: 2, search: 'SF-ABC234', status: '', period: '7' })
-  await getOrder('7'); await runOrderAction('7', 'confirm'); await markWhishPaid('7', 'WH-1')
+  await getOrder('7'); await getOrderEmails('7'); await runOrderAction('7', 'confirm'); await markWhishPaid('7', 'WH-1')
   await getTransactions({ page: 1, status: 'reversed' }); await getRevenue(30); await getOverview(); await getNotifications()
   await setNotificationRead('9', true); await markAllNotificationsRead(); await deleteNotification('9')
   assert.deepEqual(calls.map(({ method, url }) => `${method} ${url}`), [
     'POST /api/v1/storefront/orders', 'POST /api/v1/storefront/track-order',
     'GET /api/v1/admin/orders?page=2&search=SF-ABC234&period=7', 'GET /api/v1/admin/orders/7',
-    'POST /api/v1/admin/orders/7/confirm', 'POST /api/v1/admin/orders/7/mark-whish-paid',
+    'GET /api/v1/admin/orders/7/emails', 'POST /api/v1/admin/orders/7/confirm', 'POST /api/v1/admin/orders/7/mark-whish-paid',
     'GET /api/v1/admin/finance/transactions?page=1&status=reversed', 'GET /api/v1/admin/finance/revenue?days=30',
     'GET /api/v1/admin/overview', 'GET /api/v1/admin/notifications', 'PATCH /api/v1/admin/notifications/9',
     'PATCH /api/v1/admin/notifications/read-all', 'DELETE /api/v1/admin/notifications/9',
   ])
   assert.deepEqual(calls[0].body, body)
-  assert.deepEqual(calls[5].body, { publicId: 'WH-1' })
-  assert.deepEqual(calls[10].body, { read: true })
+  assert.deepEqual(calls[6].body, { publicId: 'WH-1' })
+  assert.deepEqual(calls[11].body, { read: true })
 })
 
 test('checkout helpers keep COD-only totals, mandatory fields, real zones, and safe confirmation storage', () => {
@@ -142,13 +144,14 @@ test('checkout, confirmation and tracking UI use real APIs with pending, conflic
   assert.match(track, /await trackOrder\(\{ trackingId: values\.reference, phone: values\.phone \}\)/)
   assert.match(track, /catch \{[\s\S]*setNotFound\(true\)/)
   assert.doesNotMatch(track, /order\.(?:paymentStatus|paymentMethod|whishPublicId)|order\.contact\.email/)
+  assert.doesNotMatch(`${checkout}\n${track}`, /recipientMasked|lastFailure|email outbox|email status|attempts/i)
   assert.doesNotMatch(orderHelpers, /findOrder\(|useOrders|mock-admin/)
 })
 
 test('Admin Orders, finance and bell are server-backed with guarded actions and no mock fallback', async () => {
-  const [orders, finance, overview, layout, api, checkoutCss, adminCss] = await Promise.all([
+  const [orders, finance, overview, layout, api, checkoutCss, adminCss, adminHelpers] = await Promise.all([
     source('pages/admin/OrdersPage.jsx'), source('pages/admin/FinancePages.jsx'), source('pages/admin/OverviewPage.jsx'),
-    source('layouts/AdminLayout.jsx'), source('api/orders.js'), source('pages/storefront/checkout.css'), source('components/admin/admin.css'),
+    source('layouts/AdminLayout.jsx'), source('api/orders.js'), source('pages/storefront/checkout.css'), source('components/admin/admin.css'), source('components/admin/admin-helpers.js'),
   ])
   for (const text of [orders, finance, overview, layout, api]) assert.doesNotMatch(text, /mock-admin|useOrders|transactionsOf|revenueCents\(|useNotifications/)
   assert.match(orders, /shown\.allowedActions/)
@@ -157,9 +160,47 @@ test('Admin Orders, finance and bell are server-backed with guarded actions and 
   assert.match(orders, /dispatch_stock_shortage[\s\S]*Restore stock before dispatch/)
   assert.match(orders, /Whish Public ID/)
   assert.match(orders, /ConfirmDialog[\s\S]*Cancel order[\s\S]*delivery as failed/)
+  assert.match(orders, /getOrderEmails/)
+  assert.match(orders, /Customer acknowledgment/)
+  assert.match(orders, /Admin new-order email/)
+  assert.match(orders, /Not configured/)
+  assert.match(orders, /Email status unavailable/)
+  assert.match(orders, /StatusBadge status=\{email\.status\}/)
+  assert.match(orders, /email\.sentAt[\s\S]*formatDateTime\(email\.sentAt\)/)
+  for (const [status, label] of [['pending', 'Pending'], ['processing', 'Sending'], ['sent', 'Sent'], ['failed', 'Failed']]) assert.match(adminHelpers, new RegExp(`${status}: \\{ label: '${label}'`))
+  assert.match(orders, /getOrder\(selectedId[\s\S]*getOrderEmails\(selectedId/)
+  assert.match(orders, /getOrderEmails\(selectedId[\s\S]*setEmailDetail\(\{ status: 'error'/)
+  assert.doesNotMatch(orders, /Promise\.all\([\s\S]*getOrderEmails/)
+  assert.doesNotMatch(orders, /resend|providerMessageId|claimToken|leaseExpires/i)
   assert.match(finance, /getTransactions/); assert.match(finance, /getRevenue/); assert.match(finance, /amountCents/)
   assert.match(overview, /getOverview/)
   assert.match(layout, /getNotifications/); assert.match(layout, /markAllNotificationsRead/); assert.match(layout, /Notifications, \$\{unreadCount\} unread|unreadCount/)
   assert.match(checkoutCss, /@media \(max-width: 30rem\)/)
   assert.match(adminCss, /\.admin-table-scroll/)
+})
+
+test('Admin Order email delivery loads on its own, drops stale responses and keeps Order actions independent', async () => {
+  const [orders, adminCss, adminHelpers] = await Promise.all([source('pages/admin/OrdersPage.jsx'), source('components/admin/admin.css'), source('components/admin/admin-helpers.js')])
+  // Separate effect keyed by Order and retry; late or aborted responses never land, and closing/switching resets the section.
+  assert.match(orders, /useEffect\(\(\) => \{\s*if \(!selectedId\) return undefined\s*const controller = new AbortController\(\)\s*getOrderEmails\(selectedId/)
+  assert.match(orders, /getOrderEmails\(selectedId, \{ signal: controller\.signal \}\)\.then\(\(emails\) => !controller\.signal\.aborted && setEmailDetail\(\{ status: 'ready', id: selectedId, emails \}\)/)
+  assert.match(orders, /getOrder\(selectedId, \{ signal: controller\.signal \}\)\.then\(\(order\) => !controller\.signal\.aborted && setDetail/)
+  assert.match(orders, /return \(\) => \{ controller\.abort\(\); setEmailDetail\(\{ status: 'idle', emails: \[\] \}\) \}\s*\}, \[selectedId, emailAttempt\]\)/)
+  assert.match(orders, /emailDetail\.id === selectedId \? emailDetail : \{ status: 'loading', emails: \[\] \}/)
+  // Loading keeps both labelled rows; failure shows only the unavailable notice and a status-only retry.
+  assert.match(orders, /aria-busy=\{state\.status === 'loading'\}/)
+  assert.match(orders, /state\.status !== 'ready'\) return <span className="text-muted">Loading…<\/span>/)
+  assert.match(orders, /role="status">Email status unavailable<\/p><Button className="button--compact" variant="secondary" onClick=\{onRetry\}>Try again<\/Button>/)
+  assert.match(orders, /onEmailRetry=\{\(\) => setEmailAttempt\(\(n\) => n \+ 1\)\}/)
+  // Missing rows: Admin is a neutral configuration state, a missing customer row is never faked as Pending.
+  assert.match(orders, /<span className="text-muted">\{type === 'admin_new_order' \? 'Not configured' : 'Status unavailable'\}<\/span>/)
+  assert.match(orders, /if \(!byType\.has\(email\.type\)\) byType\.set\(email\.type, email\)/)
+  // Optional fields only when they carry information.
+  assert.match(orders, /\{email\.attempts > 0 && <span>Attempts: \{email\.attempts\}<\/span>\}\{email\.sentAt && <span>Sent \{formatDateTime\(email\.sentAt\)\}<\/span>\}\{email\.lastFailure && <span>\{email\.lastFailure\}<\/span>\}/)
+  assert.doesNotMatch(orders, /resend|send now|force send|providerMessageId|claimToken|leaseExpires/i)
+  for (const banned of ['Delivered', 'Opened', 'Bounced']) assert.doesNotMatch(adminHelpers, new RegExp(`label: '${banned}'`))
+  assert.match(adminHelpers, /pending: \{ label: 'Pending', tone: 'neutral' \}/)
+  // An Order action keeps the drawer on the acted Order (it used to drop the id and stick on "Loading Order…").
+  assert.match(orders, /setDetail\(\{ status: 'ready', id: selectedId, order \}\); setAsking\(null\)/)
+  assert.match(adminCss, /\.order-email \.order-facts > div \{\s*flex-direction: column;/)
 })

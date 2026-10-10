@@ -23,6 +23,11 @@ export const STATUS = {
   out_for_delivery: { label: 'Out for delivery', tone: 'success' },
   delivery_failed: { label: 'Delivery failed', tone: 'error' },
   cancelled: { label: 'Cancelled', tone: 'neutral' },
+  // Order email delivery.
+  pending: { label: 'Pending', tone: 'neutral' },
+  processing: { label: 'Sending', tone: 'info' },
+  sent: { label: 'Sent', tone: 'success' },
+  failed: { label: 'Failed', tone: 'error' },
   // Money, read from the order's status (never an order status of its own): out for delivery is paid,
   // a failed delivery reverses it.
   paid: { label: 'Paid', tone: 'success' },

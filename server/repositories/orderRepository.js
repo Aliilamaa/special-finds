@@ -67,7 +67,7 @@ export async function lockCheckoutVariants(db, variantIds) {
 }
 
 export async function findStoreDeliverySettings(db) {
-  return (await db.query('SELECT free_delivery, delivery_fee_inside_cents, delivery_fee_outside_cents FROM store_settings WHERE id=1')).rows[0]
+  return (await db.query('SELECT free_delivery, delivery_fee_inside_cents, delivery_fee_outside_cents, order_notification_email FROM store_settings WHERE id=1')).rows[0]
 }
 
 export async function insertOrder(db, values, trackingId) {

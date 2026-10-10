@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { withTransaction } from '../db/pool.js'
 import { variantPrice } from '../domain/product.js'
+import { enqueueOrderEmails, findOrderEmailStates } from '../repositories/emailOutboxRepository.js'
 import {
   changeVariantStock,
   deleteNotification,
@@ -38,6 +39,10 @@ const notFound = () => new HttpError(404, 'order_not_found', 'Order not found.')
 const trackedNotFound = () => new HttpError(404, 'order_not_found', 'We could not find an Order matching those details.')
 const number = (value) => Number(value)
 const iso = (value) => value?.toISOString?.() ?? value ?? null
+const maskedEmail = (email) => {
+  const separator = email.lastIndexOf('@')
+  return separator > 0 ? `${email[0]}***@${email.slice(separator + 1)}` : '***'
+}
 
 function trackingId() {
   const bytes = randomBytes(6)
@@ -183,13 +188,13 @@ function translate(error) {
   return error
 }
 
-export function createOrderService({ db, baseUrl = '/media' }) {
+export function createOrderService({ db, baseUrl = '/media', onEmailsEnqueued }) {
   return Object.freeze({
     async checkout(values) {
       try {
-        return await withTransaction(db, async (client) => {
+        const result = await withTransaction(db, async (client) => {
           const replay = await existingConfirmation(client, values.checkoutKey, values, baseUrl)
-          if (replay) return replay
+          if (replay) return { confirmation: replay, created: false }
 
           const productIds = [...new Set(values.lines.map(({ productId }) => productId))].sort((a, b) => BigInt(a) < BigInt(b) ? -1 : 1)
           const variantIds = [...new Set(values.lines.map(({ variantId }) => variantId))].sort((a, b) => BigInt(a) < BigInt(b) ? -1 : 1)
@@ -198,7 +203,7 @@ export function createOrderService({ db, baseUrl = '/media' }) {
 
           // A simultaneous retry of the same checkout waits on these same locks.
           const afterWait = await existingConfirmation(client, values.checkoutKey, values, baseUrl)
-          if (afterWait) return afterWait
+          if (afterWait) return { confirmation: afterWait, created: false }
           if (rows.length !== variantIds.length) throw new HttpError(409, 'item_unavailable', 'A cart item is no longer available. Please review your cart.')
 
           const byId = new Map(rows.map((row) => [String(row.variant_id), row]))
@@ -221,15 +226,30 @@ export function createOrderService({ db, baseUrl = '/media' }) {
             order = await insertOrder(client, { ...values, subtotalCents, deliveryFeeCents, totalCents }, trackingId())
             if (!order) {
               const duplicate = await existingConfirmation(client, values.checkoutKey, values, baseUrl)
-              if (duplicate) return duplicate
+              if (duplicate) return { confirmation: duplicate, created: false }
             }
           }
           if (!order) throw new Error('Unable to allocate a unique Order tracking ID.')
           for (let index = 0; index < lines.length; index += 1) await insertOrderItem(client, order.id, index + 1, lines[index])
           await insertStatusHistory(client, order.id, null, 'pending_confirmation')
           await insertOrderNotification(client, order.id)
-          return aggregate(client, order, baseUrl, { publicOnly: true, confirmation: true })
+          await enqueueOrderEmails(client, {
+            orderId: order.id,
+            reference: order.tracking_id,
+            customerEmail: order.customer_email,
+            adminEmail: settings.order_notification_email,
+          })
+          return {
+            confirmation: await aggregate(client, order, baseUrl, { publicOnly: true, confirmation: true }),
+            created: true,
+          }
         })
+        if (result.created) {
+          try {
+            Promise.resolve(onEmailsEnqueued?.()).catch(() => {})
+          } catch { /* Delivery is post-commit and must not fail Checkout. */ }
+        }
+        return result.confirmation
       } catch (error) { throw translate(error) }
     },
 
@@ -251,6 +271,21 @@ export function createOrderService({ db, baseUrl = '/media' }) {
       const row = await findOrderById(db, id)
       if (!row) throw notFound()
       return aggregate(db, row, baseUrl)
+    },
+
+    async emails(id) {
+      if (!await findOrderById(db, id)) throw notFound()
+      const rows = await findOrderEmailStates(db, id)
+      return rows.map((row) => ({
+        type: row.message_type,
+        recipientMasked: maskedEmail(row.recipient_email),
+        status: row.status,
+        attempts: row.attempt_count,
+        sentAt: iso(row.sent_at),
+        lastFailure: row.last_error_at
+          ? (row.last_error_retryable ? 'Temporary delivery failure' : 'Delivery failed')
+          : null,
+      }))
     },
 
     async transition(id, action, adminId) {

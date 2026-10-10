@@ -1039,6 +1039,34 @@
   font-size: var(--font-size-sm);
 }
 
+/* Email delivery rows stack label over value at every width, so loading and loaded rows keep one height. */
+.order-email .order-facts > div {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.order-email__state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+  text-align: start;
+}
+
+.order-email__error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs) var(--space-md);
+  border-top: 1px solid var(--color-border);
+  padding-block-start: var(--space-md);
+}
+
+.order-email__error p {
+  margin: 0;
+}
+
 .admin-notes__bar {
   display: flex;
   flex-wrap: wrap;

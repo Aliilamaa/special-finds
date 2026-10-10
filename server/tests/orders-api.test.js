@@ -267,7 +267,7 @@ test('Admin Order, finance, overview and notification endpoints are protected an
   const item = await product()
   const order = (await (await publicPost('/orders', checkoutBody(item))).json()).order
   const orderId = await orderIdFor(order)
-  for (const path of ['/admin/orders', '/admin/orders/1', '/admin/finance/transactions', '/admin/finance/revenue', '/admin/overview', '/admin/notifications']) {
+  for (const path of ['/admin/orders', '/admin/orders/1', '/admin/orders/1/emails', '/admin/finance/transactions', '/admin/finance/revenue', '/admin/overview', '/admin/notifications']) {
     assert.equal((await request('GET', path)).status, 401, path)
   }
   await admin('POST', `/orders/${orderId}/confirm`, {})
@@ -284,6 +284,61 @@ test('Admin Order, finance, overview and notification endpoints are protected an
   assert.deepEqual([notifications.items.length, notifications.unreadCount], [1, 1])
   assert.equal((await admin('PATCH', `/notifications/${notifications.items[0].id}`, { read: true })).status, 204)
   assert.equal((await admin('DELETE', `/notifications/${notifications.items[0].id}`)).status, 204)
+})
+
+test('protected Admin email state is safe for pending, processing, sent, failed and unconfigured messages', async () => {
+  await pool.query("UPDATE store_settings SET order_notification_email='admin@example.com'")
+  const create = async () => {
+    const payload = await (await publicPost('/orders', checkoutBody(await product()))).json()
+    assert.doesNotMatch(JSON.stringify(payload), /admin@example|recipientMasked|lastFailure|providerMessageId|email_outbox|attempts/i)
+    const placed = payload.order
+    return orderIdFor(placed)
+  }
+  const pendingId = await create()
+  let response = await admin('GET', `/orders/${pendingId}/emails`)
+  assert.equal(response.status, 200)
+  let emails = (await response.json()).emails
+  assert.deepEqual(emails.map(({ type, recipientMasked, status, attempts, sentAt, lastFailure }) => ({ type, recipientMasked, status, attempts, sentAt, lastFailure })), [
+    { type: 'customer_order_acknowledgment', recipientMasked: 'm***@example.com', status: 'pending', attempts: 0, sentAt: null, lastFailure: null },
+    { type: 'admin_new_order', recipientMasked: 'a***@example.com', status: 'pending', attempts: 0, sentAt: null, lastFailure: null },
+  ])
+  assert.doesNotMatch(JSON.stringify(emails), /claim|lease|provider|maya@example|admin@example|last_error|outbox/i)
+  for (const email of emails) assert.deepEqual(Object.keys(email).sort(), ['attempts', 'lastFailure', 'recipientMasked', 'sentAt', 'status', 'type'])
+  // Email state is backend-owned: no write verb exists on the email resource.
+  for (const [method, path] of [['POST', 'emails'], ['PATCH', 'emails'], ['PUT', 'emails'], ['DELETE', 'emails'], ['POST', 'emails/send'], ['PATCH', 'emails/1']]) {
+    const body = method === 'DELETE' ? undefined : { status: 'sent', attempts: 0, recipient: 'x@example.com', claimToken: 'x', providerMessageId: 'x' }
+    // POST /:id/emails reaches the Step 5 action allowlist (422); every other write has no route (404).
+    assert.equal((await admin(method, `/orders/${pendingId}/${path}`, body)).status, method === 'POST' && path === 'emails' ? 422 : 404, `${method} ${path}`)
+  }
+  assert.equal((await one("SELECT count(*)::int AS count FROM email_outbox WHERE order_id=$1 AND status='pending' AND attempt_count=0", [pendingId])).count, 2)
+  const storefront = await (await request('GET', '/storefront/products')).text()
+  assert.doesNotMatch(storefront, /recipientMasked|lastFailure|providerMessageId|email_outbox|attempt_count|template_version|admin@example/i)
+
+  const processingId = await create()
+  await pool.query("UPDATE email_outbox SET status='processing',attempt_count=1,claim_token=$2,lease_expires_at=clock_timestamp()+interval '1 minute' WHERE order_id=$1", [processingId, crypto.randomUUID()])
+  emails = (await (await admin('GET', `/orders/${processingId}/emails`)).json()).emails
+  assert.ok(emails.every((email) => email.status === 'processing' && email.attempts === 1))
+  assert.doesNotMatch(JSON.stringify(emails), /claim|lease/)
+
+  const sentId = await create()
+  await pool.query("UPDATE email_outbox SET status='sent',attempt_count=1,sent_at=clock_timestamp(),provider_message_id='private-provider-id' WHERE order_id=$1", [sentId])
+  emails = (await (await admin('GET', `/orders/${sentId}/emails`)).json()).emails
+  assert.ok(emails.every((email) => email.status === 'sent' && email.attempts === 1 && email.sentAt && email.lastFailure == null))
+  assert.doesNotMatch(JSON.stringify(emails), /private-provider-id/)
+
+  const failedId = await create()
+  await pool.query("UPDATE email_outbox SET status='failed',attempt_count=2,last_error_code='provider_timeout',last_error_retryable=true,last_error_at=clock_timestamp() WHERE order_id=$1", [failedId])
+  emails = (await (await admin('GET', `/orders/${failedId}/emails`)).json()).emails
+  assert.ok(emails.every((email) => email.status === 'failed' && email.attempts === 2 && email.lastFailure === 'Temporary delivery failure'))
+  assert.doesNotMatch(JSON.stringify(emails), /provider_timeout/)
+
+  await pool.query('UPDATE store_settings SET order_notification_email=NULL')
+  const unconfiguredId = await create()
+  emails = (await (await admin('GET', `/orders/${unconfiguredId}/emails`)).json()).emails
+  assert.deepEqual(emails.map(({ type, status }) => ({ type, status })), [{ type: 'customer_order_acknowledgment', status: 'pending' }])
+  const before = (await one('SELECT count(*)::int AS count FROM email_outbox WHERE order_id=$1', [unconfiguredId])).count
+  assert.equal((await admin('POST', `/orders/${unconfiguredId}/emails/resend`, {})).status, 404)
+  assert.equal((await one('SELECT count(*)::int AS count FROM email_outbox WHERE order_id=$1', [unconfiguredId])).count, before)
 })
 
 test('checkout allowlists reject mass assignment, pollution shapes and non-JSON bodies without writes', async () => {
@@ -322,19 +377,19 @@ test('hostile text is parameterized and remains plain snapshot data; public resp
   const placed = (await response.json()).order
   assert.equal(placed.contact.name, body.customer.name)
   assert.equal(placed.delivery.address, body.delivery.address)
-  assert.doesNotMatch(JSON.stringify(placed), /whishPublicId|paymentTransactions|adminId|checkoutKey/)
+  assert.doesNotMatch(JSON.stringify(placed), /whishPublicId|paymentTransactions|adminId|checkoutKey|recipientMasked|lastFailure|providerMessageId|email_outbox|attempts/)
   const orderId = await orderIdFor(placed)
   await admin('POST', `/orders/${orderId}/confirm`, {})
   const whish = await admin('POST', `/orders/${orderId}/mark-whish-paid`, { publicId: "WH-1'); DROP TABLE orders;--<script>" })
   assert.equal(whish.status, 200)
   const tracked = await publicPost('/track-order', { trackingId: placed.reference, phone: '70 123 456' })
   const publicText = JSON.stringify(await tracked.json())
-  assert.doesNotMatch(publicText, /WH-1|payment|revenue|admin|checkoutKey|customer_email/i)
+  assert.doesNotMatch(publicText, /WH-1|payment|revenue|admin|checkoutKey|customer_email|recipientMasked|lastFailure|providerMessageId|email_outbox|attempts/i)
   assert.equal((await one('SELECT count(*)::int AS count FROM orders')).count, 1)
 })
 
 test('all Step 5 Admin surfaces reject bad session states and production origin attacks', async () => {
-  const paths = ['/orders', '/orders/1', '/finance/transactions', '/finance/revenue', '/overview', '/notifications']
+  const paths = ['/orders', '/orders/1', '/orders/1/emails', '/finance/transactions', '/finance/revenue', '/overview', '/notifications']
   const expired = createSessionToken(); const revoked = createSessionToken()
   await pool.query(`INSERT INTO admin_sessions(admin_id,token_hash,created_at,last_seen_at,expires_at)
     VALUES($1,$2,now()-interval '2 days',now()-interval '2 days',now()-interval '1 day'),
@@ -404,8 +459,8 @@ test('checkout races Inventory adjustments and Product price changes without los
   }
 })
 
-test('forced item, history and notification failures roll the whole checkout back', async () => {
-  for (const table of ['order_items', 'order_status_history', 'admin_notifications']) {
+test('forced item, history, notification and email enqueue failures roll the whole checkout back', async () => {
+  for (const table of ['order_items', 'order_status_history', 'admin_notifications', 'email_outbox']) {
     const item = await product()
     await pool.query(`CREATE TRIGGER step5_forced_failure BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION reject_row_changes()`)
     try {
@@ -413,6 +468,7 @@ test('forced item, history and notification failures roll the whole checkout bac
       assert.equal((await one('SELECT count(*)::int AS count FROM orders')).count, 0)
       assert.equal((await one('SELECT reserved FROM variant_stock WHERE variant_id=$1', [item.variantId])).reserved, '0')
       assert.equal((await one('SELECT count(*)::int AS count FROM admin_notifications')).count, 0)
+      assert.equal((await one('SELECT count(*)::int AS count FROM email_outbox')).count, 0)
     } finally {
       await pool.query(`DROP TRIGGER step5_forced_failure ON ${table}`)
     }

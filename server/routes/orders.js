@@ -35,6 +35,7 @@ export function createPublicOrdersRouter({ service, trackRateLimiter }) {
 export function createAdminOrdersRouter({ service }) {
   const router = Router()
   router.get('/', handle(async (req, res) => res.json(await service.list(validateOrderList(req.query)))))
+  router.get('/:id/emails', handle(async (req, res) => res.json({ emails: await service.emails(validateOrderId(req.params.id)) })))
   router.get('/:id', handle(async (req, res) => res.json({ order: await service.get(validateOrderId(req.params.id)) })))
   router.post('/:id/mark-whish-paid', handle(async (req, res) => {
     const order = await service.markWhishPaid(validateOrderId(req.params.id), validateWhishPayment(req.body), req.admin.id)

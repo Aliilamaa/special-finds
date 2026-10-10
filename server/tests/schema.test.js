@@ -336,3 +336,40 @@ test('store settings are singleton and content versions are unique and immutable
   await expectPgError(pool.query("UPDATE content_versions SET body = 'Changed' WHERE id = $1", [version]), '55000')
   await expectPgError(pool.query('DELETE FROM content_versions WHERE id = $1', [version]), '55000')
 })
+
+test('email outbox constrains identity, message versions, uniqueness, Order retention and due lookup', async () => {
+  const order = await createOrder()
+  const insert = `INSERT INTO email_outbox(
+    order_id,order_reference,message_type,recipient_email,template_version,idempotency_key
+  ) VALUES($1,'SF-AAAAAA',$2,$3,$4,$5) RETURNING id`
+  const message = (await pool.query(insert, [
+    order,
+    'customer_order_acknowledgment',
+    'customer@example.test',
+    'customer-order-ack:v1',
+    `order:${order}:customer-order-ack:v1`,
+  ])).rows[0].id
+  await expectPgError(pool.query(insert, [
+    order,
+    'customer_order_acknowledgment',
+    'customer@example.test',
+    'customer-order-ack:v1',
+    `order:${order}:customer-order-ack:v1`,
+  ]), '23505')
+  await expectPgError(pool.query(insert, [
+    order,
+    'customer_order_acknowledgment',
+    'customer@example.test',
+    'admin-new-order:v1',
+    `order:${order}:wrong-template:v1`,
+  ]), '23514')
+  await expectPgError(pool.query('UPDATE email_outbox SET recipient_email=$2 WHERE id=$1', [message, 'changed@example.test']), '55000')
+  await expectPgError(pool.query('DELETE FROM orders WHERE id=$1', [order]), ['23001', '23503'])
+  await pool.query("UPDATE email_outbox SET status='processing',attempt_count=1,claim_token=$2,lease_expires_at=now()+interval '1 minute' WHERE id=$1", [message, randomUUID()])
+  await pool.query("UPDATE email_outbox SET status='sent',sent_at=now(),claim_token=NULL,lease_expires_at=NULL WHERE id=$1", [message])
+
+  const indexes = (await pool.query("SELECT indexdef FROM pg_indexes WHERE tablename='email_outbox'")).rows.map(({ indexdef }) => indexdef).join('\n')
+  assert.match(indexes, /email_outbox_due_idx/)
+  assert.match(indexes, /next_attempt_at/)
+  assert.match(indexes, /UNIQUE.*idempotency_key/i)
+})
