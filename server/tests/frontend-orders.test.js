@@ -142,7 +142,11 @@ test('checkout, confirmation and tracking UI use real APIs with pending, conflic
   assert.match(checkout, /Pending confirmation|order\.status/)
   assert.doesNotMatch(checkout, /Whish|email was sent|mock Product/i)
   assert.match(track, /await trackOrder\(\{ trackingId: values\.reference, phone: values\.phone \}\)/)
-  assert.match(track, /catch \{[\s\S]*setNotFound\(true\)/)
+  assert.match(track, /catch \(error\) \{[\s\S]*setNotice\(trackingNotice\(error\)\)/)
+  // Only a 404 says "not found"; a throttle or outage says so instead of denying the Order exists.
+  assert.match(track, /error\.status === 404\) return NOT_FOUND/)
+  assert.match(track, /error\.status === 429\) return 'Too many tracking requests/)
+  assert.match(track, /return 'Order tracking isn’t available right now/)
   assert.doesNotMatch(track, /order\.(?:paymentStatus|paymentMethod|whishPublicId)|order\.contact\.email/)
   assert.doesNotMatch(`${checkout}\n${track}`, /recipientMasked|lastFailure|email outbox|email status|attempts/i)
   assert.doesNotMatch(orderHelpers, /findOrder\(|useOrders|mock-admin/)

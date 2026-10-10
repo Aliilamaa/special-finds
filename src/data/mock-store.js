@@ -3,7 +3,6 @@ import { productsWithBrands, publicBrandsForCatalog, useAdminBrands } from '../a
 import { publicCategoriesForCatalog, useAdminCategories } from '../api/categories.js'
 import { usePublicStorefront } from '../api/store-content.js'
 import { indexCategories } from '../utils/catalog.js'
-import { MOCK_PRODUCTS } from './mock-storefront.js'
 
 // Session mock store (Phase 3): the mock catalogue that Admin's remaining mock
 // product surfaces read, plus local toasts. Store Details,
@@ -49,7 +48,9 @@ export const dismissToast = (id) => toast.set((current) => (current?.id === id ?
 
 // Catalogue -----------------------------------------------------------------------------
 
-const catalog = createStore({ products: MOCK_PRODUCTS })
+// No seed products: Admin's editor checks (SKU, address, KD order) must never compare against mock data.
+// The server stays the authority for all of them.
+const catalog = createStore({ products: [] })
 
 /** Admin's mixed temporary catalogue: real Categories/Brands plus remaining mocks. */
 export function useCatalog() {
@@ -100,10 +101,7 @@ export function useStorefrontCatalog() {
 
 // Products ----------------------------------------------------------------------------
 
-// Seed products had no SKUs: they get one from their catalogue position.
-const SEED_SKUS = new Map(MOCK_PRODUCTS.map((product, index) => [product.id, `SF-${String(index + 1).padStart(3, '0')}`]))
-
-export const productSku = (product) => product.sku ?? SEED_SKUS.get(product.id) ?? ''
+export const productSku = (product) => product.sku ?? ''
 
 /** A product as Admin names it: a Draft saved before it had a name is "Untitled product". */
 export const productName = (product) => product.name || 'Untitled product'

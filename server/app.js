@@ -41,8 +41,12 @@ export function createApp({
 
   const app = express()
   app.disable('x-powered-by')
+  // Hop count from config (0 = Node faces clients); req.ip feeds the login and Track Order limiters.
+  app.set('trust proxy', config.trustProxy ?? 0)
   app.use(requestId)
   app.use(securityHeaders)
+  // API answers are per-user or live data: never stored by a browser, Cloudflare or any shared cache.
+  app.use(API_PREFIX, (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next() })
   app.use(requireSameOrigin(config))
 
   const authService = createAuthService(db)

@@ -1,29 +1,14 @@
-import { createServer } from 'node:http'
-import { createApp } from './app.js'
 import { ConfigError, getConfig } from './config.js'
-import { createPool } from './db/pool.js'
-import { createAdminRealtime } from './realtime/adminRealtime.js'
-import { createAuthService } from './services/authService.js'
+import { startServer } from './runtime.js'
 
 async function start() {
   const config = getConfig()
-  const pool = createPool(config)
-  const realtime = createAdminRealtime({ authService: createAuthService(pool), config })
-  const app = createApp({ db: pool, config, realtime })
-  const server = createServer(app)
-  realtime.attach(server)
-
-  try {
-    await new Promise((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(config.port, resolve)
-    })
-  } catch (error) {
-    await realtime.close()
-    await pool.end()
-    throw error
-  }
+  const runtime = await startServer({ config })
   console.info(`Special Finds API listening on port ${config.port} (${config.nodeEnv}).`)
+  console.info(`Order email delivery: ${config.email.delivery}. Media storage: ${config.mediaStorage}.`)
+  if (config.nodeEnv === 'production' && config.email.delivery === 'disabled') {
+    console.warn('Order emails are disabled: they will queue as pending and nothing will be sent.')
+  }
 
   let shuttingDown = false
   async function shutdown(signal) {
@@ -31,10 +16,7 @@ async function start() {
     shuttingDown = true
     console.info(`${signal} received; shutting down.`)
     try {
-      const closed = new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
-      await realtime.close()
-      await closed
-      await pool.end()
+      await runtime.close()
       console.info('Shutdown complete.')
       process.exitCode = 0
     } catch {

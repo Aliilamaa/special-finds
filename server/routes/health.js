@@ -4,6 +4,9 @@ import { HttpError } from '../utils/http-error.js'
 export function createHealthRouter({ db }) {
   const router = Router()
 
+  // Liveness: the process answers. Readiness (below): it can also reach PostgreSQL.
+  router.get('/live', (_req, res) => res.json({ status: 'ok' }))
+
   router.get('/', async (_req, res, next) => {
     try {
       await db.query('SELECT 1')

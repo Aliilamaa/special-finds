@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
+import { ApiError } from '../../api/client.js'
 import { trackOrder } from '../../api/orders.js'
 import Button from '../../components/common/Button.jsx'
 import { Input } from '../../components/common/FormControls.jsx'
@@ -7,6 +8,14 @@ import OrderSummary, { OrderOverview } from '../../components/storefront/OrderSu
 import SignatureHeading from '../../components/storefront/SignatureHeading.jsx'
 import { trackingErrors } from '../../orders/orders.js'
 import './track-order.css'
+
+const NOT_FOUND = 'We couldn’t find an order matching that tracking ID and phone number. Check both, then try again.'
+// Only a 404 means "no such Order": a throttle or an outage must never tell a customer their Order is missing.
+function trackingNotice(error) {
+  if (error instanceof ApiError && error.status === 404) return NOT_FOUND
+  if (error instanceof ApiError && error.status === 429) return 'Too many tracking requests. Please wait a few minutes, then try again.'
+  return 'Order tracking isn’t available right now. Please try again in a moment.'
+}
 
 const EMPTY = { reference: '', phone: '' }
 const CHECKED = ['reference', 'phone']
@@ -23,7 +32,7 @@ function TrackOrderPage() {
   const [values, setValues] = useState(() => ({ ...EMPTY, reference: location.state?.reference ?? '' }))
   const [errors, setErrors] = useState({})
   const [attempted, setAttempted] = useState(false)
-  const [notFound, setNotFound] = useState(false)
+  const [notice, setNotice] = useState('')
   const [order, setOrder] = useState(null)
   const [pending, setPending] = useState(false)
   const resultRef = useRef(null)
@@ -42,7 +51,7 @@ function TrackOrderPage() {
   function change(event) {
     const next = { ...values, [event.target.name]: event.target.value }
     setValues(next)
-    setNotFound(false)
+    setNotice('')
     if (attempted) setErrors(trackingErrors(next))
   }
 
@@ -54,7 +63,7 @@ function TrackOrderPage() {
     setAttempted(true)
     const first = CHECKED.find((name) => found[name])
     if (first) {
-      setNotFound(false)
+      setNotice('')
       document.getElementById(fieldId(first))?.focus()
       return
     }
@@ -62,10 +71,10 @@ function TrackOrderPage() {
     try {
       const match = await trackOrder({ trackingId: values.reference, phone: values.phone })
       setOrder(match)
-      setNotFound(false)
-    } catch {
+      setNotice('')
+    } catch (error) {
       setOrder(null)
-      setNotFound(true)
+      setNotice(trackingNotice(error))
     } finally {
       setPending(false)
     }
@@ -121,10 +130,9 @@ function TrackOrderPage() {
             helperText="The number you gave at checkout."
             required
           />
-          {notFound && (
+          {notice && (
             <p className="track__notice" role="alert">
-              We couldn’t find an order matching that tracking ID and phone number. Check both, then
-              try again.
+              {notice}
             </p>
           )}
           <Button type="submit" className="track__submit" loading={pending} loadingText="Finding Order…">

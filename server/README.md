@@ -33,3 +33,7 @@ To inspect migration state without changing data, connect with the appropriate l
 Set `MEDIA_DIR=server/uploads` and `MEDIA_BASE_URL=/media` in the ignored local environment files. Uploads use raw JPEG, PNG or WebP bytes at `POST /api/v1/admin/media`, with the informational original name in `X-File-Name`. Processed files are served only through their database-backed random key at `GET /media/:key`; `server/uploads/` is ignored by Git.
 
 The local filesystem adapter is intended for development and the current deployment shape. `MediaService` depends only on storage operations, so a durable object-storage adapter can replace it when production hosting is finalized.
+
+## Production
+
+See [PRODUCTION.md](PRODUCTION.md) for the serving contract, required configuration, the setup checklist, backups and runbooks.

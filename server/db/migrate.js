@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { getConfig } from '../config.js'
+import { ConfigError, getConfig } from '../config.js'
 import { createPool } from './pool.js'
 
 const MIGRATION_LOCK_ID = '83742590128461'
@@ -99,7 +99,7 @@ async function main() {
 const entry = process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href
 if (entry === import.meta.url) {
   main().catch((error) => {
-    console.error(error instanceof MigrationError ? error.message : 'Migration failed.')
+    console.error(error instanceof MigrationError || error instanceof ConfigError ? error.message : 'Migration failed.')
     process.exitCode = 1
   })
 }
