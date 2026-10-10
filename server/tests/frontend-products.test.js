@@ -7,15 +7,17 @@ import {
   deleteAdminProduct,
   getAdminProduct,
   getAdminProducts,
+  loadPublicProducts,
   productForEditor,
   productPayload,
+  resetPublicProductsForTests,
   saveAdminProduct,
   setAdminProductStatus,
 } from '../../src/api/products.js'
 
 const originalFetch = globalThis.fetch
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
-afterEach(() => { globalThis.fetch = originalFetch })
+afterEach(() => { globalThis.fetch = originalFetch; resetPublicProductsForTests() })
 
 const aggregate = {
   id: '1', status: 'draft', name: 'Test', slug: 'test', description: '', productSku: 'MASTER-1',
@@ -59,6 +61,19 @@ test('blank Draft creation reuses one POST throughout an effect lifecycle', asyn
   assert.strictEqual(replay, first)
   assert.deepEqual(await replay, aggregate)
   assert.equal(posts, 1)
+})
+
+test('successful Admin Product changes invalidate the shared Home and Cart catalogue', async () => {
+  let publicReads = 0
+  globalThis.fetch = async (url, options = {}) => {
+    if (url === '/api/v1/storefront/products') return json({ products: [{ id: String(++publicReads) }] })
+    assert.equal(options.method, 'PUT')
+    return json({ product: aggregate })
+  }
+  assert.deepEqual(await loadPublicProducts(), { products: [{ id: '1' }] })
+  await saveAdminProduct('1', { name: 'Changed merchandising' })
+  assert.deepEqual(await loadPublicProducts(), { products: [{ id: '2' }] })
+  assert.equal(publicReads, 2)
 })
 
 test('Product editor adapter preserves stable Media, Option, Value, Variant, stock, and pricing identities', () => {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { afterEach, test } from 'node:test'
 import { setUnauthorizedHandler } from '../../src/api/client.js'
+import { normalizeEmailAddress } from '../../shared/email.js'
 import {
   deleteNotification,
   getNotifications,
@@ -24,6 +25,7 @@ import {
   deliveryFeeCents,
   lastConfirmation,
   orderTotals,
+  normalizeLebaneseMobile,
   saveConfirmation,
   trackingErrors,
 } from '../../src/orders/orders.js'
@@ -81,6 +83,36 @@ test('checkout helpers keep COD-only totals, mandatory fields, real zones, and s
   const values = new Map(); const storage = { setItem: (key, value) => values.set(key, value), getItem: (key) => values.get(key) }
   saveConfirmation({ reference: 'SF-ABC234', status: 'pending_confirmation' }, storage)
   assert.deepEqual(lastConfirmation(storage), { reference: 'SF-ABC234', status: 'pending_confirmation' })
+})
+
+test('checkout shares strict practical email and Lebanese mobile validation with tracking', () => {
+  const base = { name: 'Maya Saad', email: 'maya@example.com', phone: '70 123 456', area: 'Hamra', zone: 'inside_beirut', address: 'Main Street' }
+  const validEmails = ['customer@gmail.com', 'customer@hotmail.com', 'customer@outlook.com', 'customer@yahoo.com', 'customer@icloud.com', 'person@company.com', 'person@business.org', 'person@university.edu', 'person@domain.co.uk', ' Customer@MyShop.co.uk ']
+  const invalidEmails = ['dasdw@', 'abc', 'a@b', '@gmail.com', 'user@', 'user@.com', 'user@example.', 'user..name@example.com', 'user@example..com', 'user@-example.com', 'user@example-.com', 'user@@example.com', 'first@example.com,second@example.com', 'user @example.com', `user@example.com\n`, 'a'.repeat(255), ['user@example.com'], { value: 'user@example.com' }]
+  for (const email of validEmails) {
+    assert.ok(normalizeEmailAddress(email), String(email))
+    assert.equal(checkoutErrors({ ...base, email }).email, undefined, String(email))
+  }
+  for (const email of invalidEmails) {
+    assert.equal(normalizeEmailAddress(email), null, String(email))
+    assert.equal(checkoutErrors({ ...base, email }).email, 'Enter a valid email address.', String(email))
+  }
+
+  const prefixes = ['03', '70', '71', '76', '78', '79', '81']
+  for (const prefix of prefixes) {
+    const local = `${prefix} 123 456`
+    const international = `+961 ${prefix === '03' ? '3' : prefix} 123 456`
+    const canonical = `+961${prefix === '03' ? '3' : prefix}123456`
+    assert.equal(normalizeLebaneseMobile(local), canonical)
+    assert.equal(normalizeLebaneseMobile(international), canonical)
+    assert.equal(checkoutErrors({ ...base, phone: local }).phone, undefined)
+    assert.equal(trackingErrors({ reference: 'SF-ABC234', phone: international }).phone, undefined)
+  }
+  for (const phone of ['08 123 456', '01 123 456', '04 123 456', '05 123 456', '06 123 456', '09 123 456', '72 123 456', '77 123 456', '70 123', '70 123 4567', '70 ABC 456', '+962 70 123 456', '70 123 456 / 71 123 456', `70 123 456\n`, ['70 123 456'], { value: '70 123 456' }]) {
+    assert.equal(normalizeLebaneseMobile(phone), null, String(phone))
+    assert.equal(checkoutErrors({ ...base, phone }).phone, 'Enter a valid Lebanese mobile number.', String(phone))
+    assert.equal(trackingErrors({ reference: 'SF-ABC234', phone }).phone, 'Enter a valid Lebanese mobile number.', String(phone))
+  }
 })
 
 test('catalogue refresh updates price and availability without silently reducing requested quantity', () => {

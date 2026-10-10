@@ -126,7 +126,8 @@ export const variantImageIndex = (product, variant) =>
  * in the cart) is skipped. Home shows them all, the cart the first three.
  */
 export function kdRecommendations(products, exclude = new Set()) {
+  const excludedIds = new Set([...exclude].map(String))
   return products
-    .filter((product) => product.isKdRecommendation && product.availableQuantity > 0 && !exclude.has(product.id))
+    .filter((product) => product.isKdRecommendation && product.availableQuantity > 0 && !excludedIds.has(String(product.id)))
     .sort((a, b) => a.kdRecommendationOrder - b.kdRecommendationOrder)
 }

@@ -1,7 +1,8 @@
 import { sessionStore, subtotalCents } from '../cart/cart.js'
-import { normalizeLebanesePhone } from '../../shared/phone.js'
+import { normalizeEmailAddress } from '../../shared/email.js'
+import { normalizeLebaneseMobile } from '../../shared/phone.js'
 
-export { normalizeLebanesePhone } from '../../shared/phone.js'
+export { normalizeLebaneseMobile, normalizeLebanesePhone } from '../../shared/phone.js'
 
 // Order presentation and form helpers. PostgreSQL is the Order authority;
 // sessionStorage keeps only the last successful confirmation response so a
@@ -25,14 +26,6 @@ export const CUSTOMER_STATUS = {
 
 // Phone ---------------------------------------------------------------------
 
-/**
- * A Lebanese phone number in one canonical form, "+961" plus the national
- * number, or null. Accepts local and international writing (03 123 456,
- * 70-123-456, (01) 123 456, +961 3 123 456, 00961 71 123 456, 961…), with
- * spaces, dots, dashes or brackets, and a stray trunk 0. Deliberately broad:
- * any 7-digit national number (landlines, 03 mobiles) or an 8-digit one
- * starting with 7 or 8 (newer mobiles), so no real prefix is turned away.
- */
 /** "+9613123456" -> "+961 3 123 456", "+96170123456" -> "+961 70 123 456". */
 export function formatPhone(canonical) {
   const n = canonical.slice(4)
@@ -116,17 +109,18 @@ export function lastConfirmation(storage = sessionStore()) {
 
 // Forms ----------------------------------------------------------------------
 
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
-const PHONE_HINT = 'Enter a Lebanese number, like 03 123 456 or +961 70 123 456.'
+const PHONE_ERROR = 'Enter a valid Lebanese mobile number.'
 
 /** Checkout errors by field name; empty when the form can be placed. */
 export function checkoutErrors(values) {
   const errors = {}
   if (!values.name.trim()) errors.name = 'Enter your full name.'
-  if (!values.email.trim()) errors.email = 'Enter your email address.'
-  else if (!EMAIL.test(values.email.trim())) errors.email = 'Enter an email address like name@example.com.'
-  if (!values.phone.trim()) errors.phone = 'Enter your phone number.'
-  else if (!normalizeLebanesePhone(values.phone)) errors.phone = PHONE_HINT
+  if (typeof values.email !== 'string') errors.email = 'Enter a valid email address.'
+  else if (!values.email.trim()) errors.email = 'Enter your email address.'
+  else if (!normalizeEmailAddress(values.email)) errors.email = 'Enter a valid email address.'
+  if (typeof values.phone !== 'string') errors.phone = PHONE_ERROR
+  else if (!values.phone.trim()) errors.phone = 'Enter your phone number.'
+  else if (!normalizeLebaneseMobile(values.phone)) errors.phone = PHONE_ERROR
   if (!DELIVERY_ZONES.some((zone) => zone.id === values.zone)) errors.zone = 'Choose Inside Beirut or Outside Beirut.'
   if (!values.area.trim()) errors.area = 'Enter your area or city.'
   if (!values.address.trim()) errors.address = 'Enter your delivery address.'
@@ -140,8 +134,9 @@ export function trackingErrors(values) {
   else if (!normalizeOrderReference(values.reference)) {
     errors.reference = 'Enter the tracking ID from your confirmation, like SF-7KQ2MX.'
   }
-  if (!values.phone.trim()) errors.phone = 'Enter the phone number used for the order.'
-  else if (!normalizeLebanesePhone(values.phone)) errors.phone = PHONE_HINT
+  if (typeof values.phone !== 'string') errors.phone = PHONE_ERROR
+  else if (!values.phone.trim()) errors.phone = 'Enter the phone number used for the order.'
+  else if (!normalizeLebaneseMobile(values.phone)) errors.phone = PHONE_ERROR
   return errors
 }
 

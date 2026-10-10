@@ -1,6 +1,6 @@
-import { normalizeLebanesePhone } from '../../shared/phone.js'
+import { normalizeEmailAddress } from '../../shared/email.js'
+import { normalizeLebaneseMobile } from '../../shared/phone.js'
 import { HttpError } from '../utils/http-error.js'
-import { validateEmail } from './auth.js'
 
 const ID = /^[1-9]\d{0,17}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -43,10 +43,10 @@ export function validateCheckout(body) {
 
   const customer = only(body.customer, ['name', 'email', 'phone'], fields, 'customer.') ? body.customer : {}
   const name = text(customer.name, 'customer.name', fields, 120)
-  const email = typeof customer.email === 'string' && !CONTROL.test(customer.email) ? validateEmail(customer.email) : null
+  const email = normalizeEmailAddress(customer.email)
   if (!email) fields['customer.email'] = 'Enter a valid email address.'
-  const phone = typeof customer.phone === 'string' ? normalizeLebanesePhone(customer.phone) : null
-  if (!phone) fields['customer.phone'] = 'Enter a valid Lebanese phone number.'
+  const phone = normalizeLebaneseMobile(customer.phone)
+  if (!phone) fields['customer.phone'] = 'Enter a valid Lebanese mobile number.'
 
   const delivery = only(body.delivery, ['zone', 'area', 'address', 'building', 'notes'], fields, 'delivery.') ? body.delivery : {}
   const zone = delivery.zone
@@ -90,9 +90,9 @@ export function validateTrackOrder(body) {
   const fields = {}
   if (!only(body, ['trackingId', 'phone'], fields)) throw invalid(fields)
   const trackingId = typeof body.trackingId === 'string' ? body.trackingId.trim().toUpperCase() : ''
-  const phone = typeof body.phone === 'string' ? normalizeLebanesePhone(body.phone) : null
+  const phone = normalizeLebaneseMobile(body.phone)
   if (!TRACKING.test(trackingId)) fields.trackingId = 'Enter a valid tracking ID.'
-  if (!phone) fields.phone = 'Enter a valid Lebanese phone number.'
+  if (!phone) fields.phone = 'Enter a valid Lebanese mobile number.'
   if (Object.keys(fields).length) throw invalid(fields)
   return { trackingId, phone }
 }

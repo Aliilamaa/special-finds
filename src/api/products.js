@@ -67,6 +67,7 @@ export const useStorefrontProduct = (slug) =>
 // the cart's KD picks read, so both always show the same products.
 let listSnapshot = { status: 'idle', data: null, error: null }
 let listRequest = null
+let listVersion = 0
 const listListeners = new Set()
 const setListSnapshot = (next) => {
   listSnapshot = next
@@ -77,20 +78,22 @@ export function loadPublicProducts({ force = false } = {}) {
   if (listRequest) return listRequest
   if (!force && listSnapshot.status === 'ready') return Promise.resolve(listSnapshot.data)
   setListSnapshot({ ...listSnapshot, status: 'loading', error: null })
-  listRequest = getStorefrontProducts()
+  const version = listVersion
+  const request = getStorefrontProducts()
     .then((data) => {
-      setListSnapshot({ status: 'ready', data, error: null })
+      if (version === listVersion) setListSnapshot({ status: 'ready', data, error: null })
       return data
     })
     .catch((error) => {
       // A failed refresh keeps what was already shown; with nothing yet, the page shows the error.
-      setListSnapshot({ status: 'error', data: listSnapshot.data, error })
+      if (version === listVersion) setListSnapshot({ status: 'error', data: listSnapshot.data, error })
       throw error
     })
     .finally(() => {
-      listRequest = null
+      if (listRequest === request) listRequest = null
     })
-  return listRequest
+  listRequest = request
+  return request
 }
 
 export function usePublicProducts() {
@@ -108,8 +111,15 @@ export function usePublicProducts() {
 }
 
 export function resetPublicProductsForTests() {
+  listVersion += 1
   listRequest = null
   listSnapshot = { status: 'idle', data: null, error: null }
+}
+
+function invalidatePublicProducts() {
+  listVersion += 1
+  listRequest = null
+  setListSnapshot({ status: 'idle', data: null, error: null })
 }
 
 export const getAdminProducts = (filters) => apiRequest(`/admin/products?${params(filters)}`)
@@ -119,9 +129,9 @@ export function createAdminProductOnce(request) {
   request.current ??= createAdminProduct()
   return request.current
 }
-export const saveAdminProduct = (id, product) => apiRequest(`/admin/products/${id}`, { method: 'PUT', body: product }).then(({ product: saved }) => saved)
-export const setAdminProductStatus = (id, status) => apiRequest(`/admin/products/${id}/status`, { method: 'PATCH', body: { status } }).then(({ product }) => product)
-export const deleteAdminProduct = (id) => apiRequest(`/admin/products/${id}`, { method: 'DELETE' })
+export const saveAdminProduct = (id, product) => apiRequest(`/admin/products/${id}`, { method: 'PUT', body: product }).then(({ product: saved }) => { invalidatePublicProducts(); return saved })
+export const setAdminProductStatus = (id, status) => apiRequest(`/admin/products/${id}/status`, { method: 'PATCH', body: { status } }).then(({ product }) => { invalidatePublicProducts(); return product })
+export const deleteAdminProduct = (id) => apiRequest(`/admin/products/${id}`, { method: 'DELETE' }).then(() => { invalidatePublicProducts() })
 
 export function productForEditor(product) {
   const media = product.media.map((item) => ({

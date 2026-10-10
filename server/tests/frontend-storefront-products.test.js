@@ -174,6 +174,8 @@ test('Home sources: Best Sellers keep sold-out products; KD is in stock, in KD o
   const before = structuredClone(products)
   assert.deepEqual(products.filter((product) => product.isBestSeller).map(({ id }) => id), ['1', '3'])
   assert.deepEqual(kdRecommendations(products).map(({ id }) => id), ['3', '5', '2', '4'])
+  assert.deepEqual(kdRecommendations(products, new Set(['999'])).slice(0, 3).map(({ id }) => id), ['3', '5', '2'])
+  assert.deepEqual(kdRecommendations(products, new Set([3])).slice(0, 3).map(({ id }) => id), ['5', '2', '4'])
   assert.deepEqual(kdRecommendations(products, new Set(['5'])).slice(0, 3).map(({ id }) => id), ['3', '2', '4'])
   assert.deepEqual(kdRecommendations([]), [])
   assert.deepEqual(products, before)

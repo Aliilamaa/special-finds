@@ -81,6 +81,39 @@ test('checkout creates one immutable pending COD snapshot, reservation, history 
   assert.equal((await one('SELECT count(*)::int AS count FROM payment_transactions')).count, 0)
 })
 
+test('checkout accepts practical email domains and Lebanese mobiles, while malformed contact data writes nothing', async () => {
+  const item = await product({ stock: 30 })
+  const validEmails = ['customer@GMAIL.COM', 'person@company.com', 'person@domain.co.uk']
+  const validPhones = ['03 123 456', '70 123 456', '71 123 456', '76 123 456', '78 123 456', '79 123 456', '81 123 456', '+961 3 123 456', '+961 70 123 456', '+961 71 123 456', '+961 76 123 456', '+961 78 123 456', '+961 79 123 456', '+961 81 123 456']
+  for (const email of validEmails) {
+    const response = await publicPost('/orders', checkoutBody(item, { customer: { name: 'Maya Saad', email, phone: '70 123 456' } }))
+    assert.equal(response.status, 201, email)
+  }
+  for (const phone of validPhones) {
+    const response = await publicPost('/orders', checkoutBody(item, { customer: { name: 'Maya Saad', email: 'maya@example.com', phone } }))
+    assert.equal(response.status, 201, phone)
+  }
+  const accepted = validEmails.length + validPhones.length
+  assert.equal((await one('SELECT count(*)::int AS count FROM orders')).count, accepted)
+
+  const invalidEmails = ['dasdw@', 'abc', 'a@b', '@gmail.com', 'user@', 'user@.com', 'user@example.', 'user..name@example.com', 'user@example..com', 'user@-example.com', 'user@example-.com', 'user@@example.com', 'first@example.com,second@example.com', 'user @example.com', `user@example.com\n`, 'a'.repeat(255), ['user@example.com'], { value: 'user@example.com' }]
+  for (const email of invalidEmails) {
+    const response = await publicPost('/orders', checkoutBody(item, { customer: { name: 'Maya Saad', email, phone: '70 123 456' } }))
+    assert.equal(response.status, 422, String(email))
+    assert.equal((await response.json()).error.fields['customer.email'], 'Enter a valid email address.', String(email))
+  }
+  const invalidPhones = ['08 123 456', '01 123 456', '04 123 456', '05 123 456', '06 123 456', '09 123 456', '72 123 456', '77 123 456', '70 123', '70 123 4567', '70 ABC 456', '+962 70 123 456', '70 123 456 / 71 123 456', `70 123 456\n`, ['70 123 456'], { value: '70 123 456' }]
+  for (const phone of invalidPhones) {
+    const response = await publicPost('/orders', checkoutBody(item, { customer: { name: 'Maya Saad', email: 'maya@example.com', phone } }))
+    assert.equal(response.status, 422, String(phone))
+  }
+  for (const table of ['orders', 'order_items', 'order_status_history', 'admin_notifications']) {
+    assert.equal((await one(`SELECT count(*)::int AS count FROM ${table}`)).count, accepted, table)
+  }
+  const stock = await one('SELECT on_hand,reserved,available FROM variant_stock WHERE variant_id=$1', [item.variantId])
+  assert.deepEqual([Number(stock.on_hand), Number(stock.reserved), Number(stock.available)], [30, accepted, 30 - accepted])
+})
+
 test('checkout is idempotent by checkoutKey and duplicate cart identities are rejected', async () => {
   const item = await product({ stock: 1 })
   const body = checkoutBody(item)
@@ -223,6 +256,11 @@ test('Track Order is phone-normalized, privacy-neutral and excludes payment/Admi
   const bodies = []
   for (const body of failures) { response = await publicPost('/track-order', body); bodies.push([response.status, await response.json()]) }
   assert.deepEqual(bodies[0], bodies[1])
+
+  const local03 = checkoutBody(item, { customer: { name: 'Maya Saad', email: 'maya@example.com', phone: '03 654 321' } })
+  const order03 = (await (await publicPost('/orders', local03)).json()).order
+  response = await publicPost('/track-order', { trackingId: order03.reference, phone: '+961 3 654 321' })
+  assert.equal(response.status, 200)
 })
 
 test('Admin Order, finance, overview and notification endpoints are protected and real', async () => {

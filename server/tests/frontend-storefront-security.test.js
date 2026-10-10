@@ -116,13 +116,14 @@ test('KD for Home and Cart: in stock only, one list, Cart excludes what it alrea
   ]
   assert.deepEqual(kdRecommendations(products).map(({ id }) => id), ['3', '2'])
   assert.deepEqual(kdRecommendations(products, new Set(['3'])).slice(0, 3).map(({ id }) => id), ['2'])
+  assert.deepEqual(kdRecommendations(products, new Set([3])).slice(0, 3).map(({ id }) => id), ['2'])
   const [home, cartPanel, layout, api] = await Promise.all(['pages/storefront/HomePage.jsx', 'components/storefront/CartPanel.jsx', 'layouts/StorefrontLayout.jsx', 'api/products.js'].map(source))
   for (const file of [home, cartPanel]) {
     assert.match(file, /usePublicProducts\(\)/)
     assert.doesNotMatch(file, /getStorefrontProductBySlug|useStorefrontProduct\b|getStorefrontProducts\(/)
   }
   assert.match(layout, /loadPublicProducts\(\{ force: true \}\)/)
-  assert.equal(api.match(/listRequest = getStorefrontProducts\(\)/g).length, 1)
+  assert.equal(api.match(/const request = getStorefrontProducts\(\)/g).length, 1)
 })
 
 async function walk(directory) {
