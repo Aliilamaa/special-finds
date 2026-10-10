@@ -6,8 +6,7 @@ import { indexCategories } from '../utils/catalog.js'
 import { MOCK_PRODUCTS } from './mock-storefront.js'
 
 // Session mock store (Phase 3): the mock catalogue that Admin's remaining mock
-// pages (mock Orders and their Overview figures, the product editor's
-// reference checks) read, plus Admin notifications and toasts. Store Details,
+// product surfaces read, plus local toasts. Store Details,
 // Website Content, Categories, Brands, Products and Inventory (stock, its
 // history and thresholds) live behind their APIs; nothing here holds stock.
 
@@ -34,21 +33,6 @@ export function createStore(initial) {
   }
 }
 
-// Notifications -------------------------------------------------------------------------
-// The bell's drawer holds order events only (new orders, seeded by mock-admin.js),
-// newest first: { id, icon, title, detail, at, unread, to? }. Admin saves show
-// a toast instead (below).
-
-const notifications = createStore([])
-
-export const useNotifications = () => useSyncExternalStore(notifications.subscribe, notifications.get)
-
-const newestFirst = (list) => [...list].sort((a, b) => b.at.localeCompare(a.at))
-
-/** Adds entries once each (a module reloaded in development never doubles them). */
-export const seedNotifications = (entries) =>
-  notifications.set((list) => newestFirst([...list, ...entries.filter((entry) => !list.some((item) => item.id === entry.id))]))
-
 // Toast ---------------------------------------------------------------------------------
 // One short message at a time, shown by the Admin shell's toast; a new one
 // replaces the last. Every Admin save below confirms with a success toast
@@ -62,11 +46,6 @@ export const useToast = () => useSyncExternalStore(toast.subscribe, toast.get)
 /** `tone`: 'success' (the default) or 'error'. */
 export const showToast = (message, tone = 'success') => toast.set(() => ({ id: ++toastSeq, message, tone }))
 export const dismissToast = (id) => toast.set((current) => (current?.id === id ? null : current))
-
-export const setNotificationsUnread = (ids, unread) =>
-  notifications.set((list) => list.map((item) => (ids.includes(item.id) ? { ...item, unread } : item)))
-
-export const removeNotification = (id) => notifications.set((list) => list.filter((item) => item.id !== id))
 
 // Catalogue -----------------------------------------------------------------------------
 

@@ -142,5 +142,5 @@ test('mock audit: no storefront Product surface reads the mock catalogue; no raw
   }
   const importers = []
   for (const file of files) if (/mock-storefront\.js'/.test(await readFile(file, 'utf8'))) importers.push(path.basename(file))
-  assert.deepEqual(importers.sort(), ['mock-admin.js', 'mock-store.js'])
+  assert.deepEqual(importers.sort(), ['mock-store.js'])
 })

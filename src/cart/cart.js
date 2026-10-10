@@ -72,6 +72,17 @@ export function cartReducer(lines, action) {
       )
     case 'remove':
       return lines.filter((line) => line.id !== action.id)
+    case 'refresh':
+      return lines.map((line) => {
+        const product = action.products.find((item) => item.id === line.productId)
+        if (!product) return line
+        const variant = product.variants.find((item) => item.id === line.variantId)
+        // Keep the shopper's requested quantity visible when availability fell;
+        // checkout must ask them to review it, never silently reduce it.
+        return variant
+          ? { ...line, ...cartSnapshot(product, variant), quantity: line.quantity }
+          : { ...line, availableQuantity: 0 }
+      })
     case 'clear':
       return []
     default:

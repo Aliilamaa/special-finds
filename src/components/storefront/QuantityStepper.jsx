@@ -21,9 +21,9 @@ export function StepIcon({ plus }) {
  * <body>. `label` names the control ("Quantity" or "Quantity, Luna Shoulder
  * Bag, Rose") and both buttons inherit it.
  */
-function QuantityStepper({ value, min = 1, max, onChange, label = 'Quantity' }) {
-  const atMin = value <= min
-  const atMax = value >= max
+function QuantityStepper({ value, min = 1, max, onChange, label = 'Quantity', disabled = false }) {
+  const atMin = disabled || value <= min
+  const atMax = disabled || value >= max
 
   return (
     <div className="qty" role="group" aria-label={label}>

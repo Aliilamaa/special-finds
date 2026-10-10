@@ -1,20 +1,14 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/auth-context.js'
+import { deleteNotification, getNotifications, markAllNotificationsRead, setNotificationRead } from '../api/orders.js'
 import { Icon } from '../components/admin/AdminIcons.jsx'
 import AdminSidebar, { AdminNav, LogoutLink } from '../components/admin/AdminSidebar.jsx'
 import AdminTopbar from '../components/admin/AdminTopbar.jsx'
 import { RowMenu } from '../components/admin/AdminUI.jsx'
 import { formatAgo, formatWhen } from '../components/admin/admin-helpers.js'
 import { Drawer } from '../components/common/Overlays.jsx'
-import '../data/mock-admin.js' // seeds the new-order notifications
-import {
-  dismissToast,
-  removeNotification,
-  setNotificationsUnread,
-  useNotifications,
-  useToast,
-} from '../data/mock-store.js'
+import { dismissToast, useToast } from '../data/mock-store.js'
 import '../components/admin/admin-shell.css'
 
 const DESKTOP = '(min-width: 64rem)'
@@ -36,14 +30,14 @@ function useDesktop() {
  * it (and counts as read); its three-dot menu marks it read or unread, or
  * removes it, after which focus moves to a neighbour.
  */
-function NotificationList({ items }) {
+function NotificationList({ items, onRead, onRemove }) {
   const navigate = useNavigate()
   const listRef = useRef(null)
   if (items.length === 0) return <p className="text-muted">No notifications.</p>
 
   function remove(index) {
     const next = items[index + 1] ?? items[index - 1]
-    removeNotification(items[index].id)
+    onRemove(items[index].id)
     requestAnimationFrame(() => {
       const target = next && listRef.current?.querySelector(`[data-note="${next.id}"]`)
       ;(target ?? listRef.current?.closest('dialog')?.querySelector('.dialog__close'))?.focus()
@@ -79,7 +73,7 @@ function NotificationList({ items }) {
                 type="button"
                 data-note={note.id}
                 onClick={() => {
-                  setNotificationsUnread([note.id], false)
+                  onRead(note.id, true)
                   navigate(note.to)
                 }}
               >
@@ -94,8 +88,8 @@ function NotificationList({ items }) {
               label={`Options for ${note.title}`}
               items={[
                 note.unread
-                  ? { label: 'Mark as read', icon: 'view', onSelect: () => setNotificationsUnread([note.id], false) }
-                  : { label: 'Mark as unread', icon: 'bell', onSelect: () => setNotificationsUnread([note.id], true) },
+                  ? { label: 'Mark as read', icon: 'view', onSelect: () => onRead(note.id, true) }
+                  : { label: 'Mark as unread', icon: 'bell', onSelect: () => onRead(note.id, false) },
                 { label: 'Remove', icon: 'close', onSelect: () => remove(index) },
               ]}
             />
@@ -191,8 +185,22 @@ function AdminLayout() {
   const [collapsed, setCollapsed] = useState(false)
   const [navOpen, setNavOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
-  const notifications = useNotifications()
+  const [notifications, setNotifications] = useState([])
   const location = useLocation()
+
+  function loadNotifications() {
+    getNotifications().then(({ items }) => setNotifications(items), () => {})
+  }
+  useEffect(loadNotifications, [location.key]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  function readNotification(id, read) {
+    setNotifications((items) => items.map((item) => item.id === id ? { ...item, unread: !read } : item))
+    setNotificationRead(id, read).catch(loadNotifications)
+  }
+  function removeNotification(id) {
+    setNotifications((items) => items.filter((item) => item.id !== id))
+    deleteNotification(id).catch(loadNotifications)
+  }
 
   // Navigating away never leaves a drawer open behind it (adjusted during
   // render, React's documented pattern, so no stale frame paints).
@@ -222,7 +230,7 @@ function AdminLayout() {
           navControls={desktop ? 'admin-sidebar' : undefined}
           onToggleNav={() => (desktop ? setCollapsed((value) => !value) : setNavOpen(true))}
           unreadCount={unread}
-          onOpenNotifications={() => setNotificationsOpen(true)}
+          onOpenNotifications={() => { setNotificationsOpen(true); loadNotifications() }}
         />
         <main className="admin-main" id="main">
           <Outlet />
@@ -256,12 +264,12 @@ function AdminLayout() {
             className="admin-notes__mark"
             type="button"
             disabled={unread === 0}
-            onClick={() => setNotificationsUnread(notifications.map(({ id }) => id), false)}
+            onClick={() => { setNotifications((items) => items.map((item) => ({ ...item, unread: false }))); markAllNotificationsRead().catch(loadNotifications) }}
           >
             Mark all as read
           </button>
         </div>
-        <NotificationList items={notifications} />
+        <NotificationList items={notifications} onRead={readNotification} onRemove={removeNotification} />
       </Drawer>
 
       <AdminToast />

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
+import { trackOrder } from '../../api/orders.js'
 import Button from '../../components/common/Button.jsx'
 import { Input } from '../../components/common/FormControls.jsx'
 import OrderSummary, { OrderOverview } from '../../components/storefront/OrderSummary.jsx'
 import SignatureHeading from '../../components/storefront/SignatureHeading.jsx'
-import { findOrder, maskedPhoneEnd, trackingErrors } from '../../orders/orders.js'
+import { trackingErrors } from '../../orders/orders.js'
 import './track-order.css'
 
 const EMPTY = { reference: '', phone: '' }
@@ -12,11 +13,9 @@ const CHECKED = ['reference', 'phone']
 const fieldId = (name) => `track-${name}`
 
 /*
- * Public Track Order (Phase 2F, mock). A tracking ID (the order number) AND
- * the phone used at checkout, matched exactly against the orders Checkout
- * saved in this tab (orders.js): any mismatch gets the same neutral answer,
- * so a tracking ID alone reveals nothing. Read-only, from the saved snapshot (never the
- * cart). Lookup values stay in component state, never in the URL.
+ * Public Track Order. A tracking ID AND the phone used at checkout are sent
+ * to the privacy-neutral lookup endpoint. Lookup values stay in component
+ * state, never in the URL.
  */
 function TrackOrderPage() {
   const location = useLocation()
@@ -26,6 +25,7 @@ function TrackOrderPage() {
   const [attempted, setAttempted] = useState(false)
   const [notFound, setNotFound] = useState(false)
   const [order, setOrder] = useState(null)
+  const [pending, setPending] = useState(false)
   const resultRef = useRef(null)
   const refocusFormRef = useRef(false)
 
@@ -46,8 +46,9 @@ function TrackOrderPage() {
     if (attempted) setErrors(trackingErrors(next))
   }
 
-  function submit(event) {
+  async function submit(event) {
     event.preventDefault()
+    if (pending) return
     const found = trackingErrors(values)
     setErrors(found)
     setAttempted(true)
@@ -57,9 +58,17 @@ function TrackOrderPage() {
       document.getElementById(fieldId(first))?.focus()
       return
     }
-    const match = findOrder(values.reference, values.phone)
-    setOrder(match)
-    setNotFound(!match)
+    setPending(true)
+    try {
+      const match = await trackOrder({ trackingId: values.reference, phone: values.phone })
+      setOrder(match)
+      setNotFound(false)
+    } catch {
+      setOrder(null)
+      setNotFound(true)
+    } finally {
+      setPending(false)
+    }
   }
 
   function trackAnother() {
@@ -118,7 +127,7 @@ function TrackOrderPage() {
               try again.
             </p>
           )}
-          <Button type="submit" className="track__submit">
+          <Button type="submit" className="track__submit" loading={pending} loadingText="Finding Order…">
             Track Order
           </Button>
         </form>
@@ -132,8 +141,8 @@ function TrackOrderPage() {
    the items, then Track another order. No email, full phone, street address
    or notes on a public page. */
 function TrackResult({ order, headingRef, onTrackAnother }) {
-  const firstName = order.contact.name.split(/\s+/)[0]
-  const phoneEnd = maskedPhoneEnd(order.contact.phone)
+  const firstName = order.contact.firstName
+  const phoneEnd = order.contact.phoneEnding
 
   return (
     <div className="track-result order-sheet">

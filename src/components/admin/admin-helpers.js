@@ -17,8 +17,8 @@ export const STATUS = {
   in_stock: { label: 'In stock', tone: 'success' },
   low_stock: { label: 'Low stock', tone: 'warning' },
   out_of_stock: { label: 'Out of stock', tone: 'error' },
-  // Orders (their lifecycle: ORDER_STATUSES in mock-admin.js).
-  reserved: { label: 'Pending confirmation', tone: 'warning' },
+  // Orders.
+  pending_confirmation: { label: 'Pending confirmation', tone: 'warning' },
   confirmed: { label: 'Confirmed', tone: 'info' },
   out_for_delivery: { label: 'Out for delivery', tone: 'success' },
   delivery_failed: { label: 'Delivery failed', tone: 'error' },

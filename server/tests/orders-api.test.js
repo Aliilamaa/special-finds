@@ -1,0 +1,460 @@
+import assert from 'node:assert/strict'
+import { after, before, beforeEach, test } from 'node:test'
+import { createApp } from '../app.js'
+import { loadConfig } from '../config.js'
+import { createPool } from '../db/pool.js'
+import { assertTestDatabase } from '../db/safety.js'
+import { createSessionToken, hashSessionToken } from '../security/session.js'
+import { resetTestDatabase } from './database.js'
+
+const silent = { error() {} }
+let adminId, baseUrl, config, cookie, pool, server, sequence = 0
+const one = async (sql, values) => (await pool.query(sql, values)).rows[0]
+const id = async (sql, values) => String((await one(sql, values)).id)
+
+function request(method, path, { body, session, origin = config.appOrigin } = {}) {
+  const headers = {}
+  if (session) headers.Cookie = session
+  if (origin) headers.Origin = origin
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  return fetch(`${baseUrl}/api/v1${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+}
+const publicPost = (path, body) => request('POST', `/storefront${path}`, { body })
+const admin = (method, path, body) => request(method, `/admin${path}`, { body, session: cookie })
+const orderIdFor = async (order) => String((await one('SELECT id FROM orders WHERE tracking_id=$1', [order.reference])).id)
+
+async function product({ name = 'Rose Bag', sku = `BAG-${++sequence}`, price = 5000, sale = 4000, stock = 3, status = 'active' } = {}) {
+  const productId = await id(
+    'INSERT INTO products(status,name,slug,sku,base_price_cents,base_sale_price_cents) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',
+    [status, name, `${sku.toLowerCase()}-${sequence}`, sku, price, sale],
+  )
+  const variantId = await id("INSERT INTO product_variants(product_id,combination_key,stock,is_active) VALUES($1,'',$2,true) RETURNING id", [productId, stock])
+  return { productId, variantId, regularCents: price, unitCents: sale ?? price }
+}
+
+const checkoutBody = (item, overrides = {}) => ({
+  checkoutKey: crypto.randomUUID(),
+  customer: { name: 'Maya Saad', email: 'maya@example.com', phone: '70 123 456' },
+  delivery: { zone: 'inside_beirut', area: 'Hamra', address: 'Main Street', building: '', notes: '' },
+  lines: [{ productId: item.productId, variantId: item.variantId, quantity: 1, expectedRegularCents: item.regularCents, expectedUnitCents: item.unitCents }],
+  expected: { subtotalCents: item.unitCents, deliveryFeeCents: 500, totalCents: item.unitCents + 500 },
+  ...overrides,
+})
+
+before(async () => {
+  config = loadConfig(process.env)
+  pool = createPool(config, silent)
+  await assertTestDatabase(pool)
+  const app = createApp({ db: pool, config, logger: silent })
+  server = await new Promise((resolve, reject) => { const listening = app.listen(0, '127.0.0.1', () => resolve(listening)); listening.once('error', reject) })
+  baseUrl = `http://127.0.0.1:${server.address().port}`
+})
+
+beforeEach(async () => {
+  await resetTestDatabase(pool); sequence = 0
+  await pool.query('UPDATE store_settings SET delivery_fee_inside_cents=500,delivery_fee_outside_cents=900')
+  adminId = (await one("INSERT INTO admins(username,email,name,password_hash) VALUES('orders_admin','orders@example.com','Orders Admin','unused') RETURNING id")).id
+  const token = createSessionToken()
+  await pool.query("INSERT INTO admin_sessions(admin_id,token_hash,last_seen_at,expires_at) VALUES($1,$2,now(),now()+interval '1 day')", [adminId, hashSessionToken(token)])
+  cookie = `sf_admin=${token}`
+})
+
+after(async () => {
+  await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+  await pool.end()
+})
+
+test('checkout creates one immutable pending COD snapshot, reservation, history and notification', async () => {
+  const item = await product()
+  const response = await publicPost('/orders', checkoutBody(item))
+  assert.equal(response.status, 201)
+  const { order } = await response.json()
+  assert.match(order.reference, /^SF-[A-HJ-NP-Z2-9]{6}$/)
+  assert.equal(order.status, 'pending_confirmation')
+  assert.equal(order.paymentMethod, 'cod')
+  assert.deepEqual([order.lines[0].priceCents, order.lines[0].salePriceCents, order.lines[0].unitCents, order.totalCents], [5000, 4000, 4000, 4500])
+  const stock = await one('SELECT on_hand,reserved,available FROM variant_stock WHERE variant_id=$1', [item.variantId])
+  assert.deepEqual([Number(stock.on_hand), Number(stock.reserved), Number(stock.available)], [3, 1, 2])
+  assert.equal((await one('SELECT count(*)::int AS count FROM order_status_history')).count, 1)
+  assert.equal((await one('SELECT count(*)::int AS count FROM admin_notifications')).count, 1)
+  assert.equal((await one('SELECT count(*)::int AS count FROM stock_movements')).count, 0)
+  assert.equal((await one('SELECT count(*)::int AS count FROM payment_transactions')).count, 0)
+})
+
+test('checkout is idempotent by checkoutKey and duplicate cart identities are rejected', async () => {
+  const item = await product({ stock: 1 })
+  const body = checkoutBody(item)
+  const [first, retry] = await Promise.all([publicPost('/orders', body), publicPost('/orders', body)])
+  assert.deepEqual([first.status, retry.status], [201, 201])
+  assert.equal((await first.json()).order.reference, (await retry.json()).order.reference)
+  assert.equal((await one('SELECT count(*)::int AS count FROM orders')).count, 1)
+  assert.equal((await one('SELECT reserved FROM variant_stock WHERE variant_id=$1', [item.variantId])).reserved, '1')
+  const reused = { ...body, customer: { ...body.customer, name: 'Different Customer' } }
+  assert.equal((await publicPost('/orders', reused)).status, 409)
+  const duplicate = { ...checkoutBody(item), lines: [...body.lines, ...body.lines] }
+  assert.equal((await publicPost('/orders', duplicate)).status, 422)
+})
+
+test('concurrent final-stock checkouts serialize and cannot oversell', async () => {
+  const item = await product({ stock: 1 })
+  const responses = await Promise.all([publicPost('/orders', checkoutBody(item)), publicPost('/orders', checkoutBody(item))])
+  assert.deepEqual(responses.map(({ status }) => status).sort(), [201, 409])
+  assert.equal((await one('SELECT count(*)::int AS count FROM orders')).count, 1)
+  const stock = await one('SELECT on_hand,reserved,available FROM variant_stock WHERE variant_id=$1', [item.variantId])
+  assert.deepEqual([Number(stock.on_hand), Number(stock.reserved), Number(stock.available)], [1, 1, 0])
+})
+
+test('checkout rejects quote, fee, stock, lifecycle, pairing and mass-assignment tampering atomically', async () => {
+  const item = await product({ stock: 1 })
+  const other = await product({ name: 'Other', stock: 1 })
+  const attempts = [
+    { ...checkoutBody(item), status: 'confirmed' },
+    { ...checkoutBody(item), lines: [{ ...checkoutBody(item).lines[0], quantity: 0 }] },
+    { ...checkoutBody(item), lines: [{ ...checkoutBody(item).lines[0], expectedUnitCents: 1 }], expected: { subtotalCents: 1, deliveryFeeCents: 500, totalCents: 501 } },
+    { ...checkoutBody(item), expected: { subtotalCents: 4000, deliveryFeeCents: 1, totalCents: 4001 } },
+    { ...checkoutBody(item), lines: [{ ...checkoutBody(item).lines[0], quantity: 2 }], expected: { subtotalCents: 8000, deliveryFeeCents: 500, totalCents: 8500 } },
+    { ...checkoutBody(item), lines: [{ ...checkoutBody(item).lines[0], variantId: other.variantId }] },
+  ]
+  for (const body of attempts) assert.ok([409, 422].includes((await publicPost('/orders', body)).status))
+  await pool.query("UPDATE products SET status='archived' WHERE id=$1", [item.productId])
+  assert.equal((await publicPost('/orders', checkoutBody(item))).status, 409)
+  assert.equal((await one('SELECT count(*)::int AS count FROM orders')).count, 0)
+})
+
+test('missing delivery fee blocks checkout while free delivery snapshots zero', async () => {
+  const item = await product()
+  await pool.query('UPDATE store_settings SET delivery_fee_inside_cents=NULL')
+  assert.equal((await publicPost('/orders', checkoutBody(item))).status, 409)
+  await pool.query('UPDATE store_settings SET free_delivery=true')
+  const body = checkoutBody(item, { expected: { subtotalCents: 4000, deliveryFeeCents: 0, totalCents: 4000 } })
+  const response = await publicPost('/orders', body)
+  assert.equal(response.status, 201)
+  assert.equal((await response.json()).order.deliveryFeeCents, 0)
+})
+
+test('confirm preserves reservation; cancel releases it without moving On hand', async () => {
+  const item = await product()
+  let order = (await (await publicPost('/orders', checkoutBody(item))).json()).order
+  let orderId = await orderIdFor(order)
+  let response = await admin('POST', `/orders/${orderId}/confirm`, {})
+  assert.equal(response.status, 200)
+  assert.equal((await response.json()).order.status, 'confirmed')
+  assert.equal((await one('SELECT reserved FROM variant_stock WHERE variant_id=$1', [item.variantId])).reserved, '1')
+  assert.equal((await admin('POST', `/orders/${orderId}/cancel`, {})).status, 409)
+
+  order = (await (await publicPost('/orders', checkoutBody(item))).json()).order
+  orderId = await orderIdFor(order)
+  response = await admin('POST', `/orders/${orderId}/cancel`, {})
+  assert.equal(response.status, 200)
+  assert.equal((await response.json()).order.status, 'cancelled')
+  assert.equal((await one('SELECT stock FROM product_variants WHERE id=$1', [item.variantId])).stock, 3)
+  assert.equal((await one('SELECT reserved FROM variant_stock WHERE variant_id=$1', [item.variantId])).reserved, '1')
+})
+
+test('COD dispatch and failure atomically move stock and append one payment plus reversal', async () => {
+  const item = await product()
+  const order = (await (await publicPost('/orders', checkoutBody(item))).json()).order
+  const orderId = await orderIdFor(order)
+  await admin('POST', `/orders/${orderId}/confirm`, {})
+  let response = await admin('POST', `/orders/${orderId}/out-for-delivery`, {})
+  assert.equal(response.status, 200)
+  let detail = (await response.json()).order
+  assert.deepEqual([detail.status, detail.paymentStatus, detail.paymentMethod], ['out_for_delivery', 'paid', 'cod'])
+  assert.equal((await one('SELECT stock FROM product_variants WHERE id=$1', [item.variantId])).stock, 2)
+  assert.equal((await admin('POST', `/orders/${orderId}/out-for-delivery`, {})).status, 409)
+  response = await admin('POST', `/orders/${orderId}/delivery-failed`, {})
+  detail = (await response.json()).order
+  assert.deepEqual([detail.status, detail.paymentStatus], ['delivery_failed', 'unpaid'])
+  assert.equal((await one('SELECT stock FROM product_variants WHERE id=$1', [item.variantId])).stock, 3)
+  assert.equal((await admin('POST', `/orders/${orderId}/delivery-failed`, {})).status, 409)
+  const ledger = (await pool.query('SELECT kind,method,amount_cents FROM payment_transactions ORDER BY id')).rows
+  assert.deepEqual(ledger, [{ kind: 'payment', method: 'cod', amount_cents: 4500 }, { kind: 'reversal', method: 'cod', amount_cents: -4500 }])
+  assert.deepEqual((await pool.query('SELECT reason,quantity_change FROM stock_movements ORDER BY id')).rows, [
+    { reason: 'order_dispatch', quantity_change: -1 }, { reason: 'delivery_failed_return', quantity_change: 1 },
+  ])
+})
+
+test('Whish recognizes revenue once; dispatch and failure move stock without reversal', async () => {
+  const item = await product()
+  const order = (await (await publicPost('/orders', checkoutBody(item))).json()).order
+  const orderId = await orderIdFor(order)
+  await admin('POST', `/orders/${orderId}/confirm`, {})
+  assert.equal((await admin('POST', `/orders/${orderId}/mark-whish-paid`, { publicId: '' })).status, 422)
+  let response = await admin('POST', `/orders/${orderId}/mark-whish-paid`, { publicId: '  WH-123  ' })
+  let detail = (await response.json()).order
+  assert.deepEqual([detail.status, detail.paymentStatus, detail.paymentMethod, detail.whishPublicId], ['confirmed', 'paid', 'whish', 'WH-123'])
+  assert.equal((await admin('POST', `/orders/${orderId}/mark-whish-paid`, { publicId: 'WH-123' })).status, 409)
+  await admin('POST', `/orders/${orderId}/out-for-delivery`, {})
+  response = await admin('POST', `/orders/${orderId}/delivery-failed`, {})
+  detail = (await response.json()).order
+  assert.deepEqual([detail.status, detail.paymentStatus, detail.whishPublicId], ['delivery_failed', 'paid', 'WH-123'])
+  assert.deepEqual((await pool.query('SELECT kind,method,amount_cents FROM payment_transactions')).rows, [{ kind: 'payment', method: 'whish', amount_cents: 4500 }])
+  assert.equal((await one('SELECT stock FROM product_variants WHERE id=$1', [item.variantId])).stock, 3)
+})
+
+test('below-reserved stock blocks dispatch with no side effects until stock is restored', async () => {
+  const item = await product({ stock: 2 })
+  const order = (await (await publicPost('/orders', checkoutBody(item))).json()).order
+  const orderId = await orderIdFor(order)
+  await admin('POST', `/orders/${orderId}/confirm`, {})
+  await pool.query('UPDATE product_variants SET stock=0 WHERE id=$1', [item.variantId])
+  let response = await admin('POST', `/orders/${orderId}/out-for-delivery`, {})
+  assert.equal(response.status, 409)
+  assert.equal((await response.json()).error.code, 'dispatch_stock_shortage')
+  assert.equal((await one('SELECT status FROM orders WHERE id=$1', [orderId])).status, 'confirmed')
+  assert.equal((await one('SELECT count(*)::int AS count FROM stock_movements')).count, 0)
+  assert.equal((await one('SELECT count(*)::int AS count FROM payment_transactions')).count, 0)
+  await pool.query('UPDATE product_variants SET stock=2 WHERE id=$1', [item.variantId])
+  response = await admin('POST', `/orders/${orderId}/out-for-delivery`, {})
+  assert.equal(response.status, 200)
+})
+
+test('Track Order is phone-normalized, privacy-neutral and excludes payment/Admin data', async () => {
+  const item = await product()
+  const placed = (await (await publicPost('/orders', checkoutBody(item))).json()).order
+  let response = await publicPost('/track-order', { trackingId: placed.reference.toLowerCase(), phone: '+961 70 123 456' })
+  assert.equal(response.status, 200)
+  const text = JSON.stringify(await response.json())
+  assert.doesNotMatch(text, /payment|whish|notification|admin|customer_email|maya@example/i)
+  const failures = [
+    { trackingId: placed.reference, phone: '71 123 456' },
+    { trackingId: 'SF-AAAAAA', phone: '70 123 456' },
+  ]
+  const bodies = []
+  for (const body of failures) { response = await publicPost('/track-order', body); bodies.push([response.status, await response.json()]) }
+  assert.deepEqual(bodies[0], bodies[1])
+})
+
+test('Admin Order, finance, overview and notification endpoints are protected and real', async () => {
+  const item = await product()
+  const order = (await (await publicPost('/orders', checkoutBody(item))).json()).order
+  const orderId = await orderIdFor(order)
+  for (const path of ['/admin/orders', '/admin/orders/1', '/admin/finance/transactions', '/admin/finance/revenue', '/admin/overview', '/admin/notifications']) {
+    assert.equal((await request('GET', path)).status, 401, path)
+  }
+  await admin('POST', `/orders/${orderId}/confirm`, {})
+  await admin('POST', `/orders/${orderId}/out-for-delivery`, {})
+  const orders = await (await admin('GET', '/orders')).json()
+  assert.equal(orders.items.length, 1)
+  const transactions = await (await admin('GET', '/finance/transactions')).json()
+  assert.deepEqual([transactions.items.length, transactions.items[0].amountCents], [1, 4500])
+  const revenue = await (await admin('GET', '/finance/revenue?days=30')).json()
+  assert.equal(revenue.current.revenueCents, 4500)
+  const overview = await (await admin('GET', '/overview')).json()
+  assert.equal(overview.revenue.current.revenueCents, 4500)
+  const notifications = await (await admin('GET', '/notifications')).json()
+  assert.deepEqual([notifications.items.length, notifications.unreadCount], [1, 1])
+  assert.equal((await admin('PATCH', `/notifications/${notifications.items[0].id}`, { read: true })).status, 204)
+  assert.equal((await admin('DELETE', `/notifications/${notifications.items[0].id}`)).status, 204)
+})
+
+test('checkout allowlists reject mass assignment, pollution shapes and non-JSON bodies without writes', async () => {
+  const item = await product()
+  const forbidden = [
+    ['status', 'confirmed'], ['paymentStatus', 'paid'], ['paymentMethod', 'whish'], ['whishPublicId', 'WH-OWNED'],
+    ['number', 1], ['trackingId', 'SF-AAAAAA'], ['subtotalCents', 1], ['totalCents', 1],
+    ['sku', 'FORGED'], ['productName', 'Forged'], ['stock', 999], ['history', []], ['transactions', []], ['notification', {}],
+  ]
+  for (const [key, value] of forbidden) {
+    const response = await publicPost('/orders', { ...checkoutBody(item), [key]: value })
+    assert.equal(response.status, 422, key)
+  }
+  const line = checkoutBody(item); line.lines[0].sku = 'FORGED'
+  assert.equal((await publicPost('/orders', line)).status, 422)
+  const raw = await fetch(`${baseUrl}/api/v1/storefront/orders`, {
+    method: 'POST', headers: { Origin: config.appOrigin, 'Content-Type': 'application/json' },
+    body: JSON.stringify(checkoutBody(item)).replace('{', '{"__proto__":{"polluted":true},'),
+  })
+  assert.equal(raw.status, 400)
+  assert.equal({}.polluted, undefined)
+  assert.equal((await publicPost('/orders', { ...checkoutBody(item), customer: { ...checkoutBody(item).customer, constructor: { prototype: { polluted: true } } } })).status, 422)
+  assert.equal((await fetch(`${baseUrl}/api/v1/storefront/orders`, { method: 'POST', headers: { Origin: config.appOrigin, 'Content-Type': 'text/plain' }, body: '{}' })).status, 422)
+  assert.equal((await fetch(`${baseUrl}/api/v1/storefront/orders`, { method: 'POST', headers: { Origin: config.appOrigin, 'Content-Type': 'application/json' }, body: JSON.stringify({ padding: 'x'.repeat(110_000) }) })).status, 413)
+  assert.equal((await one('SELECT count(*)::int AS count FROM orders')).count, 0)
+})
+
+test('hostile text is parameterized and remains plain snapshot data; public responses keep Admin payment data private', async () => {
+  const item = await product({ name: '<img src=x onerror=alert(1)>' })
+  const body = checkoutBody(item, {
+    customer: { name: "Robert'); DROP TABLE orders;-- <script>alert(1)</script>", email: 'safe@example.com', phone: '70 123 456' },
+    delivery: { zone: 'inside_beirut', area: '<b>Hamra</b>', address: "1'); SELECT pg_sleep(1);--", building: '', notes: '<svg onload=alert(1)>' },
+  })
+  const response = await publicPost('/orders', body)
+  assert.equal(response.status, 201)
+  const placed = (await response.json()).order
+  assert.equal(placed.contact.name, body.customer.name)
+  assert.equal(placed.delivery.address, body.delivery.address)
+  assert.doesNotMatch(JSON.stringify(placed), /whishPublicId|paymentTransactions|adminId|checkoutKey/)
+  const orderId = await orderIdFor(placed)
+  await admin('POST', `/orders/${orderId}/confirm`, {})
+  const whish = await admin('POST', `/orders/${orderId}/mark-whish-paid`, { publicId: "WH-1'); DROP TABLE orders;--<script>" })
+  assert.equal(whish.status, 200)
+  const tracked = await publicPost('/track-order', { trackingId: placed.reference, phone: '70 123 456' })
+  const publicText = JSON.stringify(await tracked.json())
+  assert.doesNotMatch(publicText, /WH-1|payment|revenue|admin|checkoutKey|customer_email/i)
+  assert.equal((await one('SELECT count(*)::int AS count FROM orders')).count, 1)
+})
+
+test('all Step 5 Admin surfaces reject bad session states and production origin attacks', async () => {
+  const paths = ['/orders', '/orders/1', '/finance/transactions', '/finance/revenue', '/overview', '/notifications']
+  const expired = createSessionToken(); const revoked = createSessionToken()
+  await pool.query(`INSERT INTO admin_sessions(admin_id,token_hash,created_at,last_seen_at,expires_at)
+    VALUES($1,$2,now()-interval '2 days',now()-interval '2 days',now()-interval '1 day'),
+          ($1,$3,now(),now(),now()+interval '1 day')`, [adminId, hashSessionToken(expired), hashSessionToken(revoked)])
+  await pool.query('DELETE FROM admin_sessions WHERE token_hash=$1', [hashSessionToken(revoked)])
+  for (const bad of [undefined, 'sf_admin=invalid', `sf_admin=${expired}`, `sf_admin=${revoked}`]) {
+    for (const path of paths) assert.equal((await request('GET', `/admin${path}`, { session: bad })).status, 401, `${bad} ${path}`)
+  }
+  await pool.query('UPDATE admins SET is_enabled=false WHERE id=$1', [adminId])
+  for (const path of paths) assert.equal((await request('GET', `/admin${path}`, { session: cookie })).status, 401, `disabled ${path}`)
+  await pool.query('UPDATE admins SET is_enabled=true WHERE id=$1', [adminId])
+
+  const production = createApp({ db: pool, config: { ...config, nodeEnv: 'production' }, logger: silent })
+  const productionServer = await new Promise((resolve) => { const listening = production.listen(0, '127.0.0.1', () => resolve(listening)) })
+  const url = `http://127.0.0.1:${productionServer.address().port}/api/v1`
+  try {
+    for (const origin of [undefined, 'null', 'https://evil.example', `${config.appOrigin}.evil.example`]) {
+      const headers = { Cookie: cookie, 'Content-Type': 'application/json' }
+      if (origin !== undefined) headers.Origin = origin
+      assert.equal((await fetch(`${url}/admin/orders/1/confirm`, { method: 'POST', headers, body: '{}' })).status, 403)
+    }
+    const item = await product()
+    const publicResponse = await fetch(`${url}/storefront/orders`, { method: 'POST', headers: { Origin: config.appOrigin, 'Content-Type': 'application/json' }, body: JSON.stringify(checkoutBody(item)) })
+    assert.equal(publicResponse.status, 201, 'public checkout needs no Admin session')
+  } finally {
+    await new Promise((resolve, reject) => productionServer.close((error) => error ? reject(error) : resolve()))
+  }
+})
+
+test('opposite cart order stress has deterministic locks and never double-reserves stock', async () => {
+  for (let run = 0; run < 5; run += 1) {
+    const first = await product({ name: `First ${run}`, stock: 1, price: 1000, sale: null })
+    const second = await product({ name: `Second ${run}`, stock: 1, price: 2000, sale: null })
+    const lines = [first, second].map((item) => ({ productId: item.productId, variantId: item.variantId, quantity: 1, expectedRegularCents: item.regularCents, expectedUnitCents: item.unitCents }))
+    const make = (ordered) => checkoutBody(first, { checkoutKey: crypto.randomUUID(), lines: ordered, expected: { subtotalCents: 3000, deliveryFeeCents: 500, totalCents: 3500 } })
+    const attempts = await Promise.all([publicPost('/orders', make(lines)), publicPost('/orders', make(lines.toReversed()))])
+    assert.deepEqual(attempts.map(({ status }) => status).sort(), [201, 409])
+    const stocks = (await pool.query('SELECT reserved,available FROM variant_stock WHERE variant_id=ANY($1::bigint[]) ORDER BY variant_id', [[first.variantId, second.variantId]])).rows
+    assert.deepEqual(stocks.map((row) => [Number(row.reserved), Number(row.available)]), [[1, 0], [1, 0]])
+  }
+})
+
+test('checkout races Inventory adjustments and Product price changes without lost updates or stale snapshots', async () => {
+  for (let run = 0; run < 5; run += 1) {
+    const item = await product({ stock: 1 })
+    const [checkout, adjustment] = await Promise.all([
+      publicPost('/orders', checkoutBody(item)),
+      admin('POST', `/inventory/${item.variantId}/adjustments`, { delta: -1, reason: 'correction', note: null, acknowledgeStockBelowReserved: false }),
+    ])
+    assert.deepEqual([checkout.status, adjustment.status].sort(), [201, 409])
+    const stock = await one('SELECT on_hand,reserved,available FROM variant_stock WHERE variant_id=$1', [item.variantId])
+    assert.ok((Number(stock.on_hand) === 1 && Number(stock.reserved) === 1 && Number(stock.available) === 0)
+      || (Number(stock.on_hand) === 0 && Number(stock.reserved) === 0 && Number(stock.available) === 0))
+  }
+  for (let run = 0; run < 5; run += 1) {
+    const item = await product({ stock: 2 })
+    const [checkout] = await Promise.all([
+      publicPost('/orders', checkoutBody(item)),
+      pool.query('UPDATE product_variants SET sale_price_cents=3500 WHERE id=$1', [item.variantId]),
+    ])
+    assert.ok([201, 409].includes(checkout.status))
+    if (checkout.status === 201) {
+      const created = (await checkout.json()).order
+      const snapshot = await one('SELECT sale_price_cents FROM order_items WHERE order_id=$1', [await orderIdFor(created)])
+      assert.equal(snapshot.sale_price_cents, 4000)
+    }
+  }
+})
+
+test('forced item, history and notification failures roll the whole checkout back', async () => {
+  for (const table of ['order_items', 'order_status_history', 'admin_notifications']) {
+    const item = await product()
+    await pool.query(`CREATE TRIGGER step5_forced_failure BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION reject_row_changes()`)
+    try {
+      assert.equal((await publicPost('/orders', checkoutBody(item))).status, 500, table)
+      assert.equal((await one('SELECT count(*)::int AS count FROM orders')).count, 0)
+      assert.equal((await one('SELECT reserved FROM variant_stock WHERE variant_id=$1', [item.variantId])).reserved, '0')
+      assert.equal((await one('SELECT count(*)::int AS count FROM admin_notifications')).count, 0)
+    } finally {
+      await pool.query(`DROP TRIGGER step5_forced_failure ON ${table}`)
+    }
+  }
+})
+
+test('illegal and concurrent Admin transitions produce exactly one status, stock and ledger effect', async () => {
+  const pendingItem = await product({ stock: 2 })
+  const pending = (await (await publicPost('/orders', checkoutBody(pendingItem))).json()).order
+  const pendingId = await orderIdFor(pending)
+  assert.equal((await admin('POST', `/orders/${pendingId}/out-for-delivery`, {})).status, 409)
+  assert.equal((await admin('POST', `/orders/${pendingId}/delivery-failed`, {})).status, 409)
+  const decision = await Promise.all([admin('POST', `/orders/${pendingId}/confirm`, {}), admin('POST', `/orders/${pendingId}/cancel`, {})])
+  assert.deepEqual(decision.map(({ status }) => status).sort(), [200, 409])
+
+  const item = await product({ stock: 2 })
+  const placed = (await (await publicPost('/orders', checkoutBody(item))).json()).order
+  const orderId = await orderIdFor(placed)
+  await admin('POST', `/orders/${orderId}/confirm`, {})
+  assert.equal((await admin('POST', `/orders/${orderId}/cancel`, {})).status, 409)
+  const dispatches = await Promise.all([admin('POST', `/orders/${orderId}/out-for-delivery`, {}), admin('POST', `/orders/${orderId}/out-for-delivery`, {})])
+  assert.deepEqual(dispatches.map(({ status }) => status).sort(), [200, 409])
+  assert.equal((await one('SELECT stock FROM product_variants WHERE id=$1', [item.variantId])).stock, 1)
+  assert.equal((await one("SELECT count(*)::int AS count FROM payment_transactions WHERE order_id=$1 AND kind='payment'", [orderId])).count, 1)
+  const failures = await Promise.all([admin('POST', `/orders/${orderId}/delivery-failed`, {}), admin('POST', `/orders/${orderId}/delivery-failed`, {})])
+  assert.deepEqual(failures.map(({ status }) => status).sort(), [200, 409])
+  assert.equal((await one('SELECT stock FROM product_variants WHERE id=$1', [item.variantId])).stock, 2)
+  assert.equal((await one("SELECT count(*)::int AS count FROM payment_transactions WHERE order_id=$1 AND kind='reversal'", [orderId])).count, 1)
+  assert.equal((await one('SELECT COALESCE(sum(amount_cents),0)::int AS net FROM payment_transactions WHERE order_id=$1', [orderId])).net, 0)
+})
+
+test('multi-line dispatch is atomic and delivery fee/free-delivery revenue is exact', async () => {
+  const first = await product({ stock: 2, price: 6000, sale: null })
+  const second = await product({ stock: 2, price: 4000, sale: null })
+  const lines = [first, second].map((item) => ({ productId: item.productId, variantId: item.variantId, quantity: 1, expectedRegularCents: item.unitCents, expectedUnitCents: item.unitCents }))
+  const placed = (await (await publicPost('/orders', checkoutBody(first, { lines, expected: { subtotalCents: 10000, deliveryFeeCents: 500, totalCents: 10500 } }))).json()).order
+  const orderId = await orderIdFor(placed)
+  await admin('POST', `/orders/${orderId}/confirm`, {})
+  await pool.query('UPDATE product_variants SET stock=0 WHERE id=$1', [second.variantId])
+  assert.equal((await admin('POST', `/orders/${orderId}/out-for-delivery`, {})).status, 409)
+  assert.deepEqual((await pool.query('SELECT stock FROM product_variants WHERE id=ANY($1::bigint[]) ORDER BY id', [[first.variantId, second.variantId]])).rows.map(({ stock }) => stock), [2, 0])
+  assert.equal((await one('SELECT count(*)::int AS count FROM stock_movements WHERE order_id=$1', [orderId])).count, 0)
+  await pool.query('UPDATE product_variants SET stock=2 WHERE id=$1', [second.variantId])
+  assert.equal((await admin('POST', `/orders/${orderId}/out-for-delivery`, {})).status, 200)
+  assert.equal((await one("SELECT amount_cents FROM payment_transactions WHERE order_id=$1 AND kind='payment'", [orderId])).amount_cents, 10500)
+
+  await pool.query('UPDATE store_settings SET free_delivery=true')
+  const freeItem = await product({ price: 10000, sale: null })
+  const free = (await (await publicPost('/orders', checkoutBody(freeItem, { expected: { subtotalCents: 10000, deliveryFeeCents: 0, totalCents: 10000 } }))).json()).order
+  const freeId = await orderIdFor(free)
+  await admin('POST', `/orders/${freeId}/confirm`, {}); await admin('POST', `/orders/${freeId}/out-for-delivery`, {})
+  assert.equal((await one("SELECT amount_cents FROM payment_transactions WHERE order_id=$1 AND kind='payment'", [freeId])).amount_cents, 10000)
+})
+
+test('active option Products checkout by stable Product/Variant identity and reject historical Variants', async () => {
+  const item = await product({ stock: 2 })
+  await pool.query('UPDATE product_variants SET is_active=false WHERE id=$1', [item.variantId])
+  const optionId = await id("INSERT INTO product_options(product_id,name,position,is_active) VALUES($1,'Color',1,true) RETURNING id", [item.productId])
+  const valueId = await id("INSERT INTO product_option_values(option_id,label,position,price_adjustment_cents,is_active) VALUES($1,'Rose',1,0,true) RETURNING id", [optionId])
+  const variantId = await id("INSERT INTO product_variants(product_id,combination_key,sku,stock,is_active) VALUES($1,$2,'ROSE-1',2,true) RETURNING id", [item.productId, valueId])
+  await pool.query('INSERT INTO variant_option_values(product_id,variant_id,option_id,option_value_id) VALUES($1,$2,$3,$4)', [item.productId, variantId, optionId, valueId])
+  const optionItem = { ...item, variantId }
+  const response = await publicPost('/orders', checkoutBody(optionItem))
+  assert.equal(response.status, 201)
+  const line = (await response.json()).order.lines[0]
+  assert.deepEqual(line.options, [{ name: 'Color', value: 'Rose' }])
+  assert.equal((await publicPost('/orders', checkoutBody(item))).status, 409)
+})
+
+test('Order snapshots, status history and finance ledger reject direct mutation', async () => {
+  const item = await product()
+  const placed = (await (await publicPost('/orders', checkoutBody(item))).json()).order
+  const orderId = await orderIdFor(placed)
+  await admin('POST', `/orders/${orderId}/confirm`, {}); await admin('POST', `/orders/${orderId}/out-for-delivery`, {})
+  for (const statement of [
+    ['UPDATE order_items SET product_name=$2 WHERE order_id=$1', [orderId, 'Changed']],
+    ['DELETE FROM order_status_history WHERE order_id=$1', [orderId]],
+    ['UPDATE payment_transactions SET amount_cents=1 WHERE order_id=$1', [orderId]],
+    ['DELETE FROM payment_transactions WHERE order_id=$1', [orderId]],
+  ]) await assert.rejects(pool.query(...statement), (error) => error.code === '55000')
+  assert.equal((await one('SELECT product_name FROM order_items WHERE order_id=$1', [orderId])).product_name, 'Rose Bag')
+  assert.equal((await one('SELECT amount_cents FROM payment_transactions WHERE order_id=$1', [orderId])).amount_cents, 4500)
+})

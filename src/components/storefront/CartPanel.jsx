@@ -54,7 +54,7 @@ export function CartTitle() {
  * removes the line; `onRemove` lets the list move focus once the line, and
  * the button, are gone.
  */
-export function CartLine({ item, onRemove }) {
+export function CartLine({ item, onRemove, disabled = false }) {
   const cart = useCart()
 
   return (
@@ -70,7 +70,9 @@ export function CartLine({ item, onRemove }) {
           <button
             className="cart-line__remove"
             type="button"
+            aria-disabled={disabled || undefined}
             onClick={() => {
+              if (disabled) return
               onRemove?.()
               cart.remove(item)
             }}
@@ -93,6 +95,7 @@ export function CartLine({ item, onRemove }) {
             max={item.availableQuantity}
             onChange={(quantity) => cart.setQuantity(item, quantity)}
             label={`Quantity, ${describe(item)}`}
+            disabled={disabled}
           />
           <p className="cart-line__total">
             <span className="visually-hidden">Line total: </span>

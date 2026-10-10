@@ -37,6 +37,14 @@ export function indexCategories(tree) {
   return index
 }
 
+const categoryIndexes = new WeakMap()
+
+/** Return a category's breadcrumb without coupling catalogue UI to mock data. */
+export function categoryPath(categories, slug) {
+  if (!categoryIndexes.has(categories)) categoryIndexes.set(categories, indexCategories(categories))
+  return categoryIndexes.get(categories).get(slug)?.names.join(' › ') ?? ''
+}
+
 export const PRICE_SORTS = [
   { value: 'price-asc', label: 'Price: Low to High' },
   { value: 'price-desc', label: 'Price: High to Low' },

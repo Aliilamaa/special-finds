@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useReducer, useState } from 'react'
 import { useLocation } from 'react-router-dom'
+import { getStorefrontProductBySlug } from '../api/products.js'
 import {
   CartContext,
   cartCount,
@@ -57,6 +58,14 @@ function CartProvider({ children }) {
       },
       remove(item) {
         dispatch({ type: 'remove', id: item.id })
+      },
+      async refresh() {
+        const products = (await Promise.allSettled(
+          [...new Set(lines.map(({ slug }) => slug))].map(getStorefrontProductBySlug),
+        )).flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
+        const refreshed = cartReducer(lines, { type: 'refresh', products })
+        dispatch({ type: 'refresh', products })
+        return cartItems(refreshed)
       },
       /** Only after an order is placed. */
       clear() {

@@ -1,22 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { getInventory, getInventorySummary } from '../../api/inventory.js'
+import { getOverview } from '../../api/orders.js'
 import { useAuth } from '../../auth/auth-context.js'
 import { BarChart, Card, Donut, StatCard, StatusBadge, Thumb, Trend } from '../../components/admin/AdminUI.jsx'
 import { STATUS } from '../../components/admin/admin-helpers.js'
-import {
-  inProgress,
-  revenueCents,
-  revenueSeries,
-  reversedIn,
-  soldIn,
-  topProducts,
-  totalOf,
-  useOrders,
-} from '../../data/mock-admin.js'
 import { productName } from '../../data/mock-store.js'
 import { formatPrice } from '../../utils/money.js'
-import { OrdersTable } from './OrdersPage.jsx'
+import OrdersTable from '../../components/admin/OrdersTable.jsx'
 
 /** Overview's Inventory figures: the summary (Restock needed) and the first five alerts. */
 function useInventoryOverview() {
@@ -35,21 +26,25 @@ function useInventoryOverview() {
 function OverviewPage() {
   const { admin } = useAuth()
   const navigate = useNavigate()
-  const orders = useOrders()
   const firstName = admin.name.trim().split(/\s+/)[0]
-
-  // New orders: received and waiting for review. In progress: confirmed, not out for delivery yet.
-  const newOrders = orders.filter((order) => order.status === 'reserved').length
-  const confirmed = orders.filter(inProgress).length
-  const revenue = revenueCents(orders, 30)
-  const reversed = totalOf(reversedIn(orders, 30))
-  const moneySeries = revenueSeries(orders, 30)
+  const [overview, setOverview] = useState(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    getOverview({ signal: controller.signal }).then(setOverview, () => !controller.signal.aborted && setOverview(false))
+    return () => controller.abort()
+  }, [])
   // Inventory from the server: Restock needed counts out-of-stock variants
   // (SKUs, never products); the alerts list is Inventory's own "Low or out of
   // stock" view (low first). Rows and "View all" open Inventory in the app
   // (buttons: no address on hover).
   const inventory = useInventoryOverview()
-  const top = topProducts(soldIn(orders, 30)).slice(0, 5)
+  const newOrders = overview?.orderCounts.pendingConfirmation ?? '—'
+  const confirmed = overview?.orderCounts.confirmed ?? '—'
+  const revenue = overview?.revenue.current.revenueCents ?? 0
+  const reversed = overview?.revenue.current.reversedCents ?? 0
+  const moneySeries = overview?.revenue.series ?? []
+  const top = overview?.revenue.topProducts?.slice(0, 5) ?? []
+  const orders = overview?.recentOrders ?? []
 
   return (
     <div className="admin-page">
@@ -67,7 +62,7 @@ function OverviewPage() {
           Store at a glance
         </h2>
         <ul className="admin-stats">
-          <StatCard icon="orders" label="New orders" value={newOrders} to="/admin/orders?status=reserved">
+          <StatCard icon="orders" label="New orders" value={newOrders} to="/admin/orders?status=pending_confirmation">
             Waiting for your review
           </StatCard>
           <StatCard icon="truck" label="Orders in progress" value={confirmed} to="/admin/orders?status=in_progress">
@@ -84,7 +79,7 @@ function OverviewPage() {
             series={moneySeries.map(({ value }) => value)}
             to="/admin/revenue"
           >
-            <Trend current={revenue} previous={revenueCents(orders, 30, true)} />
+            {overview && <Trend current={revenue} previous={overview.revenue.previous.revenueCents} />}
           </StatCard>
         </ul>
       </section>
@@ -107,7 +102,7 @@ function OverviewPage() {
               <div className="ov-revenue__total">
                 <p className="admin-figure">{formatPrice(revenue)}</p>
                 <p className="text-muted">Paid by COD as orders go out, or via Whish</p>
-                <Trend current={revenue} previous={revenueCents(orders, 30, true)} />
+                {overview && <Trend current={revenue} previous={overview.revenue.previous.revenueCents} />}
               </div>
               <Donut
                 label={`Payments, last 30 days: ${formatPrice(revenue)} paid by COD or Whish, ${formatPrice(reversed)} COD reversed after failed deliveries`}
@@ -123,7 +118,7 @@ function OverviewPage() {
                 ]}
               />
             </div>
-            <BarChart data={moneySeries} label="Revenue per day, last 30 days" />
+            <BarChart data={moneySeries.map((item) => ({ ...item, date: new Date(item.date) }))} label="Revenue per day, last 30 days" />
           </Card>
         </div>
 

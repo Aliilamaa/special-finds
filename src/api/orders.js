@@ -1,0 +1,24 @@
+import { apiRequest } from './client.js'
+
+const query = (values) => {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(values)) if (value !== '' && value != null) params.set(key, value)
+  return params.toString()
+}
+
+export const placeOrder = (body) => apiRequest('/storefront/orders', { method: 'POST', body, authFailure: false }).then(({ order }) => order)
+export const trackOrder = (body) => apiRequest('/storefront/track-order', { method: 'POST', body, authFailure: false }).then(({ order }) => order)
+
+export const getOrders = (filters = {}, { signal } = {}) => apiRequest(`/admin/orders?${query(filters)}`, { signal })
+export const getOrder = (id, { signal } = {}) => apiRequest(`/admin/orders/${id}`, { signal }).then(({ order }) => order)
+export const runOrderAction = (id, action) => apiRequest(`/admin/orders/${id}/${action}`, { method: 'POST', body: {} }).then(({ order }) => order)
+export const markWhishPaid = (id, publicId) => apiRequest(`/admin/orders/${id}/mark-whish-paid`, { method: 'POST', body: { publicId } }).then(({ order }) => order)
+
+export const getTransactions = (filters = {}, { signal } = {}) => apiRequest(`/admin/finance/transactions?${query(filters)}`, { signal })
+export const getRevenue = (days, { signal } = {}) => apiRequest(`/admin/finance/revenue?days=${days}`, { signal })
+export const getOverview = ({ signal } = {}) => apiRequest('/admin/overview', { signal })
+
+export const getNotifications = ({ signal } = {}) => apiRequest('/admin/notifications', { signal })
+export const setNotificationRead = (id, read) => apiRequest(`/admin/notifications/${id}`, { method: 'PATCH', body: { read } })
+export const markAllNotificationsRead = () => apiRequest('/admin/notifications/read-all', { method: 'PATCH', body: {} })
+export const deleteNotification = (id) => apiRequest(`/admin/notifications/${id}`, { method: 'DELETE' })

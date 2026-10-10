@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { afterEach, test } from 'node:test'
+import { setUnauthorizedHandler } from '../../src/api/client.js'
+import {
+  deleteNotification,
+  getNotifications,
+  getOrder,
+  getOrders,
+  getOverview,
+  getRevenue,
+  getTransactions,
+  markAllNotificationsRead,
+  markWhishPaid,
+  placeOrder,
+  runOrderAction,
+  setNotificationRead,
+  trackOrder,
+} from '../../src/api/orders.js'
+import { cartItems, cartReducer, cartSnapshot } from '../../src/cart/cart.js'
+import {
+  CASH_ON_DELIVERY,
+  checkoutErrors,
+  deliveryFeeCents,
+  lastConfirmation,
+  orderTotals,
+  saveConfirmation,
+  trackingErrors,
+} from '../../src/orders/orders.js'
+
+const originalFetch = globalThis.fetch
+const source = (path) => readFile(new URL(`../../src/${path}`, import.meta.url), 'utf8')
+const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
+afterEach(() => { globalThis.fetch = originalFetch; setUnauthorizedHandler(null) })
+
+test('Order API helpers use the public and protected contracts with exact mutations', async () => {
+  const calls = []
+  globalThis.fetch = async (url, options = {}) => {
+    const method = options.method ?? 'GET'
+    calls.push({ url, method, body: options.body && JSON.parse(options.body) })
+    if (method === 'DELETE' || method === 'PATCH') return new Response(null, { status: 204 })
+    if (url.includes('/storefront/')) return json({ order: { reference: 'SF-ABC234' } }, url.endsWith('/orders') ? 201 : 200)
+    if (url.includes('/finance/transactions')) return json({ items: [], pagination: {} })
+    if (url.includes('/finance/revenue')) return json({ current: { revenueCents: 0 } })
+    if (url.endsWith('/overview')) return json({ orderCounts: {} })
+    if (url.endsWith('/notifications')) return json({ items: [], unreadCount: 0 })
+    if (url.match(/\/orders\/7(?:\/|$)/)) return json({ order: { id: '7' } })
+    return json({ items: [], pagination: {}, counts: {} })
+  }
+  const body = { checkoutKey: crypto.randomUUID() }
+  assert.equal((await placeOrder(body)).reference, 'SF-ABC234')
+  assert.equal((await trackOrder({ trackingId: 'SF-ABC234', phone: '03 123 456' })).reference, 'SF-ABC234')
+  await getOrders({ page: 2, search: 'SF-ABC234', status: '', period: '7' })
+  await getOrder('7'); await runOrderAction('7', 'confirm'); await markWhishPaid('7', 'WH-1')
+  await getTransactions({ page: 1, status: 'reversed' }); await getRevenue(30); await getOverview(); await getNotifications()
+  await setNotificationRead('9', true); await markAllNotificationsRead(); await deleteNotification('9')
+  assert.deepEqual(calls.map(({ method, url }) => `${method} ${url}`), [
+    'POST /api/v1/storefront/orders', 'POST /api/v1/storefront/track-order',
+    'GET /api/v1/admin/orders?page=2&search=SF-ABC234&period=7', 'GET /api/v1/admin/orders/7',
+    'POST /api/v1/admin/orders/7/confirm', 'POST /api/v1/admin/orders/7/mark-whish-paid',
+    'GET /api/v1/admin/finance/transactions?page=1&status=reversed', 'GET /api/v1/admin/finance/revenue?days=30',
+    'GET /api/v1/admin/overview', 'GET /api/v1/admin/notifications', 'PATCH /api/v1/admin/notifications/9',
+    'PATCH /api/v1/admin/notifications/read-all', 'DELETE /api/v1/admin/notifications/9',
+  ])
+  assert.deepEqual(calls[0].body, body)
+  assert.deepEqual(calls[5].body, { publicId: 'WH-1' })
+  assert.deepEqual(calls[10].body, { read: true })
+})
+
+test('checkout helpers keep COD-only totals, mandatory fields, real zones, and safe confirmation storage', () => {
+  assert.deepEqual(CASH_ON_DELIVERY, { id: 'cod', label: 'Cash on Delivery' })
+  const valid = { name: 'Maya Saad', email: 'maya@example.com', phone: '70 123 456', area: 'Hamra', zone: 'inside_beirut', address: 'Main Street' }
+  assert.deepEqual(checkoutErrors(valid), {})
+  assert.ok(checkoutErrors({ ...valid, email: '' }).email)
+  assert.ok(checkoutErrors({ ...valid, phone: '123' }).phone)
+  assert.equal(deliveryFeeCents({ freeDelivery: true }, 'inside_beirut'), 0)
+  assert.equal(deliveryFeeCents({ freeDelivery: false, deliveryFeeInside: '5.00' }, 'inside_beirut'), 500)
+  assert.equal(deliveryFeeCents({ freeDelivery: false, deliveryFeeInside: '' }, 'inside_beirut'), null)
+  assert.deepEqual(orderTotals([{ lineCents: 4200 }], 500), { subtotalCents: 4200, deliveryFeeCents: 500, totalCents: 4700 })
+  assert.ok(trackingErrors({ reference: 'bad', phone: '70 123 456' }).reference)
+  const values = new Map(); const storage = { setItem: (key, value) => values.set(key, value), getItem: (key) => values.get(key) }
+  saveConfirmation({ reference: 'SF-ABC234', status: 'pending_confirmation' }, storage)
+  assert.deepEqual(lastConfirmation(storage), { reference: 'SF-ABC234', status: 'pending_confirmation' })
+})
+
+test('catalogue refresh updates price and availability without silently reducing requested quantity', () => {
+  const product = {
+    id: '1', slug: 'bag', name: 'Bag', media: [], options: [], sellableVariantId: '2',
+    variants: [{ id: '2', optionValueIds: [], price: { regularCents: 5000, saleCents: null, currentCents: 5000 }, availableQuantity: 4 }],
+  }
+  let lines = cartReducer([], { type: 'add', line: cartSnapshot(product, product.variants[0]), quantity: 3 })
+  const changed = { ...product, variants: [{ ...product.variants[0], price: { regularCents: 5500, saleCents: null, currentCents: 5500 }, availableQuantity: 1 }] }
+  lines = cartReducer(lines, { type: 'refresh', products: [changed] })
+  assert.deepEqual([lines[0].quantity, lines[0].availableQuantity, cartItems(lines)[0].unitCents], [3, 1, 5500])
+})
+
+test('checkout, confirmation and tracking UI use real APIs with pending, conflict, focus and privacy states', async () => {
+  const [checkout, track, orderHelpers] = await Promise.all([
+    source('pages/storefront/CheckoutPage.jsx'), source('pages/storefront/TrackOrderPage.jsx'), source('orders/orders.js'),
+  ])
+  assert.match(checkout, /Promise\.all\(\[\s*cart\.refresh\(\),\s*loadPublicStorefront\(\{ force: true \}\)/)
+  assert.match(checkout, /if \(pending\) return/)
+  assert.match(checkout, /loading=\{pending\}/)
+  assert.ok(checkout.indexOf('await placeOrder') < checkout.indexOf('cart.clear()'))
+  assert.match(checkout, /stock_changed[\s\S]*Review its quantity/)
+  assert.match(checkout, /quote_changed[\s\S]*price or delivery detail changed/i)
+  assert.match(checkout, /Your cart is safe/)
+  assert.match(checkout, /Pending confirmation|order\.status/)
+  assert.doesNotMatch(checkout, /Whish|email was sent|mock Product/i)
+  assert.match(track, /await trackOrder\(\{ trackingId: values\.reference, phone: values\.phone \}\)/)
+  assert.match(track, /catch \{[\s\S]*setNotFound\(true\)/)
+  assert.doesNotMatch(track, /order\.(?:paymentStatus|paymentMethod|whishPublicId)|order\.contact\.email/)
+  assert.doesNotMatch(orderHelpers, /findOrder\(|useOrders|mock-admin/)
+})
+
+test('Admin Orders, finance and bell are server-backed with guarded actions and no mock fallback', async () => {
+  const [orders, finance, overview, layout, api, checkoutCss, adminCss] = await Promise.all([
+    source('pages/admin/OrdersPage.jsx'), source('pages/admin/FinancePages.jsx'), source('pages/admin/OverviewPage.jsx'),
+    source('layouts/AdminLayout.jsx'), source('api/orders.js'), source('pages/storefront/checkout.css'), source('components/admin/admin.css'),
+  ])
+  for (const text of [orders, finance, overview, layout, api]) assert.doesNotMatch(text, /mock-admin|useOrders|transactionsOf|revenueCents\(|useNotifications/)
+  assert.match(orders, /shown\.allowedActions/)
+  for (const action of ['confirm', 'cancel', 'out_for_delivery', 'delivery_failed', 'mark_whish_paid']) assert.match(orders, new RegExp(action))
+  assert.match(orders, /busyAction/)
+  assert.match(orders, /dispatch_stock_shortage[\s\S]*Restore stock before dispatch/)
+  assert.match(orders, /Whish Public ID/)
+  assert.match(orders, /ConfirmDialog[\s\S]*Cancel order[\s\S]*delivery as failed/)
+  assert.match(finance, /getTransactions/); assert.match(finance, /getRevenue/); assert.match(finance, /amountCents/)
+  assert.match(overview, /getOverview/)
+  assert.match(layout, /getNotifications/); assert.match(layout, /markAllNotificationsRead/); assert.match(layout, /Notifications, \$\{unreadCount\} unread|unreadCount/)
+  assert.match(checkoutCss, /@media \(max-width: 30rem\)/)
+  assert.match(adminCss, /\.admin-table-scroll/)
+})

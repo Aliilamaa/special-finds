@@ -17,6 +17,7 @@ import { createBrandService } from './services/brandService.js'
 import { createCategoryService } from './services/categoryService.js'
 import { createInventoryService } from './services/inventoryService.js'
 import { createMediaService } from './services/mediaService.js'
+import { createOrderService } from './services/orderService.js'
 import { createProductService } from './services/productService.js'
 import { createStoreDetailsService } from './services/storeDetailsService.js'
 import { createStorefrontService } from './services/storefrontService.js'
@@ -29,6 +30,7 @@ export function createApp({
   config,
   logger = console,
   authRateLimiter = createLoginRateLimiter(),
+  trackRateLimiter = createLoginRateLimiter({ limit: 30 }),
   mediaStorage,
 }) {
   if (!db) throw new TypeError('createApp requires a database client.')
@@ -46,6 +48,7 @@ export function createApp({
   const mediaService = createMediaService({ db, storage: activeMediaStorage, baseUrl: config.mediaBaseUrl ?? '/media', logger })
   const productService = createProductService({ db, baseUrl: mediaBaseUrl })
   const inventoryService = createInventoryService({ db, baseUrl: mediaBaseUrl })
+  const orderService = createOrderService({ db, baseUrl: mediaBaseUrl })
   const brandService = createBrandService({ db, storage: activeMediaStorage, baseUrl: mediaBaseUrl })
   const categoryService = createCategoryService({ db, storage: activeMediaStorage, baseUrl: mediaBaseUrl })
   const storeDetailsService = createStoreDetailsService(db)
@@ -56,8 +59,8 @@ export function createApp({
   const requireAdmin = createRequireAdmin({ authService, cookie })
   app.use(`${API_PREFIX}/health`, createHealthRouter({ db }))
   app.use(`${API_PREFIX}/auth`, jsonBody(), createAuthRouter({ authService, cookie, rateLimiter: authRateLimiter }))
-  app.use(`${API_PREFIX}/admin`, createAdminRouter({ requireAdmin, brandService, categoryService, inventoryService, mediaService, productService, storeDetailsService, websiteContentService }))
-  app.use(`${API_PREFIX}/storefront`, createStorefrontRouter({ service: storefrontService, productService: storefrontProductService }))
+  app.use(`${API_PREFIX}/admin`, createAdminRouter({ requireAdmin, brandService, categoryService, inventoryService, mediaService, orderService, productService, storeDetailsService, websiteContentService }))
+  app.use(`${API_PREFIX}/storefront`, createStorefrontRouter({ service: storefrontService, productService: storefrontProductService, orderService, trackRateLimiter }))
   app.use(config.mediaBaseUrl ?? '/media', createPublicMediaRouter({ service: mediaService, storage: activeMediaStorage }))
   app.use(notFound)
   app.use(errorHandler(logger))

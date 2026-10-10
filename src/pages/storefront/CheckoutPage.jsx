@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, Navigate, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { ApiError } from '../../api/client.js'
+import { placeOrder } from '../../api/orders.js'
 import { useCart } from '../../cart/cart.js'
 import Button from '../../components/common/Button.jsx'
 import { EmptyState } from '../../components/common/Feedback.jsx'
@@ -8,15 +10,15 @@ import BackButton from '../../components/storefront/BackButton.jsx'
 import { CartLine } from '../../components/storefront/CartPanel.jsx'
 import OrderSummary, { OrderOverview, OrderTotals } from '../../components/storefront/OrderSummary.jsx'
 import SignatureHeading from '../../components/storefront/SignatureHeading.jsx'
-import { publicDeliverySettings, usePublicStorefront } from '../../api/store-content.js'
+import { loadPublicStorefront, publicDeliverySettings, usePublicStorefront } from '../../api/store-content.js'
 import {
   CASH_ON_DELIVERY,
   DELIVERY_ZONES,
   checkoutErrors,
   deliveryFeeCents,
-  lastOrder,
+  lastConfirmation,
   orderTotals,
-  placeOrder,
+  saveConfirmation,
 } from '../../orders/orders.js'
 import { formatPrice } from '../../utils/money.js'
 import './checkout.css'
@@ -32,12 +34,12 @@ const optional = (label) => (
 )
 
 /*
- * Guest checkout (Phase 2E, mock): your details on the left; on the right
+ * Guest checkout: your details on the left; on the right
  * one column with the order (the live cart, editable with the same lines as
  * the cart drawer), its totals, Cash on Delivery and Place Order. Errors
  * show after the first Place Order and then follow every edit. Nothing
- * leaves the browser: a valid order is saved for this tab, the cart is
- * cleared, and the confirmation reads the saved order back.
+ * reaches the public Order API only after the current Product and delivery
+ * quote has been refreshed.
  */
 export function CheckoutPage() {
   const cart = useCart()
@@ -45,6 +47,9 @@ export function CheckoutPage() {
   const [values, setValues] = useState(EMPTY)
   const [errors, setErrors] = useState({})
   const [attempted, setAttempted] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [submitError, setSubmitError] = useState('')
+  const checkoutKey = useRef(crypto.randomUUID())
   const refocusRef = useRef(false)
   const settings = publicDeliverySettings(usePublicStorefront().data)
 
@@ -83,12 +88,15 @@ export function CheckoutPage() {
   function change(event) {
     const next = { ...values, [event.target.name]: event.target.value }
     setValues(next)
+    setSubmitError('')
     if (attempted) setErrors(checkoutErrors(next))
   }
 
-  function submit(event) {
+  async function submit(event) {
     event.preventDefault()
+    if (pending) return
     const found = checkoutErrors(values)
+    if (totals.deliveryFeeCents == null) found.zone = 'Delivery is not available for this zone yet.'
     setErrors(found)
     setAttempted(true)
     const first = CHECKED.find((name) => found[name])
@@ -97,22 +105,56 @@ export function CheckoutPage() {
       return
     }
     const trimmed = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value.trim()]))
-    placeOrder({
-      items: cart.items,
-      contact: { name: trimmed.name, email: trimmed.email, phone: trimmed.phone },
-      delivery: {
-        zone: trimmed.zone,
-        address: trimmed.address,
-        area: trimmed.area,
-        building: trimmed.building,
-        notes: trimmed.notes,
-      },
-      // The fee the shopper was just shown is the one the order keeps.
-      deliveryFeeCents: totals.deliveryFeeCents,
-    })
-    // Only now, with the order saved, does the cart empty.
-    cart.clear()
-    navigate('/checkout/confirmation', { replace: true })
+    setPending(true)
+    setSubmitError('')
+    try {
+      const [items, storefront] = await Promise.all([
+        cart.refresh(),
+        loadPublicStorefront({ force: true }),
+      ])
+      if (items.some((item) => item.availableQuantity < item.quantity)) {
+        setSubmitError('Stock changed for an item in your cart. Review its quantity, then try again.')
+        return
+      }
+      const currentTotals = orderTotals(items, deliveryFeeCents(publicDeliverySettings(storefront), trimmed.zone))
+      if (currentTotals.deliveryFeeCents == null) {
+        setErrors((current) => ({ ...current, zone: 'Delivery is not available for this zone yet.' }))
+        return
+      }
+      const order = await placeOrder({
+        checkoutKey: checkoutKey.current,
+        customer: { name: trimmed.name, email: trimmed.email, phone: trimmed.phone },
+        delivery: { zone: trimmed.zone, address: trimmed.address, area: trimmed.area, building: trimmed.building, notes: trimmed.notes },
+        lines: items.map((item) => ({
+          productId: item.productId, variantId: item.variantId, quantity: item.quantity,
+          expectedRegularCents: item.price.regularCents, expectedUnitCents: item.unitCents,
+        })),
+        expected: currentTotals,
+      })
+      saveConfirmation(order)
+      cart.clear()
+      navigate('/checkout/confirmation', { replace: true, state: { order } })
+    } catch (error) {
+      if (error instanceof ApiError && ['stock_changed', 'item_unavailable'].includes(error.code)) {
+        await cart.refresh()
+        setSubmitError('Stock changed for an item in your cart. Review its quantity, then try again.')
+      } else if (error instanceof ApiError && ['quote_changed', 'delivery_unavailable'].includes(error.code)) {
+        await Promise.allSettled([cart.refresh(), loadPublicStorefront({ force: true })])
+        setSubmitError('A price or delivery detail changed. Review your Order total, then try again.')
+      }
+      else if (error instanceof ApiError && error.fields) {
+        const mapped = Object.fromEntries(Object.entries(error.fields)
+          .map(([key, message]) => [key.split('.').at(-1), message])
+          .filter(([key]) => key in EMPTY))
+        const firstField = Object.keys(EMPTY).find((key) => mapped[key])
+        if (firstField) {
+          setErrors((current) => ({ ...current, ...mapped }))
+          requestAnimationFrame(() => document.getElementById(fieldId(firstField))?.focus())
+        } else setSubmitError('We couldn’t place your Order. Your cart is safe—please try again.')
+      } else setSubmitError('We couldn’t place your Order. Your cart is safe—please try again.')
+    } finally {
+      setPending(false)
+    }
   }
 
   const field = (name) => ({
@@ -213,6 +255,7 @@ export function CheckoutPage() {
               <CartLine
                 key={item.id}
                 item={item}
+                disabled={pending}
                 onRemove={() => {
                   refocusRef.current = true
                 }}
@@ -234,7 +277,8 @@ export function CheckoutPage() {
             <p className="checkout-payment__note">Pay in cash when your order is delivered.</p>
           </section>
 
-          <Button type="submit" form="checkout-form" className="checkout__place">
+          {submitError && <p className="field__message field__message--error checkout__error" role="alert">{submitError}</p>}
+          <Button type="submit" form="checkout-form" className="checkout__place" loading={pending} loadingText="Placing Order…">
             Place Order
           </Button>
         </aside>
@@ -244,12 +288,13 @@ export function CheckoutPage() {
 }
 
 /*
- * The order just placed in this tab, read back from the saved order, so it
+ * The order just placed in this tab, read back from the server response, so it
  * survives the cart being cleared and a refresh. Without one (a new tab or
  * a typed URL) there is nothing to confirm: back to checkout.
  */
 export function OrderConfirmationPage() {
-  const [order] = useState(() => lastOrder())
+  const location = useLocation()
+  const [order] = useState(() => location.state?.order ?? lastConfirmation())
   const headingRef = useRef(null)
 
   // Announce the result: focus moves to the heading.
@@ -274,7 +319,7 @@ export function OrderConfirmationPage() {
         <SignatureHeading as="h1" className="signature-heading--page" ref={headingRef} tabIndex={-1}>
           Thank you, {firstName}
         </SignatureHeading>
-        <p className="text-muted">Your Cash on Delivery order has been received.</p>
+        <p className="text-muted">Your Cash on Delivery order has been received and is Pending confirmation.</p>
       </header>
 
       <OrderOverview order={order} copyable>

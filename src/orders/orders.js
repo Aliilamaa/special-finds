@@ -3,25 +3,20 @@ import { normalizeLebanesePhone } from '../../shared/phone.js'
 
 export { normalizeLebanesePhone } from '../../shared/phone.js'
 
-// Mock orders (Phases 2E-2F): the frontend stand-in for the order API.
-// Checkout places an order here and Track Order reads the same record back;
-// nothing is sent anywhere and no stock is touched. Orders live in this
-// tab's sessionStorage, like the cart. Each order is a snapshot taken at
-// checkout (names, options, prices, images), so later catalogue or cart
-// changes never rewrite it.
-
-export const ORDERS_STORAGE_KEY = 'special-finds:orders:v1'
+// Order presentation and form helpers. PostgreSQL is the Order authority;
+// sessionStorage keeps only the last successful confirmation response so a
+// refresh can still show it.
+export const CONFIRMATION_STORAGE_KEY = 'special-finds:last-confirmation:v1'
 
 /** The only payment method for now. */
-export const CASH_ON_DELIVERY = { id: 'cash-on-delivery', label: 'Cash on Delivery' }
+export const CASH_ON_DELIVERY = { id: 'cod', label: 'Cash on Delivery' }
 
 /**
- * Shopper-facing wording for internal order statuses (a new order is
- * "reserved" until the owner confirms it). The order's status only: never
+ * Shopper-facing wording for internal order statuses. The order's status only: never
  * its payment state, method or Whish details, which stay in Admin.
  */
 export const CUSTOMER_STATUS = {
-  reserved: 'Pending confirmation',
+  pending_confirmation: 'Pending confirmation',
   confirmed: 'Confirmed',
   out_for_delivery: 'Out for delivery',
   delivery_failed: 'Delivery failed',
@@ -49,18 +44,14 @@ export const maskedPhoneEnd = (canonical) => canonical.slice(-3)
 
 // Order reference -----------------------------------------------------------
 
-const REFERENCE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789' // no 0/O, 1/I
-
-function newReference() {
-  const bytes = crypto.getRandomValues(new Uint8Array(6))
-  return `SF-${[...bytes].map((byte) => REFERENCE_CHARS[byte % 32]).join('')}`
-}
-
 /** "sf-7kq2mx", "SF 7KQ2MX", "7KQ2MX" -> "SF-7KQ2MX"; anything else null. */
 export function normalizeOrderReference(input) {
   const code = String(input ?? '').toUpperCase().replace(/[\s-]/g, '').replace(/^SF/, '')
   return /^[A-Z0-9]{6}$/.test(code) ? `SF-${code}` : null
 }
+
+/** "#001": the Admin-facing sequential Order number. */
+export const formatOrderNumber = (number) => `#${String(number).padStart(3, '0')}`
 
 // Snapshot, totals, storage ---------------------------------------------------
 
@@ -81,8 +72,8 @@ export function orderLineFrom(item) {
 
 /** Where an order is delivered: the shopper picks one at checkout; Store Details prices each (`setting`). */
 export const DELIVERY_ZONES = [
-  { id: 'inside-beirut', label: 'Inside Beirut', setting: 'deliveryFeeInside' },
-  { id: 'outside-beirut', label: 'Outside Beirut', setting: 'deliveryFeeOutside' },
+  { id: 'inside_beirut', label: 'Inside Beirut', setting: 'deliveryFeeInside' },
+  { id: 'outside_beirut', label: 'Outside Beirut', setting: 'deliveryFeeOutside' },
 ]
 
 /** "Inside Beirut" (empty for an order saved before zones existed). */
@@ -115,57 +106,12 @@ export function orderTotals(lines, deliveryFeeCents) {
   }
 }
 
-export function readOrders(storage = sessionStore()) {
-  try {
-    const orders = JSON.parse(storage?.getItem(ORDERS_STORAGE_KEY) ?? '[]')
-    return Array.isArray(orders) ? orders : []
-  } catch {
-    return []
-  }
+export function saveConfirmation(order, storage = sessionStore()) {
+  try { storage?.setItem(CONFIRMATION_STORAGE_KEY, JSON.stringify(order)) } catch { /* The current navigation still carries it. */ }
 }
 
-/** The order placed most recently in this tab (the confirmation page). */
-export const lastOrder = (storage = sessionStore()) => readOrders(storage).at(-1) ?? null
-
-/**
- * Places a mock order and keeps it for this tab: a snapshot of the cart
- * lines, the contact and delivery details, Cash on Delivery, and status
- * "reserved". Callers validate first (checkoutErrors).
- */
-export function placeOrder({ items, contact, delivery, deliveryFeeCents }, storage = sessionStore()) {
-  const orders = readOrders(storage)
-  let reference
-  do reference = newReference()
-  while (orders.some((order) => order.reference === reference))
-  const lines = items.map(orderLineFrom)
-  const order = {
-    reference,
-    placedAt: new Date().toISOString(),
-    status: 'reserved',
-    paymentMethod: CASH_ON_DELIVERY.id,
-    contact: { ...contact, phone: normalizeLebanesePhone(contact.phone) },
-    delivery,
-    lines,
-    ...orderTotals(lines, deliveryFeeCents),
-  }
-  try {
-    storage?.setItem(ORDERS_STORAGE_KEY, JSON.stringify([...orders, order]))
-  } catch {
-    // Blocked storage: the confirmation still shows this order this visit.
-  }
-  return order
-}
-
-/**
- * The order matching BOTH credentials exactly (after normalising), or null.
- * Every mismatch gets the same null, so an order number alone reveals
- * nothing.
- */
-export function findOrder(reference, phone, storage = sessionStore()) {
-  const ref = normalizeOrderReference(reference)
-  const tel = normalizeLebanesePhone(phone)
-  if (!ref || !tel) return null
-  return readOrders(storage).find((order) => order.reference === ref && order.contact.phone === tel) ?? null
+export function lastConfirmation(storage = sessionStore()) {
+  try { return JSON.parse(storage?.getItem(CONFIRMATION_STORAGE_KEY) ?? 'null') } catch { return null }
 }
 
 // Forms ----------------------------------------------------------------------

@@ -18,7 +18,7 @@ import {
   saveAdminProduct,
   setAdminProductStatus,
 } from '../../api/products.js'
-import { categoryPath } from '../../data/mock-admin.js'
+import { categoryPath } from '../../utils/catalog.js'
 import {
   flattenTree,
   isActive,

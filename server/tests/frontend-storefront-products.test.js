@@ -353,7 +353,8 @@ test('storefront Product UI reads only the public API: no mock catalogue, no cli
   assert.match(files.options, /onSelect\(option\.id, value\.id\)/)
 
   assert.match(files.provider, /cartSnapshot\(product, variant\)/)
-  assert.doesNotMatch(files.provider, /products/)
+  assert.match(files.provider, /getStorefrontProductBySlug/)
+  assert.doesNotMatch(files.provider, /MOCK_PRODUCTS|mock-storefront/)
   assert.match(files.cart, /sessionStorage/)
   assert.doesNotMatch(storefront, /localStorage/)
 })
