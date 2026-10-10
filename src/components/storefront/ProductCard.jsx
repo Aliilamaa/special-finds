@@ -1,39 +1,31 @@
 import { Link } from 'react-router-dom'
 import Badge from '../common/Badge.jsx'
 import { formatPrice } from '../../utils/money.js'
-import { effectivePriceCents } from '../../utils/catalog.js'
 import './product-card.css'
+
+const STOCK_LINE = { out_of_stock: 'Sold out', low_stock: 'Only a few left' }
 
 // The product name is the card's one link; its ::after stretches over the
 // whole card, so the photo and price are clickable too without nesting
 // interactive elements. Add to Cart is a second, explicit way into the
 // product page (options are chosen there), raised above the stretched link.
-// Hover and focus style the card as one object.
+// Hover and focus style the card as one object. `product` is a card from
+// GET /storefront/products: its price summary and stock state are the server's.
 function ProductCard({ product }) {
-  const {
-    slug,
-    name,
-    brand,
-    images,
-    priceCents,
-    salePriceCents,
-    hasPriceRange,
-    isBestSeller,
-    isLowStock,
-  } = product
-  const image = images?.[0]
-  const onSale = effectivePriceCents(product) < priceCents
-  const from = hasPriceRange ? 'From ' : ''
+  const { slug, name, brand, primaryImage, price, isBestSeller, stockState } = product
+  const onSale = price.currentCents < price.regularCents
+  const from = price.from ? 'From ' : ''
 
   return (
     <article className="product-card tile-surface">
       <div className="product-card__media">
-        {image && (
+        {primaryImage && (
           // Photos are 4:5 like the slot; object-fit: cover guards any other
           // ratio. The slot's aspect-ratio reserves the space, so no shift.
+          // No alt text saved: the product name stands in.
           <img
-            src={image.src}
-            alt={image.alt ?? ''}
+            src={primaryImage.url}
+            alt={primaryImage.alt || name}
             loading="lazy"
             decoding="async"
           />
@@ -48,28 +40,28 @@ function ProductCard({ product }) {
             {name}
           </Link>
         </h3>
-        <p className="product-card__brand">{brand}</p>
+        {brand && <p className="product-card__brand">{brand.name}</p>}
         <p className="product-card__price">
           {onSale ? (
             <>
               <span className="product-card__current">
                 <span className="visually-hidden">Sale price: </span>
                 {from}
-                {formatPrice(salePriceCents)}
+                {formatPrice(price.currentCents)}
               </span>
               <s className="product-card__original">
                 <span className="visually-hidden">Original price: </span>
-                {formatPrice(priceCents)}
+                {formatPrice(price.regularCents)}
               </s>
             </>
           ) : (
             <span className="product-card__current">
               {from}
-              {formatPrice(priceCents)}
+              {formatPrice(price.currentCents)}
             </span>
           )}
         </p>
-        {isLowStock && <p className="product-card__stock">Only a few left</p>}
+        {STOCK_LINE[stockState] && <p className="product-card__stock">{STOCK_LINE[stockState]}</p>}
       </div>
 
       <Link

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -219,6 +220,126 @@ test('any historical Order status blocks hard delete and preserves Product and V
     assert.equal((await pool.query('SELECT count(*)::int AS count FROM products WHERE id=$1', [product.id])).rows[0].count, 1)
     assert.equal((await pool.query('SELECT count(*)::int AS count FROM product_variants WHERE id=$1', [product.variants[0].id])).rows[0].count, 1)
   }
+})
+
+// Stock history is not a hard-delete blocker (only order history is): it leaves with the Product's Variants.
+const count = async (sql, params) => (await pool.query(sql, params)).rows[0].count
+const movementsOf = (variantIds) => count('SELECT count(*)::int AS count FROM stock_movements WHERE variant_id = ANY($1::bigint[])', [variantIds])
+const rows = (table, column, id) => count(`SELECT count(*)::int AS count FROM ${table} WHERE ${column} = $1`, [id])
+
+/** A simple Product whose stock was entered in the editor (one stock_movements row). */
+async function stocked(sku) {
+  const product = await createDraft(); const file = await upload()
+  const media = [{ id: null, key: 'm1', mediaId: file.id, position: 1, isActive: true, description: null }]
+  const variants = [{ ...simple().variants[0], id: product.variants[0].id, onHand: 3 }]
+  assert.equal((await save(product.id, simple({ name: sku, productSku: sku, basePriceCents: 5000, media, variants }))).status, 200)
+  return { product, file, variantIds: [product.variants[0].id] }
+}
+
+test('a never-ordered Product with stock history hard-deletes in every lifecycle state, keeping Media files and other Products', async () => {
+  const other = await stocked('KEEP-1')
+  for (const status of ['draft', 'active', 'archived']) {
+    const sku = `DEL-${status.toUpperCase()}`
+    const { product, file, variantIds } = await stocked(sku)
+    if (status !== 'draft') assert.equal((await request('PATCH', `/api/v1/admin/products/${product.id}/status`, { body: { status } })).status, 200)
+    assert.equal(await movementsOf(variantIds), 1)
+    assert.equal(await rows('sku_registry', 'product_id', product.id), 1)
+    assert.equal((await request('DELETE', `/api/v1/admin/products/${product.id}`)).status, 204, status)
+    assert.equal(await rows('products', 'id', product.id), 0)
+    assert.equal(await rows('product_variants', 'product_id', product.id), 0)
+    assert.equal(await movementsOf(variantIds), 0)
+    assert.equal(await rows('sku_registry', 'sku_key', sku.toLowerCase()), 0)
+    assert.equal(await rows('product_media', 'product_id', product.id), 0)
+    assert.equal(await rows('media_files', 'id', file.id), 1)
+    assert.ok(existsSync(path.join(mediaDir, path.basename(file.url))))
+    assert.equal((await request('GET', `/api/v1/admin/products/${product.id}`)).status, 404)
+  }
+  assert.equal(await movementsOf(other.variantIds), 1)
+  assert.equal(await rows('products', 'id', other.product.id), 1)
+  assert.equal(await rows('product_media', 'product_id', other.product.id), 1)
+  assert.equal(await rows('sku_registry', 'sku_key', 'keep-1'), 1)
+})
+
+test('an option Product with several Variants and stock history deletes as one aggregate', async () => {
+  const product = await createDraft(); const file = await upload()
+  const media = [{ id: null, key: 'm1', mediaId: file.id, position: 1, isActive: true, description: 'Product' }]
+  const options = [{ id: null, key: 'color', name: 'Color', position: 1, isActive: true, values: [{ id: null, key: 'black', label: 'Black', position: 1, isActive: true, priceAdjustmentCents: 0 }, { id: null, key: 'white', label: 'White', position: 2, isActive: true, priceAdjustmentCents: 0 }] }]
+  const variant = (key, sku, onHand) => ({ id: null, key, valueKeys: [key], sku, priceOverrideCents: null, salePriceOverrideCents: null, onHand, threshold: null, mediaKey: 'm1', isActive: true })
+  const saved = await save(product.id, simple({ name: 'Multi', productSku: 'MULTI-1', basePriceCents: 5000, media, options, variants: [variant('black', 'MULTI-B', 4), variant('white', 'MULTI-W', 2)] }))
+  assert.equal(saved.status, 200)
+  const variantIds = (await saved.json()).product.variants.map(({ id }) => id)
+  assert.equal(variantIds.length, 3) // Black, White and the now-inactive default Variant
+  for (const id of variantIds) await pool.query("INSERT INTO stock_movements (variant_id,quantity_change,stock_after,reason,source,admin_id) VALUES ($1,1,5,'received','inventory',$2)", [id, adminId])
+  assert.equal(await count('SELECT count(DISTINCT variant_id)::int AS count FROM stock_movements WHERE variant_id = ANY($1::bigint[])', [variantIds]), 3)
+  assert.equal(await count('SELECT count(*)::int AS count FROM sku_registry WHERE sku_key = ANY($1::text[])', [['multi-1', 'multi-b', 'multi-w']]), 3)
+  assert.equal((await request('DELETE', `/api/v1/admin/products/${product.id}`)).status, 204)
+  assert.equal(await movementsOf(variantIds), 0)
+  assert.equal(await count('SELECT count(*)::int AS count FROM product_variants WHERE id = ANY($1::bigint[])', [variantIds]), 0)
+  assert.equal(await count('SELECT count(*)::int AS count FROM sku_registry WHERE sku_key = ANY($1::text[])', [['multi-1', 'multi-b', 'multi-w']]), 0)
+  assert.equal(await rows('product_options', 'product_id', product.id), 0)
+  assert.equal(await rows('variant_option_values', 'product_id', product.id), 0)
+  assert.equal(await rows('media_files', 'id', file.id), 1)
+})
+
+test('order history still blocks hard delete before any cleanup, including against a concurrent order', async () => {
+  const { product, variantIds } = await stocked('ORDERED-1')
+  await addOrderItem(product, product.variants[0], { status: 'cancelled' })
+  const blocked = await request('DELETE', `/api/v1/admin/products/${product.id}`)
+  assert.equal(blocked.status, 409); assert.equal((await blocked.json()).error.code, 'product_has_orders')
+  assert.equal(await rows('products', 'id', product.id), 1)
+  assert.equal(await movementsOf(variantIds), 1)
+  assert.equal(await rows('sku_registry', 'product_id', product.id), 1)
+  assert.equal(await rows('product_media', 'product_id', product.id), 1)
+
+  const raced = await stocked('RACE-1')
+  const race = await Promise.allSettled([request('DELETE', `/api/v1/admin/products/${raced.product.id}`), addOrderItem(raced.product, raced.product.variants[0], { sequence: 8 })])
+  const outcome = {
+    status: race[0].status === 'fulfilled' ? race[0].value.status : null,
+    exists: await rows('products', 'id', raced.product.id),
+    orderItems: await rows('order_items', 'product_id', raced.product.id),
+    movements: await movementsOf(raced.variantIds),
+  }
+  assert.ok(
+    JSON.stringify(outcome) === JSON.stringify({ status: 204, exists: 0, orderItems: 0, movements: 0 }) ||
+      JSON.stringify(outcome) === JSON.stringify({ status: 409, exists: 1, orderItems: 1, movements: 1 }),
+    JSON.stringify(outcome),
+  )
+})
+
+test('a failure inside the delete transaction rolls back the whole aggregate and leaks no database detail', async () => {
+  const { product, variantIds } = await stocked('ROLLBACK-1')
+  const raw = Object.assign(new Error('update or delete on table "product_variants" violates RESTRICT setting of foreign key constraint "stock_movements_variant_id_fkey" on table "stock_movements"'), { code: '23001', constraint: 'stock_movements_variant_id_fkey' })
+  // The real DELETE (and its cascade) runs, then the transaction fails before COMMIT.
+  const failing = {
+    query: (...args) => pool.query(...args),
+    async connect() {
+      const client = await pool.connect()
+      return {
+        async query(sql, params) {
+          const result = await client.query(sql, params)
+          if (/^DELETE FROM products/.test(sql)) throw raw
+          return result
+        },
+        release: () => client.release(),
+      }
+    },
+  }
+  const app = createApp({ db: failing, config, logger: silent, mediaStorage: storage })
+  const listener = await new Promise((resolve, reject) => { const listening = app.listen(0, '127.0.0.1', () => resolve(listening)); listening.once('error', reject) })
+  try {
+    const response = await fetch(`http://127.0.0.1:${listener.address().port}/api/v1/admin/products/${product.id}`, { method: 'DELETE', headers: { Cookie: cookie, Origin: config.appOrigin } })
+    const text = await response.text()
+    assert.equal(response.status, 500)
+    assert.deepEqual(JSON.parse(text), { error: { code: 'internal_error', message: 'An unexpected error occurred.' } })
+    assert.doesNotMatch(text, /stock_movements|product_variants|constraint|violates|restrict|23001|delete/i)
+  } finally {
+    await new Promise((resolve, reject) => listener.close((error) => (error ? reject(error) : resolve())))
+  }
+  assert.equal(await rows('products', 'id', product.id), 1)
+  assert.equal(await rows('product_variants', 'product_id', product.id), 1)
+  assert.equal(await movementsOf(variantIds), 1)
+  assert.equal(await rows('sku_registry', 'product_id', product.id), 1)
+  assert.equal(await rows('product_media', 'product_id', product.id), 1)
 })
 
 test('effective prices follow override and adjustment precedence and reject invalid effective sales', async () => {

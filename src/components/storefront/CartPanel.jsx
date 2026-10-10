@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef } from 'react'
 import { Link, useLocation } from 'react-router-dom'
+import { usePublicProducts } from '../../api/products.js'
 import { useCart } from '../../cart/cart.js'
-import { STOREFRONT_COPY, useStorefrontCatalog } from '../../data/mock-store.js'
+import { STOREFRONT_COPY } from '../../data/mock-store.js'
 import { kdRecommendations } from '../../utils/catalog.js'
 import { formatPrice } from '../../utils/money.js'
 import Price from './Price.jsx'
@@ -10,10 +11,7 @@ import './cart.css'
 
 /** "Luna Shoulder Bag, Rose" / "Strappy Heels, Rose, 38": names a line for AT. */
 function describe(item) {
-  return [
-    item.product.name,
-    ...item.product.optionGroups.map((group) => item.variant.options[group.id]),
-  ].join(', ')
+  return [item.name, ...item.options.map((option) => option.value)].join(', ')
 }
 
 /** Drawn in the storefront icon style (24px grid, 1.6 stroke, round ends). */
@@ -51,22 +49,22 @@ export function CartTitle() {
 /**
  * One editable cart line, shared by the cart drawer and the checkout
  * summary so both change the same cart with the same rules (the stepper
- * caps at the variant's stock). The trash icon removes the line; `onRemove`
- * lets the list move focus once the line, and the button, are gone.
+ * caps at the variant's latest known available quantity). The trash icon
+ * removes the line; `onRemove` lets the list move focus once the line, and
+ * the button, are gone.
  */
 export function CartLine({ item, onRemove }) {
   const cart = useCart()
-  const image = item.product.images?.[0]
 
   return (
     <li className="cart-line">
       <div className="cart-line__media">
-        {image && <img src={image.src} alt="" loading="lazy" />}
+        {item.image && <img src={item.image.src} alt="" loading="lazy" />}
       </div>
       <div className="cart-line__body">
         <div className="cart-line__head">
           <p className="cart-line__name">
-            <Link to={`/product/${item.product.slug}`}>{item.product.name}</Link>
+            <Link to={`/product/${item.slug}`}>{item.name}</Link>
           </p>
           <button
             className="cart-line__remove"
@@ -81,17 +79,17 @@ export function CartLine({ item, onRemove }) {
           </button>
         </div>
         <ul className="cart-line__options">
-          {item.product.optionGroups.map((group) => (
-            <li key={group.id}>
-              {group.name}: {item.variant.options[group.id]}
+          {item.options.map((option) => (
+            <li key={option.name}>
+              {option.name}: {option.value}
             </li>
           ))}
         </ul>
-        <Price item={item.variant} className="cart-line__price" />
+        <Price price={item.price} className="cart-line__price" />
         <div className="cart-line__controls">
           <QuantityStepper
             value={item.quantity}
-            max={item.variant.stock}
+            max={item.availableQuantity}
             onChange={(quantity) => cart.setQuantity(item, quantity)}
             label={`Quantity, ${describe(item)}`}
           />
@@ -107,17 +105,18 @@ export function CartLine({ item, onRemove }) {
 
 /*
  * kd's picks the shopper does not have yet: the first three in-stock KD
- * Recommendations, in kd's order, that are not already in the cart. The row
- * and its + both open the product page, where options are chosen; the + is
- * named for that, not "Add", because it does not add anything by itself.
+ * Recommendations, in kd's order, that are not already in the cart, from the
+ * same public product list as Home's. The row and its + both open the
+ * product page, where options are chosen; the + is named for that, not
+ * "Add", because it does not add anything by itself.
  */
 function CartRecommendations() {
   const cart = useCart()
   const titleId = useId()
-  const { products } = useStorefrontCatalog()
+  const { data } = usePublicProducts()
   const { cartKdTitle } = STOREFRONT_COPY
-  const inCart = new Set(cart.items.map((item) => item.product.id))
-  const picks = kdRecommendations(products, inCart).slice(0, 3)
+  const inCart = new Set(cart.items.map((item) => item.productId))
+  const picks = kdRecommendations(data?.products ?? [], inCart).slice(0, 3)
 
   if (picks.length === 0) return null
 
@@ -128,18 +127,18 @@ function CartRecommendations() {
       </h3>
       <ul className="cart-recs__list">
         {picks.map((product) => {
-          const image = product.images?.[0]
+          const image = product.primaryImage
           const to = `/product/${product.slug}`
           return (
             <li className="cart-rec" key={product.id}>
               <div className="cart-rec__media">
-                {image && <img src={image.src} alt={image.alt ?? ''} loading="lazy" />}
+                {image && <img src={image.url} alt={image.alt || product.name} loading="lazy" />}
               </div>
               <div className="cart-rec__body">
                 <p className="cart-rec__name">
                   <Link to={to}>{product.name}</Link>
                 </p>
-                <Price item={product} from={product.hasPriceRange} className="cart-rec__price" />
+                <Price price={product.price} from={product.price.from} className="cart-rec__price" />
               </div>
               <Link className="cart-rec__add" to={to}>
                 <StepIcon plus />

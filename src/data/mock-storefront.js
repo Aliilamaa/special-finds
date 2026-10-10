@@ -1,8 +1,9 @@
 // TEMPORARY development Product catalogue (Phase 2A/2B). NOT the client's real
-// products or prices. Brands, Categories and Store Details come from their APIs. The shapes below are what the UI reads, so the API
-// only has to supply the same fields.
+// products or prices. The storefront no longer reads it: Products, Brands,
+// Categories and Store Details come from their APIs.
 //
-// One Product catalogue feeds every remaining mock surface. Do not add per-page product lists.
+// It feeds only Admin's remaining mock surfaces (Inventory, Overview, mock
+// Orders) until their own gates. Do not add per-page product lists.
 //
 // Money is integer cents (USD): 4800 = $48. Never use floats for money.
 

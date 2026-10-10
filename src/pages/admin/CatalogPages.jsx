@@ -58,6 +58,7 @@ import {
   setStockThreshold,
   useCatalog,
 } from '../../data/mock-store.js'
+import { effectivePriceCents } from '../../utils/catalog.js'
 
 // Categories and Brands are PostgreSQL-backed. Products and Inventory remain
 // mocked until their own gates and only consume those real reference lists.
@@ -199,7 +200,7 @@ export function ProductsPage() {
                       {product.basePriceCents == null ? (
                         <span className="text-muted">No price yet</span>
                       ) : (
-                        <Price item={{ priceCents: product.basePriceCents, salePriceCents: product.salePriceCents }} className="admin-price" />
+                        <Price price={{ regularCents: product.basePriceCents, currentCents: effectivePriceCents({ priceCents: product.basePriceCents, salePriceCents: product.salePriceCents }) }} className="admin-price" />
                       )}
                     </td>
                     <td className="is-num">{product.stock.available}</td>

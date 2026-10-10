@@ -1,8 +1,10 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
+import { useStorefrontProduct } from '../../api/products.js'
 import { useVariantPurchase } from '../../cart/useVariantPurchase.js'
 import Badge from '../../components/common/Badge.jsx'
 import Button from '../../components/common/Button.jsx'
+import { LoadingIndicator } from '../../components/common/Feedback.jsx'
 import BackButton from '../../components/storefront/BackButton.jsx'
 import Price from '../../components/storefront/Price.jsx'
 import QuantityStepper from '../../components/storefront/QuantityStepper.jsx'
@@ -39,7 +41,7 @@ function ProductGallery({ images = [], show = null }) {
       {images.length > 1 && (
         <ul className="pdp-gallery__thumbs" aria-label="Product images">
           {images.map((thumb, index) => (
-            <li key={thumb.src}>
+            <li key={thumb.id}>
               <button
                 type="button"
                 aria-label={`Show image ${index + 1} of ${images.length}`}
@@ -59,14 +61,16 @@ function ProductGallery({ images = [], show = null }) {
 function ProductDetail({ product, categoryIndex }) {
   const purchase = useVariantPurchase(product)
   const [quantity, setQuantity] = useState(1)
-  // Quantity can never exceed what is left of the chosen variant (or, before
-  // one is chosen, the largest stock any variant has).
+  // Quantity can never exceed what is available of the chosen variant (or,
+  // before one is chosen, the most any variant has).
   const shownQuantity = Math.min(quantity, Math.max(purchase.ceiling, 1))
-  const trail = categoryIndex.get(product.category)?.trail ?? []
+  const trail = categoryIndex.get(product.category?.slug)?.trail ?? []
+  // Photos without alt text are described by the product name.
+  const images = product.media.map((image) => ({ id: image.id, src: image.url, alt: image.alt || product.name }))
 
   function addToCart(event) {
     event.preventDefault()
-    if (purchase.add(shownQuantity, event.currentTarget)) setQuantity(1)
+    if (purchase.add(shownQuantity)) setQuantity(1)
   }
 
   return (
@@ -90,7 +94,7 @@ function ProductDetail({ product, categoryIndex }) {
 
       <div className="pdp-layout">
         <ProductGallery
-          images={product.images}
+          images={images}
           show={purchase.variant ? variantImageIndex(product, purchase.variant) : null}
         />
 
@@ -103,23 +107,26 @@ function ProductDetail({ product, categoryIndex }) {
               <h1 className="pdp-name">{product.name}</h1>
               {product.isBestSeller && <Badge tone="best-seller">Best Seller</Badge>}
             </div>
-            <p className="pdp-brand">
-              <Link to={`/shop?brand=${product.brandSlug}`}>{product.brand}</Link>
-            </p>
+            {product.brand && (
+              <p className="pdp-brand">
+                <Link to={`/shop?brand=${product.brand.slug}`}>{product.brand.name}</Link>
+              </p>
+            )}
             {product.description && (
               <p className="pdp-description">{product.description}</p>
             )}
           </div>
 
+          {/* The server's prices: the chosen variant's, else the product's summary. */}
           <div className="pdp-price" aria-live="polite">
             {purchase.variant ? (
-              <Price item={purchase.variant} />
+              <Price price={purchase.variant.price} />
             ) : (
-              <Price item={product} from={product.hasPriceRange} />
+              <Price price={product.price} from={product.price.from} />
             )}
           </div>
 
-          {product.isLowStock && <p className="pdp-stock">Only a few left</p>}
+          {product.stockState === 'low_stock' && <p className="pdp-stock">Only a few left</p>}
 
           <form className="pdp-form" onSubmit={addToCart} noValidate>
             <VariantOptions product={product} purchase={purchase} />
@@ -130,14 +137,15 @@ function ProductDetail({ product, categoryIndex }) {
                 max={Math.max(purchase.ceiling, 1)}
                 onChange={setQuantity}
               />
-              {/* A combination that is out of stock cannot be added: the
-                  disabled button says so; screen readers hear it below. */}
-              <Button type="submit" className="pdp-add" disabled={purchase.unavailable}>
+              {/* An incomplete choice, a combination without a variant or a
+                  sold-out one cannot be added: the button is disabled and
+                  screen readers hear why below. */}
+              <Button type="submit" className="pdp-add" disabled={!purchase.canAdd}>
                 Add to Cart
               </Button>
             </div>
             <p className="visually-hidden" role="status">
-              {purchase.unavailable ? 'This combination is unavailable.' : ''}
+              {purchase.hint}
             </p>
 
             {purchase.message && (
@@ -154,10 +162,14 @@ function ProductDetail({ product, categoryIndex }) {
 
 function ProductPage() {
   const { slug } = useParams()
-  const { products, categoryIndex } = useStorefrontCatalog()
-  const product = products.find((item) => item.slug === slug)
+  const { categoryIndex } = useStorefrontCatalog()
+  const request = useStorefrontProduct(slug)
 
-  if (!product) {
+  if (request.status === 'loading') return <LoadingIndicator label="Loading product…" />
+
+  // Unknown, Draft and Archived products all answer 404 (a malformed slug
+  // 422): the same "not found" for each, so nothing private shows.
+  if (request.status === 'error' && [404, 422].includes(request.error?.status)) {
     return (
       <section className="pdp-missing" aria-labelledby="pdp-missing-title">
         <h1 id="pdp-missing-title">Product not found</h1>
@@ -169,8 +181,20 @@ function ProductPage() {
     )
   }
 
+  if (request.status === 'error') {
+    return (
+      <section className="pdp-missing" aria-labelledby="pdp-missing-title">
+        <h1 id="pdp-missing-title">This product couldn’t be loaded</h1>
+        <p className="text-muted">Check your connection and try again.</p>
+        <Button variant="secondary" onClick={request.retry}>
+          Try again
+        </Button>
+      </section>
+    )
+  }
+
   // Keyed so choices and quantity reset when moving between products.
-  return <ProductDetail key={product.id} product={product} categoryIndex={categoryIndex} />
+  return <ProductDetail key={request.data.id} product={request.data} categoryIndex={categoryIndex} />
 }
 
 export default ProductPage

@@ -1,10 +1,11 @@
 import { createContext, useContext } from 'react'
-import { effectivePriceCents } from '../utils/catalog.js'
 
-// Mock frontend cart (Phase 2D): browser-only, no backend, no reservations.
-// A line is one product configuration: { id, productId, variantId, quantity }.
-// Names, options, prices and stock are always read from the catalogue, so a
-// stored cart can never show a stale price. Money stays in integer cents.
+// Storefront cart: browser-only (this tab's sessionStorage), no reservations.
+// A line is one sellable variant: its real catalogue identity (productId +
+// variantId, the ids GET /storefront/products returns) plus a display snapshot
+// taken when it was added (name, slug, chosen options, image, the server's
+// price and the latest known available quantity). The ids are authoritative;
+// checkout will revalidate price and stock. Money stays in integer cents.
 
 export const CART_STORAGE_KEY = 'special-finds:cart:v1'
 
@@ -23,32 +24,48 @@ export const lineIdOf = (productId, variantId) => `${productId}::${variantId}`
 
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max)
 
+/**
+ * The line for `variant` of `product` (a product page DTO): ids, plus what
+ * the cart and checkout show. The image is the product's main photo; options
+ * are the chosen values in the product's option order (none for a simple one).
+ */
+export function cartSnapshot(product, variant) {
+  const image = product.media[0]
+  return {
+    productId: product.id,
+    variantId: variant.id,
+    slug: product.slug,
+    name: product.name,
+    image: image ? { src: image.url, alt: image.alt || product.name } : null,
+    options: product.options.flatMap((option) => {
+      const value = option.values.find(({ id }) => variant.optionValueIds.includes(id))
+      return value ? [{ name: option.name, value: value.label }] : []
+    }),
+    price: { regularCents: variant.price.regularCents, currentCents: variant.price.currentCents },
+    availableQuantity: variant.availableQuantity,
+  }
+}
+
 export function cartReducer(lines, action) {
   switch (action.type) {
     case 'add': {
-      const id = lineIdOf(action.productId, action.variantId)
-      const existing = lines.find((line) => line.id === id)
+      // Adding again refreshes the snapshot, so the line keeps the latest known price and stock.
+      const { line } = action
+      const id = lineIdOf(line.productId, line.variantId)
+      const existing = lines.find((item) => item.id === id)
       if (existing) {
-        return lines.map((line) =>
-          line.id === id
-            ? { ...line, quantity: Math.min(line.quantity + action.quantity, action.max) }
-            : line,
+        return lines.map((item) =>
+          item.id === id
+            ? { ...item, ...line, quantity: Math.min(item.quantity + action.quantity, line.availableQuantity) }
+            : item,
         )
       }
-      return [
-        ...lines,
-        {
-          id,
-          productId: action.productId,
-          variantId: action.variantId,
-          quantity: clamp(action.quantity, 1, action.max),
-        },
-      ]
+      return [...lines, { id, ...line, quantity: clamp(action.quantity, 1, line.availableQuantity) }]
     }
     case 'setQuantity':
       return lines.map((line) =>
         line.id === action.id
-          ? { ...line, quantity: clamp(action.quantity, 1, action.max) }
+          ? { ...line, quantity: clamp(action.quantity, 1, line.availableQuantity) }
           : line,
       )
     case 'remove':
@@ -63,59 +80,53 @@ export function cartReducer(lines, action) {
 /** Total number of items (the header count). */
 export const cartCount = (lines) => lines.reduce((sum, line) => sum + line.quantity, 0)
 
-/** Lines joined with their catalogue product and variant; unknown ones dropped. */
-export function resolveLines(lines, products) {
-  return lines.flatMap((line) => {
-    const product = products.find((item) => item.id === line.productId)
-    const variant = product?.variants?.find((item) => item.id === line.variantId)
-    if (!variant) return []
-    const unitCents = effectivePriceCents(variant)
-    return [{ ...line, product, variant, unitCents, lineCents: unitCents * line.quantity }]
-  })
-}
+/** Lines with their unit price (the server's current price) and line total. */
+export const cartItems = (lines) =>
+  lines.map((line) => ({ ...line, unitCents: line.price.currentCents, lineCents: line.price.currentCents * line.quantity }))
 
 export const subtotalCents = (items) => items.reduce((sum, item) => sum + item.lineCents, 0)
 
-/**
- * The saved cart, re-validated against the catalogue: malformed entries,
- * products or variants that no longer exist, and out-of-stock variants are
- * dropped; quantities are clamped to 1..stock.
- */
-export function readStoredCart(storage, products) {
+const ID = /^[1-9]\d*$/
+const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const text = (value) => typeof value === 'string'
+const count = (value) => Number.isSafeInteger(value) && value >= 0
+
+/** A stored line this cart wrote, or null: older mock-catalogue lines and anything malformed. */
+function storedLine(entry) {
+  const valid =
+    text(entry?.productId) && ID.test(entry.productId) &&
+    text(entry.variantId) && ID.test(entry.variantId) &&
+    text(entry.slug) && SLUG.test(entry.slug) && text(entry.name) &&
+    Array.isArray(entry.options) && entry.options.every((option) => text(option?.name) && text(option.value)) &&
+    (entry.image === null || (text(entry.image?.src) && text(entry.image.alt))) &&
+    count(entry.price?.regularCents) && count(entry.price.currentCents) &&
+    count(entry.availableQuantity) && entry.availableQuantity > 0 && Number.isSafeInteger(entry.quantity)
+  if (!valid) return null
+  const { productId, variantId, slug, name, options, image, price, availableQuantity, quantity } = entry
+  return {
+    id: lineIdOf(productId, variantId),
+    productId, variantId, slug, name,
+    options: options.map((option) => ({ name: option.name, value: option.value })),
+    image: image && { src: image.src, alt: image.alt },
+    price: { regularCents: price.regularCents, currentCents: price.currentCents },
+    availableQuantity,
+    quantity: clamp(quantity, 1, availableQuantity),
+  }
+}
+
+/** The saved cart: only well-formed lines, quantities clamped to 1..latest known available. */
+export function readStoredCart(storage) {
   try {
     const raw = JSON.parse(storage?.getItem(CART_STORAGE_KEY) ?? '[]')
-    if (!Array.isArray(raw)) return []
-    const wellFormed = raw.filter(
-      (entry) =>
-        typeof entry?.productId === 'string' &&
-        typeof entry?.variantId === 'string' &&
-        Number.isInteger(entry?.quantity),
-    )
-    return resolveLines(
-      wellFormed.map((entry) => ({ ...entry, id: lineIdOf(entry.productId, entry.variantId) })),
-      products,
-    )
-      .filter((item) => item.variant.stock > 0)
-      .map(({ id, productId, variantId, quantity, variant }) => ({
-        id,
-        productId,
-        variantId,
-        quantity: clamp(quantity, 1, variant.stock),
-      }))
+    return Array.isArray(raw) ? raw.map(storedLine).filter(Boolean) : []
   } catch {
     return []
   }
 }
 
-/** Only ids and quantities are stored; everything else comes from the catalogue. */
 export function writeStoredCart(storage, lines) {
   try {
-    storage?.setItem(
-      CART_STORAGE_KEY,
-      JSON.stringify(
-        lines.map(({ productId, variantId, quantity }) => ({ productId, variantId, quantity })),
-      ),
-    )
+    storage?.setItem(CART_STORAGE_KEY, JSON.stringify(lines))
   } catch {
     // Storage full or blocked (private mode): the cart still works this visit.
   }

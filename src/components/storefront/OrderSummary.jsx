@@ -138,7 +138,7 @@ function OrderSummary({ order }) {
                 <span>Qty {line.quantity}</span>
                 <span aria-hidden="true">·</span>
                 <Price
-                  item={{ priceCents: line.priceCents, salePriceCents: line.unitCents }}
+                  price={{ regularCents: line.priceCents, currentCents: line.unitCents }}
                   className="order-line__unit"
                 />
               </div>

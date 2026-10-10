@@ -1,25 +1,17 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useNavigationType, useSearchParams } from 'react-router-dom'
+import { useStorefrontProducts } from '../../api/products.js'
 import Button from '../../components/common/Button.jsx'
-import { EmptyState } from '../../components/common/Feedback.jsx'
+import { EmptyState, LoadingIndicator } from '../../components/common/Feedback.jsx'
 import { Drawer } from '../../components/common/Overlays.jsx'
 import ProductCard from '../../components/storefront/ProductCard.jsx'
 import kdSignatureUrl from '../../assets/kd-signature.png'
 import { STOREFRONT_COPY, useStorefrontCatalog } from '../../data/mock-store.js'
-import {
-  PRICE_SORTS,
-  matchesSearch,
-  productsInCategory,
-  sortByPrice,
-} from '../../utils/catalog.js'
+import { PRICE_SORTS } from '../../utils/catalog.js'
 import './shop.css'
 
-/** Brands that actually have products in this set, in catalogue order. */
-function brandsIn(products, allBrands) {
-  return allBrands.filter((brand) =>
-    products.some((product) => product.brandSlug === brand.slug),
-  )
-}
+// The products API takes searches of up to 100 characters.
+const SEARCH_LIMIT = 100
 
 /* A native radio (visually hidden, still focusable and arrow-key navigable)
    inside a text row: the rail reads as navigation, not as a form. */
@@ -136,23 +128,28 @@ function ShopPage() {
   const sort = PRICE_SORTS.some((option) => option.value === params.get('sort'))
     ? params.get('sort')
     : ''
+  const requestedBrand = params.get('brand') ?? ''
 
-  // Brand options come from the selected category only, so no impossible
-  // category + brand pair can be picked; a brand outside it is ignored.
-  const inCategory = productsInCategory(catalog.products, CATEGORY_INDEX, category)
-  const brands = brandsIn(inCategory, catalog.brands)
-  const brand = brands.some((option) => option.slug === params.get('brand'))
-    ? params.get('brand')
-    : ''
-
-  const results = sortByPrice(
-    inCategory.filter(
-      (product) =>
-        (!brand || product.brandSlug === brand) &&
-        matchesSearch(product, CATEGORY_INDEX, query),
-    ),
-    sort,
+  // Products come from the API, which filters (a category includes its
+  // subcategories), searches and sorts them. The category's own products
+  // (its scope) give the Brand options, so no impossible category + brand
+  // pair can be picked; a brand outside them is ignored. With no brand,
+  // search or sort, the scope is the result. Each request cancels the one
+  // before it, so a slow older response never replaces a newer one.
+  const scope = useStorefrontProducts(catalog.ready ? { category } : null)
+  const brands = scope.status === 'ready'
+    ? catalog.brands.filter((option) => scope.data.products.some((product) => product.brand?.slug === option.slug))
+    : []
+  const waitingOnScope = Boolean(requestedBrand) && scope.status !== 'ready'
+  const brand = waitingOnScope || brands.some((option) => option.slug === requestedBrand) ? requestedBrand : ''
+  const narrowed = Boolean(brand || query || sort)
+  const filtered = useStorefrontProducts(
+    catalog.ready && narrowed && !waitingOnScope
+      ? { category, brand, sort, search: query.slice(0, SEARCH_LIMIT) }
+      : null,
   )
+  const results = narrowed && !waitingOnScope ? filtered : scope
+  const products = results.status === 'ready' ? results.data.products : []
   const filterCount = [category, brand].filter(Boolean).length
 
   // When the product set changes (category, brand, search, Clear filters),
@@ -207,7 +204,7 @@ function ShopPage() {
     }
   }
   const hasFilters = filterCount > 0 || Boolean(query)
-  const countLabel = `${results.length} ${results.length === 1 ? 'product' : 'products'}`
+  const countLabel = `${products.length} ${products.length === 1 ? 'product' : 'products'}`
   // Names the applied selection where the results are, so a shopper arriving
   // from a Home category or brand link sees what they are looking at.
   const categoryName = CATEGORY_INDEX.get(category)?.name
@@ -229,12 +226,13 @@ function ShopPage() {
     )
   }
 
+  // A brand the new category does not carry leaves the URL once its products are known.
+  useEffect(() => {
+    if (requestedBrand && !brand) update({ brand: '' })
+  }, [requestedBrand, brand]) // eslint-disable-line react-hooks/exhaustive-deps
+
   function selectCategory(slug) {
-    const stillAvailable = brandsIn(
-      productsInCategory(catalog.products, CATEGORY_INDEX, slug),
-      catalog.brands,
-    ).some((option) => option.slug === brand)
-    update({ category: slug, brand: stillAvailable ? brand : '' })
+    update({ category: slug })
   }
 
   function clearFilters() {
@@ -296,11 +294,15 @@ function ShopPage() {
 
           <div className="shop-toolbar" id="shop-results" ref={resultsRef}>
             <p className="shop-count" aria-live="polite">
-              {countLabel}
-              {scopeLabel}
-              {query && (
+              {results.status === 'ready' && (
                 <>
-                  {' '}for “<span className="shop-count__query">{query}</span>”
+                  {countLabel}
+                  {scopeLabel}
+                  {query && (
+                    <>
+                      {' '}for “<span className="shop-count__query">{query}</span>”
+                    </>
+                  )}
                 </>
               )}
             </p>
@@ -330,9 +332,23 @@ function ShopPage() {
             </div>
           </div>
 
-          {results.length > 0 ? (
+          {/* Loading and a failed request are not "no results": an empty
+              answer from the API is. Never stand-in products. */}
+          {results.status === 'loading' ? (
+            <LoadingIndicator label="Loading products…" />
+          ) : results.status === 'error' ? (
+            <EmptyState
+              title="Products couldn’t be loaded"
+              description="Check your connection and try again."
+              action={
+                <Button variant="secondary" onClick={results.retry}>
+                  Try again
+                </Button>
+              }
+            />
+          ) : products.length > 0 ? (
             <ul className="shop-grid">
-              {results.map((product) => (
+              {products.map((product) => (
                 <li key={product.id}>
                   <ProductCard product={product} />
                 </li>
@@ -379,8 +395,7 @@ function ShopPage() {
         {/* The modal drawer makes the page's live count inert, so the drawer
             carries its own announcement of the result count. */}
         <p className="visually-hidden" aria-live="polite">
-          {countLabel}
-          {scopeLabel}
+          {results.status === 'ready' && `${countLabel}${scopeLabel}`}
         </p>
         {filterPanel}
       </Drawer>

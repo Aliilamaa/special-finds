@@ -22,6 +22,8 @@
     "test:categories": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/categories-api.test.js",
     "test:brands": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/brands-api.test.js",
     "test:products": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/products-api.test.js",
+    "test:storefront-products": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/storefront-products-api.test.js",
+    "test:storefront-catalog": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/storefront-catalog-integration.test.js",
     "test:frontend-auth": "node --test server/tests/frontend-auth.test.js",
     "test:frontend-media": "node --test server/tests/frontend-media.test.js",
     "test:frontend-media-ux": "node --test server/tests/frontend-media-ux.test.js",
@@ -31,6 +33,7 @@
     "test:frontend-brands-ux": "node --test server/tests/frontend-brands-ux.test.js",
     "test:frontend-products": "node --test server/tests/frontend-products.test.js",
     "test:frontend-products-ux": "node --test server/tests/frontend-products-ux.test.js",
+    "test:frontend-storefront-products": "node --test server/tests/frontend-storefront-products.test.js",
     "test:frontend-content": "node --test server/tests/storefront-announcement.test.js"
   },
   "dependencies": {

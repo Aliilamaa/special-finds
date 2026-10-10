@@ -66,19 +66,15 @@ export function normalizeOrderReference(input) {
 
 /** A cart line as it is kept in an order (read-only from then on). */
 export function orderLineFrom(item) {
-  const image = item.product.images?.[0]
   return {
     id: item.id,
-    productId: item.product.id,
-    name: item.product.name,
-    image: image ? { src: image.src, alt: image.alt ?? '' } : null,
-    options: item.product.optionGroups.map((group) => ({
-      name: group.name,
-      value: item.variant.options[group.id],
-    })),
+    productId: item.productId,
+    name: item.name,
+    image: item.image,
+    options: item.options,
     quantity: item.quantity,
     unitCents: item.unitCents,
-    priceCents: item.variant.priceCents,
+    priceCents: item.price.regularCents,
     lineCents: item.lineCents,
   }
 }

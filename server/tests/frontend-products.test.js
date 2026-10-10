@@ -55,7 +55,7 @@ test('Product editor adapter preserves stable Media, Option, Value, Variant, sto
   assert.equal(payload.variants[0].mediaKey, 'media:11')
 })
 
-test('Admin Product pages are API-backed while the public mock catalogue remains isolated for Step 4E', async () => {
+test('Admin Product pages are API-backed; the mock seed remains only for Admin mock pages (storefront: frontend-storefront-products)', async () => {
   const [list, editor, store, seed] = await Promise.all([
     readFile(new URL('../../src/pages/admin/CatalogPages.jsx', import.meta.url), 'utf8'),
     readFile(new URL('../../src/pages/admin/ProductEditorPage.jsx', import.meta.url), 'utf8'),

@@ -3,11 +3,16 @@ import { Outlet, useLocation, useNavigationType } from 'react-router-dom'
 import SiteFooter from '../components/storefront/SiteFooter.jsx'
 import SiteHeader from '../components/storefront/SiteHeader.jsx'
 import CartProvider from '../cart/CartProvider.jsx'
+import { loadPublicProducts } from '../api/products.js'
 import { loadPublicStorefront, usePublicStorefront } from '../api/store-content.js'
-import { useStorefrontCatalog } from '../data/mock-store.js'
+
+// Public data stays fresh the same way: on every page change and when the tab regains focus.
+function refreshPublicData() {
+  loadPublicStorefront({ force: true }).catch(() => {})
+  loadPublicProducts({ force: true }).catch(() => {})
+}
 
 function StorefrontLayout() {
-  const { products } = useStorefrontCatalog()
   const publicStorefront = usePublicStorefront()
   const { pathname } = useLocation()
   const navigationType = useNavigationType()
@@ -20,14 +25,11 @@ function StorefrontLayout() {
     if (navigationType !== 'POP') window.scrollTo(0, 0)
   }, [pathname]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    loadPublicStorefront({ force: true }).catch(() => {})
-  }, [pathname])
+  useEffect(refreshPublicData, [pathname])
 
   useEffect(() => {
-    const refresh = () => loadPublicStorefront({ force: true }).catch(() => {})
-    window.addEventListener('focus', refresh)
-    return () => window.removeEventListener('focus', refresh)
+    window.addEventListener('focus', refreshPublicData)
+    return () => window.removeEventListener('focus', refreshPublicData)
   }, [])
 
   // Public settings enhance the shell; they must never gate shopping. Until
@@ -35,7 +37,7 @@ function StorefrontLayout() {
   const announcement = publicStorefront.data?.content.announcementBar
 
   return (
-    <CartProvider products={products}>
+    <CartProvider>
       <div className="app-shell storefront-shell" data-layout="storefront">
         <a className="skip-link" href="#main">
           Skip to content

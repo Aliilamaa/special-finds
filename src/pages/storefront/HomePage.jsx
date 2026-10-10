@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { loadPublicProducts, usePublicProducts } from '../../api/products.js'
+import Button from '../../components/common/Button.jsx'
+import { EmptyState } from '../../components/common/Feedback.jsx'
 import ProductCard from '../../components/storefront/ProductCard.jsx'
 import SignatureHeading from '../../components/storefront/SignatureHeading.jsx'
 import { STOREFRONT_COPY, useStorefrontCatalog } from '../../data/mock-store.js'
@@ -189,9 +192,12 @@ function StorefrontBrandLogo({ brand }) {
 }
 
 function HomePage() {
-  const { products, categories, brands } = useStorefrontCatalog()
+  const { categories, brands } = useStorefrontCatalog()
+  const productList = usePublicProducts()
+  // The public list only (an empty catalogue shows no rails, never stand-ins).
+  const products = productList.data?.products ?? []
   const copy = STOREFRONT_COPY
-  // Every best seller on sale, in catalogue order; the carousel shows four at a time.
+  // Every public best seller, sold out ones too, in catalogue order; the carousel shows four at a time.
   const bestSellers = products.filter((product) => product.isBestSeller)
   const kdPicks = kdRecommendations(products)
 
@@ -200,6 +206,18 @@ function HomePage() {
       {/* No hero: the page opens on the catalogue. The h1 names the page for
           assistive tech without adding visible copy. */}
       <h1 className="visually-hidden">Special Finds</h1>
+
+      {productList.status === 'error' && !productList.data && (
+        <EmptyState
+          title="Products couldn’t be loaded"
+          description="Check your connection and try again."
+          action={
+            <Button variant="secondary" onClick={() => loadPublicProducts({ force: true }).catch(() => {})}>
+              Try again
+            </Button>
+          }
+        />
+      )}
 
       {bestSellers.length > 0 && (
         <ProductRail

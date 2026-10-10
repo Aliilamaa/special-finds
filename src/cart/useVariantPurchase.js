@@ -15,55 +15,48 @@ function joinNames(names) {
 }
 
 /**
- * Choosing a variant and adding it to the cart (the product page): every
- * option group must be chosen, a sold-out combination cannot be added (the
- * page disables Add to Cart for it), and the cart never holds more than the
- * variant's stock. `name` prefixes the option radio groups.
+ * Choosing a variant and adding it to the cart (the product page, `product`
+ * as GET /storefront/products/:slug returns it). The variant is found by its
+ * option value ids; a simple product's is its sellable variant. Add to Cart
+ * is disabled (`canAdd` false) until every option is chosen, for a
+ * combination with no variant, and for a sold-out one; `hint` tells screen
+ * readers why. The cart never holds more than the variant's available
+ * quantity. `name` prefixes the option radio groups.
  */
 export function useVariantPurchase(product) {
   const cart = useCart()
   const name = useId()
   const [selection, setSelection] = useState(() => initialSelection(product))
-  const [attempted, setAttempted] = useState(false)
   const [message, setMessage] = useState('')
 
   const variant = findVariant(product, selection)
-  const unavailable = variant?.stock === 0
   const missing = missingGroups(product, selection)
+  const canAdd = variant?.availableQuantity > 0
   const inCart = variant ? cart.quantityInCart(product.id, variant.id) : 0
   // What can still be added: of the chosen variant, or before one is chosen,
-  // the largest stock any variant has.
-  const ceiling = variant ? variant.stock - inCart : maxVariantStock(product)
+  // the largest available quantity of any variant.
+  const ceiling = variant ? variant.availableQuantity - inCart : maxVariantStock(product)
+  const hint = missing.length > 0
+    ? `Choose a ${joinNames(missing.map((option) => option.name.toLowerCase()))}.`
+    : canAdd ? '' : 'This combination is unavailable.'
 
-  function select(groupId, value) {
-    setSelection((current) => ({ ...current, [groupId]: value }))
+  function select(optionId, valueId) {
+    setSelection((current) => ({ ...current, [optionId]: valueId }))
     setMessage('')
   }
 
-  /**
-   * Adds `quantity` of the chosen variant, or says why it cannot and focuses
-   * the first unanswered group inside `form`. True when added.
-   */
-  function add(quantity, form) {
-    setAttempted(true)
-    if (missing.length > 0) {
-      setMessage(`Choose a ${joinNames(missing.map((group) => group.name.toLowerCase()))}.`)
-      form
-        ?.querySelector(`input[name="${name}-${missing[0].id}"]:not(:disabled)`)
-        ?.focus()
-      return false
-    }
-    // Unreachable through the disabled button; still never adds stock 0.
-    if (unavailable) return false
+  /** Adds `quantity` of the chosen variant. True when added. */
+  function add(quantity) {
+    // Unreachable through the disabled button; still never adds what cannot be sold.
+    if (!canAdd) return false
     if (ceiling <= 0) {
       setMessage('All available stock of this option is already in your cart.')
       return false
     }
     cart.add(product, variant, quantity)
     setMessage('')
-    setAttempted(false)
     return true
   }
 
-  return { name, selection, select, variant, unavailable, missing, attempted, message, ceiling, add }
+  return { name, selection, select, variant, canAdd, hint, message, ceiling, add }
 }

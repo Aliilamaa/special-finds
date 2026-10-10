@@ -300,6 +300,32 @@ test('variant_stock derives reservations only from pending and confirmed orders'
   assert.deepEqual({ reserved: Number(stock.reserved), available: Number(stock.available) }, { reserved: 0, available: 10 })
 })
 
+test('stock movements stay append-only and leave only with their deleted, never-ordered variant', async () => {
+  const movement = async (variant, change) => (await pool.query(
+    "INSERT INTO stock_movements (variant_id, quantity_change, stock_after, reason, source) VALUES ($1, $2, $2, 'correction', 'product_editor') RETURNING id",
+    [variant, change],
+  )).rows[0].id
+  const movements = async (variant) => (await pool.query('SELECT count(*)::int AS count FROM stock_movements WHERE variant_id = $1', [variant])).rows[0].count
+  const ordered = await createProduct()
+  const orderedVariant = await createVariant(ordered, { stock: 2 })
+  const kept = await movement(orderedVariant, 2)
+  const removed = await createProduct()
+  const removedVariant = await createVariant(removed, { stock: 3 })
+  await movement(removedVariant, 3)
+
+  await expectPgError(pool.query('DELETE FROM stock_movements WHERE id = $1', [kept]), '55000')
+  await expectPgError(pool.query("UPDATE stock_movements SET note = 'Changed' WHERE id = $1", [kept]), '55000')
+
+  await pool.query('DELETE FROM products WHERE id = $1', [removed])
+  assert.equal(await movements(removedVariant), 0)
+  assert.equal(await movements(orderedVariant), 1)
+
+  await createOrderItem(await createOrder(), ordered, orderedVariant)
+  await expectPgError(pool.query('DELETE FROM products WHERE id = $1', [ordered]), '23001')
+  await expectPgError(pool.query('DELETE FROM product_variants WHERE id = $1', [orderedVariant]), '23001')
+  assert.equal(await movements(orderedVariant), 1)
+})
+
 test('store settings are singleton and content versions are unique and immutable', async () => {
   await expectPgError(pool.query('INSERT INTO store_settings (id) VALUES (2)'), '23514')
   const version = (await pool.query("INSERT INTO content_versions (section, version, is_enabled, body, published_at) VALUES ('announcement_bar', 1, true, 'Test announcement', now()) RETURNING id")).rows[0].id

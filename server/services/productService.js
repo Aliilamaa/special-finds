@@ -8,6 +8,7 @@ import {
   productOrderCount,
 } from '../repositories/productRepository.js'
 import { HttpError } from '../utils/http-error.js'
+import { availableQuantity, stockState, variantPrice } from '../domain/product.js'
 
 const notFound = () => new HttpError(404, 'product_not_found', 'Product not found.')
 const conflict = (code, message, fields) => new HttpError(409, code, message, fields ? { fields } : undefined)
@@ -38,8 +39,6 @@ async function allocateSlug(db, name) {
     if (!taken.has(value)) return value
   }
 }
-
-const stockState = (available, threshold) => available === 0 ? 'out_of_stock' : threshold != null && available <= threshold ? 'low_stock' : 'in_stock'
 
 function productDto(row, parts, baseUrl) {
   const valuesByOption = new Map(parts.options.map((option) => [String(option.id), []]))
@@ -72,16 +71,17 @@ function productDto(row, parts, baseUrl) {
     const valueIds = selected.map(({ valueId }) => valueId)
     const onHand = variant.stock == null ? null : variant.stock
     const reserved = Number(variant.reserved)
-    const available = Math.max(Number(variant.available), 0)
+    const available = availableQuantity(variant.available)
     const adjustment = valueIds.reduce((sum, valueId) => sum + (valueById.get(valueId)?.priceAdjustmentCents ?? 0), 0)
-    const priceCents = variant.price_cents ?? (row.base_price_cents == null ? null : row.base_price_cents + adjustment)
+    const price = variantPrice(row, variant, adjustment)
+    const priceCents = price.regularCents
     const configuredSalePriceCents = variant.sale_price_cents ?? row.base_sale_price_cents
     return {
       id: String(variant.id), key: variant.combination_key || 'default', valueIds, options: optionValues,
       sku: variant.sku, priceOverrideCents: variant.price_cents,
       salePriceOverrideCents: variant.sale_price_cents, onHand, reserved, available,
       priceCents, configuredSalePriceCents,
-      salePriceCents: configuredSalePriceCents != null && priceCents != null && configuredSalePriceCents < priceCents ? configuredSalePriceCents : null,
+      salePriceCents: price.saleCents,
       threshold: variant.low_stock_threshold, stockState: stockState(available, variant.low_stock_threshold),
       mediaId: variant.media_id == null ? null : String(variant.media_id),
       media: variant.media_id == null ? null : mediaById.get(String(variant.media_id)) ?? null,

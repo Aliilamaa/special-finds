@@ -3,10 +3,11 @@ import { useLocation } from 'react-router-dom'
 import {
   CartContext,
   cartCount,
+  cartItems,
   cartReducer,
+  cartSnapshot,
   lineIdOf,
   readStoredCart,
-  resolveLines,
   sessionStore,
   subtotalCents,
   writeStoredCart,
@@ -17,10 +18,8 @@ import {
  * route changes, cleared when the tab closes). Also owns the Cart drawer's
  * open state so Add to Cart on any page can open it.
  */
-function CartProvider({ products, children }) {
-  const [lines, dispatch] = useReducer(cartReducer, products, (catalogue) =>
-    readStoredCart(sessionStore(), catalogue),
-  )
+function CartProvider({ children }) {
+  const [lines, dispatch] = useReducer(cartReducer, undefined, () => readStoredCart(sessionStore()))
   const [isOpen, setIsOpen] = useState(false)
   const [lastAddedId, setLastAddedId] = useState(null)
   const location = useLocation()
@@ -38,7 +37,7 @@ function CartProvider({ products, children }) {
   }, [lines])
 
   const value = useMemo(() => {
-    const items = resolveLines(lines, products)
+    const items = cartItems(lines)
     return {
       items,
       count: cartCount(lines),
@@ -47,19 +46,14 @@ function CartProvider({ products, children }) {
       lastAddedId,
       quantityInCart: (productId, variantId) =>
         lines.find((line) => line.id === lineIdOf(productId, variantId))?.quantity ?? 0,
+      /** `product` and `variant` as the product page has them from the API. */
       add(product, variant, quantity) {
-        dispatch({
-          type: 'add',
-          productId: product.id,
-          variantId: variant.id,
-          quantity,
-          max: variant.stock,
-        })
+        dispatch({ type: 'add', line: cartSnapshot(product, variant), quantity })
         setLastAddedId(lineIdOf(product.id, variant.id))
         setIsOpen(true)
       },
       setQuantity(item, quantity) {
-        dispatch({ type: 'setQuantity', id: item.id, quantity, max: item.variant.stock })
+        dispatch({ type: 'setQuantity', id: item.id, quantity })
       },
       remove(item) {
         dispatch({ type: 'remove', id: item.id })
@@ -77,7 +71,7 @@ function CartProvider({ products, children }) {
         setIsOpen(false)
       },
     }
-  }, [lines, products, isOpen, lastAddedId])
+  }, [lines, isOpen, lastAddedId])
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>
 }

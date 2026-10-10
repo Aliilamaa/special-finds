@@ -19,6 +19,7 @@ import { createMediaService } from './services/mediaService.js'
 import { createProductService } from './services/productService.js'
 import { createStoreDetailsService } from './services/storeDetailsService.js'
 import { createStorefrontService } from './services/storefrontService.js'
+import { createStorefrontProductService } from './services/storefrontProductService.js'
 import { createWebsiteContentService } from './services/websiteContentService.js'
 import { createLocalMediaStorage } from './storage/localMediaStorage.js'
 
@@ -48,12 +49,13 @@ export function createApp({
   const storeDetailsService = createStoreDetailsService(db)
   const websiteContentService = createWebsiteContentService(db)
   const storefrontService = createStorefrontService(db, { mediaBaseUrl })
+  const storefrontProductService = createStorefrontProductService(db, { mediaBaseUrl })
   const cookie = sessionCookie(config)
   const requireAdmin = createRequireAdmin({ authService, cookie })
   app.use(`${API_PREFIX}/health`, createHealthRouter({ db }))
   app.use(`${API_PREFIX}/auth`, express.json({ limit: '100kb', strict: true }), createAuthRouter({ authService, cookie, rateLimiter: authRateLimiter }))
   app.use(`${API_PREFIX}/admin`, createAdminRouter({ requireAdmin, brandService, categoryService, mediaService, productService, storeDetailsService, websiteContentService }))
-  app.use(`${API_PREFIX}/storefront`, createStorefrontRouter({ service: storefrontService }))
+  app.use(`${API_PREFIX}/storefront`, createStorefrontRouter({ service: storefrontService, productService: storefrontProductService }))
   app.use(config.mediaBaseUrl ?? '/media', createPublicMediaRouter({ service: mediaService, storage: activeMediaStorage }))
   app.use(notFound)
   app.use(errorHandler(logger))

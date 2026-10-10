@@ -5,10 +5,11 @@ import { usePublicStorefront } from '../api/store-content.js'
 import { effectivePriceCents, indexCategories } from '../utils/catalog.js'
 import { MOCK_PRODUCTS } from './mock-storefront.js'
 
-// Session mock store (Phase 3): the ONE catalogue that Admin edits and the
-// storefront shows, plus Admin notifications and toasts. Store Details,
-// Website Content, Categories and Brands now live behind their APIs. Products
-// and Inventory remain in memory until their later backend gates.
+// Session mock store (Phase 3): the mock catalogue that Admin's remaining mock
+// pages (Inventory, Overview, Orders) read, plus Admin notifications and
+// toasts. Store Details, Website Content, Categories, Brands and Products now
+// live behind their APIs (the storefront reads only those). Inventory remains
+// in memory until its later backend gate.
 
 // An edit to this file (or to the mock data it starts from) reloads the page in
 // development: hot-swapping it would leave the old and new copies of these
@@ -105,20 +106,20 @@ export const isActive = (item) => item.isActive !== false && (item.status ?? 'ac
 export const productLifecycle = (product) => product.status ?? 'active'
 
 /**
- * What shoppers see. The backend has already removed archived Category
- * subtrees. Mock Products temporarily keep their Category slugs, which are
- * matched against the real tree by the existing category index.
+ * The storefront's public Categories and Brands (the backend has already
+ * removed archived Category subtrees and archived Brands). `ready` once they
+ * are known, or failed to load. Products come from their own public API
+ * (api/products.js), never from the mock catalogue above, which only Admin's
+ * remaining mock pages still read.
  */
 export function useStorefrontCatalog() {
-  const state = useSyncExternalStore(catalog.subscribe, catalog.get)
   const publicStorefront = usePublicStorefront()
   const categories = publicCategoriesForCatalog(publicStorefront.data)
-  const brands = publicBrandsForCatalog(publicStorefront.data)
   return {
-    products: productsWithBrands(state.products.filter(isActive), brands),
     categories,
     categoryIndex: indexCategories(categories),
-    brands,
+    brands: publicBrandsForCatalog(publicStorefront.data),
+    ready: publicStorefront.data != null || publicStorefront.status === 'error',
   }
 }
 

@@ -11,9 +11,8 @@
 // reload restores the mock). The catalogue views below take the live
 // catalogue (mock-store.js), never a copy.
 import { useSyncExternalStore } from 'react'
-import { resolveLines } from '../cart/cart.js'
-import { CASH_ON_DELIVERY, orderLineFrom, orderTotals } from '../orders/orders.js'
-import { indexCategories } from '../utils/catalog.js'
+import { CASH_ON_DELIVERY, orderTotals } from '../orders/orders.js'
+import { effectivePriceCents, indexCategories } from '../utils/catalog.js'
 import { formatPrice } from '../utils/money.js'
 import { createStore, productLifecycle, seedNotifications, showToast, variantSku } from './mock-store.js'
 import { MOCK_PRODUCTS } from './mock-storefront.js'
@@ -103,6 +102,23 @@ function statusFor(ageDays) {
 const after = (from, hours) => Math.min(from + hours * 36e5, from + (NOW - from) / 2)
 const iso = (time) => (time ? new Date(time).toISOString() : null)
 
+/** A mock catalogue variant in the order-line shape checkout snapshots (orderLineFrom). */
+function mockOrderLine(id, { product, variant, quantity }) {
+  const unitCents = effectivePriceCents(variant)
+  const image = product.images[0]
+  return {
+    id,
+    productId: product.id,
+    name: product.name,
+    image: image ? { src: image.src, alt: image.alt ?? '' } : null,
+    options: product.optionGroups.map((group) => ({ name: group.name, value: variant.options[group.id] })),
+    quantity,
+    unitCents,
+    priceCents: variant.priceCents,
+    lineCents: unitCents * quantity,
+  }
+}
+
 function mockOrders(days) {
   const inStock = MOCK_PRODUCTS.flatMap((product) =>
     product.variants.filter((variant) => variant.stock > 0).map((variant) => ({ product, variant })),
@@ -116,10 +132,9 @@ function mockOrders(days) {
       const raw = new Map()
       for (let lines = pick([1, 1, 1, 2, 2, 3]); lines > 0; lines--) {
         const { product, variant } = pick(inStock)
-        const id = `${product.id}::${variant.id}`
-        raw.set(id, { id, productId: product.id, variantId: variant.id, quantity: pick([1, 1, 1, 2]) })
+        raw.set(`${product.id}::${variant.id}`, { product, variant, quantity: pick([1, 1, 1, 2]) })
       }
-      const lines = resolveLines([...raw.values()], MOCK_PRODUCTS).map(orderLineFrom)
+      const lines = [...raw].map(([id, line]) => mockOrderLine(id, line))
       const name = pick(CUSTOMERS)
       const [first, last] = name.split(' ')
       let reference

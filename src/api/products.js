@@ -1,9 +1,110 @@
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { apiRequest } from './client.js'
 
 const params = (filters) => {
   const query = new URLSearchParams()
   for (const [key, value] of Object.entries(filters)) if (value !== '' && value != null) query.set(key, value)
   return query.toString()
+}
+
+// Storefront (public, read-only). authFailure: false, so a failure never sends a shopper to Admin login.
+
+/** `query`: { category, brand, sort, search }; empty values are left out. */
+export const getStorefrontProducts = (query = {}, { signal } = {}) => {
+  const search = params(query)
+  return apiRequest(`/storefront/products${search ? `?${search}` : ''}`, { signal, authFailure: false })
+}
+
+export const getStorefrontProductBySlug = (slug, { signal } = {}) =>
+  apiRequest(`/storefront/products/${encodeURIComponent(slug)}`, { signal, authFailure: false }).then(({ product }) => product)
+
+/**
+ * Runs `load(signal)` and reports its outcome to `settle`, unless the returned
+ * cancel ran first: a newer request cancels the older one, so a slow older
+ * response can never overwrite a newer one.
+ */
+export function startLatest(load, settle) {
+  const controller = new AbortController()
+  load(controller.signal).then(
+    (data) => controller.signal.aborted || settle({ status: 'ready', data, error: null }),
+    (error) => controller.signal.aborted || settle({ status: 'error', data: null, error }),
+  )
+  return () => controller.abort()
+}
+
+/** The latest request for `key` (null = not yet); `load(signal)` must depend on nothing but `key`. */
+function useLatest(key, load) {
+  const [state, setState] = useState({ key: null })
+  const [attempt, setAttempt] = useState(0)
+  useEffect(
+    () => (key == null ? undefined : startLatest(load, (result) => setState({ key, ...result }))),
+    [key, attempt], // eslint-disable-line react-hooks/exhaustive-deps
+  )
+  const current = state.key === key ? state : { status: 'loading', data: null, error: null }
+  return {
+    ...current,
+    retry() {
+      setState({ key: null })
+      setAttempt((count) => count + 1)
+    },
+  }
+}
+
+/** Shop: products for `query`, or null to wait. */
+export const useStorefrontProducts = (query) =>
+  useLatest(query && params(query), (signal) => getStorefrontProducts(query, { signal }))
+
+/** Product page: the product for `slug`. */
+export const useStorefrontProduct = (slug) =>
+  useLatest(slug, (signal) => getStorefrontProductBySlug(slug, { signal }))
+
+// The one public product list that Home (Best Sellers, KD Recommendations) and
+// the cart's KD picks read, so both always show the same products.
+let listSnapshot = { status: 'idle', data: null, error: null }
+let listRequest = null
+const listListeners = new Set()
+const setListSnapshot = (next) => {
+  listSnapshot = next
+  listListeners.forEach((listener) => listener())
+}
+
+export function loadPublicProducts({ force = false } = {}) {
+  if (listRequest) return listRequest
+  if (!force && listSnapshot.status === 'ready') return Promise.resolve(listSnapshot.data)
+  setListSnapshot({ ...listSnapshot, status: 'loading', error: null })
+  listRequest = getStorefrontProducts()
+    .then((data) => {
+      setListSnapshot({ status: 'ready', data, error: null })
+      return data
+    })
+    .catch((error) => {
+      // A failed refresh keeps what was already shown; with nothing yet, the page shows the error.
+      setListSnapshot({ status: 'error', data: listSnapshot.data, error })
+      throw error
+    })
+    .finally(() => {
+      listRequest = null
+    })
+  return listRequest
+}
+
+export function usePublicProducts() {
+  const snapshot = useSyncExternalStore(
+    (listener) => {
+      listListeners.add(listener)
+      return () => listListeners.delete(listener)
+    },
+    () => listSnapshot,
+  )
+  useEffect(() => {
+    if (snapshot.status === 'idle') loadPublicProducts().catch(() => {})
+  }, [snapshot.status])
+  return snapshot
+}
+
+export function resetPublicProductsForTests() {
+  listRequest = null
+  listSnapshot = { status: 'idle', data: null, error: null }
 }
 
 export const getAdminProducts = (filters) => apiRequest(`/admin/products?${params(filters)}`)
