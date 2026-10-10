@@ -88,7 +88,7 @@ test('uploadMedia uses the shared client with the raw-file API contract', async 
 
 test('Vite proxies both the Admin API and returned public media URLs', async () => {
   const { default: config } = await import('../../vite.config.js')
-  assert.equal(config.server.proxy['/api'], 'http://localhost:3000')
+  assert.deepEqual(config.server.proxy['/api'], { target: 'http://localhost:3000', ws: true })
   assert.equal(config.server.proxy['/media'], 'http://localhost:3000')
 })
 

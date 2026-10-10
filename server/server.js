@@ -2,12 +2,16 @@ import { createServer } from 'node:http'
 import { createApp } from './app.js'
 import { ConfigError, getConfig } from './config.js'
 import { createPool } from './db/pool.js'
+import { createAdminRealtime } from './realtime/adminRealtime.js'
+import { createAuthService } from './services/authService.js'
 
 async function start() {
   const config = getConfig()
   const pool = createPool(config)
-  const app = createApp({ db: pool, config })
+  const realtime = createAdminRealtime({ authService: createAuthService(pool), config })
+  const app = createApp({ db: pool, config, realtime })
   const server = createServer(app)
+  realtime.attach(server)
 
   try {
     await new Promise((resolve, reject) => {
@@ -15,6 +19,7 @@ async function start() {
       server.listen(config.port, resolve)
     })
   } catch (error) {
+    await realtime.close()
     await pool.end()
     throw error
   }
@@ -26,7 +31,9 @@ async function start() {
     shuttingDown = true
     console.info(`${signal} received; shutting down.`)
     try {
-      await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+      const closed = new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+      await realtime.close()
+      await closed
       await pool.end()
       console.info('Shutdown complete.')
       process.exitCode = 0

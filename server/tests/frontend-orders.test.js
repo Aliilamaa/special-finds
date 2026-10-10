@@ -174,7 +174,7 @@ test('Admin Orders, finance and bell are server-backed with guarded actions and 
   assert.doesNotMatch(orders, /resend|providerMessageId|claimToken|leaseExpires/i)
   assert.match(finance, /getTransactions/); assert.match(finance, /getRevenue/); assert.match(finance, /amountCents/)
   assert.match(overview, /getOverview/)
-  assert.match(layout, /getNotifications/); assert.match(layout, /markAllNotificationsRead/); assert.match(layout, /Notifications, \$\{unreadCount\} unread|unreadCount/)
+  assert.match(layout, /createNotificationSync\(/); assert.match(api, /load = \(\) => getNotifications\(\)/); assert.match(layout, /markAllNotificationsRead/); assert.match(layout, /Notifications, \$\{unreadCount\} unread|unreadCount/)
   assert.match(checkoutCss, /@media \(max-width: 30rem\)/)
   assert.match(adminCss, /\.admin-table-scroll/)
 })

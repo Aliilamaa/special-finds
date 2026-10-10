@@ -188,7 +188,7 @@ function translate(error) {
   return error
 }
 
-export function createOrderService({ db, baseUrl = '/media', onEmailsEnqueued }) {
+export function createOrderService({ db, baseUrl = '/media', onEmailsEnqueued, onOrderCreated }) {
   return Object.freeze({
     async checkout(values) {
       try {
@@ -244,10 +244,11 @@ export function createOrderService({ db, baseUrl = '/media', onEmailsEnqueued })
             created: true,
           }
         })
+        // Post-commit and best-effort: email wake and realtime invalidation never fail or delay Checkout.
         if (result.created) {
-          try {
-            Promise.resolve(onEmailsEnqueued?.()).catch(() => {})
-          } catch { /* Delivery is post-commit and must not fail Checkout. */ }
+          for (const hook of [onEmailsEnqueued, onOrderCreated]) {
+            try { Promise.resolve(hook?.()).catch(() => {}) } catch { /* ignored */ }
+          }
         }
         return result.confirmation
       } catch (error) { throw translate(error) }

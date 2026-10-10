@@ -47,6 +47,12 @@ export function createAuthService(db) {
       return safeAdmin(session)
     },
 
+    // Realtime re-checks the session it holds without refreshing it, so an open socket never extends idle expiry.
+    async findSessionAdmin(tokenHash) {
+      const session = await findValidSession(db, tokenHash)
+      return session ? safeAdmin(session) : null
+    },
+
     async logout(token) {
       await deleteSessionByHash(db, hashSessionToken(token))
     },

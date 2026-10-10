@@ -33,6 +33,7 @@ export function createApp({
   trackRateLimiter = createLoginRateLimiter({ limit: 30 }),
   mediaStorage,
   emailDispatcher,
+  realtime,
 }) {
   if (!db) throw new TypeError('createApp requires a database client.')
   if (!config) throw new TypeError('createApp requires configuration.')
@@ -53,6 +54,7 @@ export function createApp({
     db,
     baseUrl: mediaBaseUrl,
     onEmailsEnqueued: emailDispatcher ? () => emailDispatcher.wake() : undefined,
+    onOrderCreated: realtime ? () => realtime.publishNewOrderNotification() : undefined,
   })
   const brandService = createBrandService({ db, storage: activeMediaStorage, baseUrl: mediaBaseUrl })
   const categoryService = createCategoryService({ db, storage: activeMediaStorage, baseUrl: mediaBaseUrl })

@@ -23,3 +23,25 @@ export const getNotifications = ({ signal } = {}) => apiRequest('/admin/notifica
 export const setNotificationRead = (id, read) => apiRequest(`/admin/notifications/${id}`, { method: 'PATCH', body: { read } })
 export const markAllNotificationsRead = () => apiRequest('/admin/notifications/read-all', { method: 'PATCH', body: {} })
 export const deleteNotification = (id) => apiRequest(`/admin/notifications/${id}`, { method: 'DELETE' })
+
+// Bell state comes only from the server. The newest read wins, and a read that overlaps a local
+// change (read, delete, mark all) is dropped; the change's own follow-up read lands instead,
+// so a realtime refetch can never flash pre-change data.
+export function createNotificationSync({ apply, load = () => getNotifications().then(({ items }) => items) }) {
+  let version = 0
+  let changing = 0
+  function refresh() {
+    const current = ++version
+    return load().then((items) => { if (current === version && changing === 0) apply(items) }, () => {})
+  }
+  return Object.freeze({
+    refresh,
+    change(update, request) {
+      version += 1
+      changing += 1
+      apply(update)
+      const settle = () => { changing -= 1; return refresh() }
+      return Promise.resolve().then(request).then(settle, settle)
+    },
+  })
+}

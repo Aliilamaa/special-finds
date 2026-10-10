@@ -8,7 +8,8 @@ export default defineConfig({
   plugins: [react()],
   server: {
     proxy: {
-      '/api': apiTarget,
+      // ws: the Admin realtime socket upgrades through the same /api proxy.
+      '/api': { target: apiTarget, ws: true },
       '/media': apiTarget,
     },
   },

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/auth-context.js'
-import { deleteNotification, getNotifications, markAllNotificationsRead, setNotificationRead } from '../api/orders.js'
+import { createNotificationSync, deleteNotification, markAllNotificationsRead, setNotificationRead } from '../api/orders.js'
+import { adminRealtimeUrl, createAdminRealtime } from '../api/realtime.js'
 import { Icon } from '../components/admin/AdminIcons.jsx'
 import AdminSidebar, { AdminNav, LogoutLink } from '../components/admin/AdminSidebar.jsx'
 import AdminTopbar from '../components/admin/AdminTopbar.jsx'
@@ -187,19 +188,22 @@ function AdminLayout() {
   const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [notifications, setNotifications] = useState([])
   const location = useLocation()
-
-  function loadNotifications() {
-    getNotifications().then(({ items }) => setNotifications(items), () => {})
-  }
-  useEffect(loadNotifications, [location.key]) // eslint-disable-line react-hooks/exhaustive-deps
+  // The server's list is the only truth; the unread count is always derived from it.
+  const [sync] = useState(() => createNotificationSync({ apply: setNotifications }))
+  const loadNotifications = sync.refresh
+  useEffect(() => { sync.refresh() }, [location.key, sync])
+  // One socket per Admin tab, alive while this protected shell is mounted; it only triggers refetches.
+  useEffect(() => {
+    const realtime = createAdminRealtime({ url: adminRealtimeUrl(window.location), onInvalidate: sync.refresh })
+    realtime.start()
+    return () => realtime.stop()
+  }, [sync])
 
   function readNotification(id, read) {
-    setNotifications((items) => items.map((item) => item.id === id ? { ...item, unread: !read } : item))
-    setNotificationRead(id, read).catch(loadNotifications)
+    sync.change((items) => items.map((item) => item.id === id ? { ...item, unread: !read } : item), () => setNotificationRead(id, read))
   }
   function removeNotification(id) {
-    setNotifications((items) => items.filter((item) => item.id !== id))
-    deleteNotification(id).catch(loadNotifications)
+    sync.change((items) => items.filter((item) => item.id !== id), () => deleteNotification(id))
   }
 
   // Navigating away never leaves a drawer open behind it (adjusted during
@@ -264,7 +268,7 @@ function AdminLayout() {
             className="admin-notes__mark"
             type="button"
             disabled={unread === 0}
-            onClick={() => { setNotifications((items) => items.map((item) => ({ ...item, unread: false }))); markAllNotificationsRead().catch(loadNotifications) }}
+            onClick={() => sync.change((items) => items.map((item) => ({ ...item, unread: false })), markAllNotificationsRead)}
           >
             Mark all as read
           </button>
