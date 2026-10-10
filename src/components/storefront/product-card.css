@@ -37,6 +37,17 @@
   outline-offset: calc(-1 * var(--space-xs));
 }
 
+/* Loading placeholder rows (ProductCardSkeleton): the price line and the
+   compact Add to Cart, at their real heights. */
+.product-card .product-card__skeleton-price {
+  width: 40%;
+}
+
+.product-card .product-card__skeleton-add {
+  width: 7.5rem;
+  height: var(--control-height);
+}
+
 .product-card__media img {
   width: 100%;
   height: 100%;

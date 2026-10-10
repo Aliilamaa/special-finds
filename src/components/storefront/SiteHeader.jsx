@@ -75,6 +75,7 @@ function HeaderSearch() {
         name="q"
         defaultValue={applied}
         placeholder="Search products"
+        maxLength={100}
         enterKeyHint="search"
         autoComplete="off"
       />

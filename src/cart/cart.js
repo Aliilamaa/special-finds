@@ -23,6 +23,8 @@ export function sessionStore() {
 export const lineIdOf = (productId, variantId) => `${productId}::${variantId}`
 
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max)
+/** Any requested quantity as a whole number from 1 to the latest known available quantity. */
+const quantityWithin = (value, available) => clamp(Number.isSafeInteger(value) ? value : 1, 1, available)
 
 /**
  * The line for `variant` of `product` (a product page DTO): ids, plus what
@@ -56,16 +58,16 @@ export function cartReducer(lines, action) {
       if (existing) {
         return lines.map((item) =>
           item.id === id
-            ? { ...item, ...line, quantity: Math.min(item.quantity + action.quantity, line.availableQuantity) }
+            ? { ...item, ...line, quantity: quantityWithin(item.quantity + action.quantity, line.availableQuantity) }
             : item,
         )
       }
-      return [...lines, { id, ...line, quantity: clamp(action.quantity, 1, line.availableQuantity) }]
+      return [...lines, { id, ...line, quantity: quantityWithin(action.quantity, line.availableQuantity) }]
     }
     case 'setQuantity':
       return lines.map((line) =>
         line.id === action.id
-          ? { ...line, quantity: clamp(action.quantity, 1, line.availableQuantity) }
+          ? { ...line, quantity: quantityWithin(action.quantity, line.availableQuantity) }
           : line,
       )
     case 'remove':

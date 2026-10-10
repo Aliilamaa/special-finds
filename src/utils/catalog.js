@@ -55,11 +55,18 @@ export const mediaId = (image) => image.id ?? image.src
    them. A selection is { [optionId]: valueId }: every option must be chosen
    before a variant is identified, and an available quantity of 0 is sold out. */
 
-/** The variant for the chosen values (by id), or undefined while incomplete; a simple product's sellable variant. */
+/**
+ * The variant for the chosen values (by id), or undefined while incomplete or
+ * when a choice is not one of that option's own values; a simple product's
+ * sellable variant.
+ */
 export function findVariant(product, selection) {
   if (product.options.length === 0) return product.variants.find((variant) => variant.id === product.sellableVariantId)
   return product.variants.find((variant) =>
-    product.options.every((option) => variant.optionValueIds.includes(selection[option.id])),
+    product.options.every((option) => {
+      const valueId = selection[option.id]
+      return option.values.some(({ id }) => id === valueId) && variant.optionValueIds.includes(valueId)
+    }),
   )
 }
 

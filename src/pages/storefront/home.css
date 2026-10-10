@@ -313,3 +313,11 @@
   }
 
 }
+
+/* Loading placeholder for the product rails: a section header at the rail
+   header's height (View All sets it at 2.75rem). Scoped: base-components.css
+   loads later. */
+.home .home-skeleton-title {
+  width: 12rem;
+  height: var(--control-height);
+}

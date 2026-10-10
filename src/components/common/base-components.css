@@ -625,6 +625,19 @@
   height: 8rem;
 }
 
+/* Fills a sized slot (a photo frame), so the placeholder holds its exact space. */
+.skeleton--fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+}
+
+/* In flow on the page, not floating: no raised shadow. */
+.retry-notice {
+  align-items: center;
+  box-shadow: none;
+}
+
 .skeleton--circle {
   width: 3rem;
   height: 3rem;

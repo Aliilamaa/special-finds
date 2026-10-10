@@ -266,3 +266,24 @@
     gap: var(--space-2xl);
   }
 }
+
+/* Loading placeholder rows at the real rows' sizes (brand, name, price, buy
+   row). Scoped: base-components.css loads later. */
+.pdp .pdp-skeleton-short {
+  width: 6rem;
+}
+
+.pdp .pdp-skeleton-name {
+  width: min(100%, 20rem);
+  height: 2.75rem;
+}
+
+.pdp .pdp-skeleton-price {
+  width: 5rem;
+  height: 1.75rem;
+}
+
+.pdp .pdp-skeleton-buy {
+  width: 100%;
+  height: var(--control-height);
+}

@@ -32,7 +32,11 @@ export function startLatest(load, settle) {
   return () => controller.abort()
 }
 
-/** The latest request for `key` (null = not yet); `load(signal)` must depend on nothing but `key`. */
+/**
+ * The latest request for `key` (null = not yet); `load(signal)` must depend on
+ * nothing but `key`. `previous` is the last successful answer for any key:
+ * only for keeping a layout steady while the next loads, never as results.
+ */
 function useLatest(key, load) {
   const [state, setState] = useState({ key: null })
   const [attempt, setAttempt] = useState(0)
@@ -43,6 +47,7 @@ function useLatest(key, load) {
   const current = state.key === key ? state : { status: 'loading', data: null, error: null }
   return {
     ...current,
+    previous: state.status === 'ready' ? state.data : null,
     retry() {
       setState({ key: null })
       setAttempt((count) => count + 1)

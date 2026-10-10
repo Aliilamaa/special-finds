@@ -249,3 +249,10 @@
     column-gap: var(--space-lg);
   }
 }
+
+/* Brand options while a new category's brands load: the previous list keeps
+   its place, dimmed like other disabled controls, and cannot be chosen. */
+.shop-filter:disabled .shop-option {
+  opacity: 0.55;
+  cursor: default;
+}

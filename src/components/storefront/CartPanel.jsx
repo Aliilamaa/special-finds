@@ -7,6 +7,7 @@ import { kdRecommendations } from '../../utils/catalog.js'
 import { formatPrice } from '../../utils/money.js'
 import Price from './Price.jsx'
 import QuantityStepper, { StepIcon } from './QuantityStepper.jsx'
+import SafeImage from './SafeImage.jsx'
 import './cart.css'
 
 /** "Luna Shoulder Bag, Rose" / "Strappy Heels, Rose, 38": names a line for AT. */
@@ -59,7 +60,7 @@ export function CartLine({ item, onRemove }) {
   return (
     <li className="cart-line">
       <div className="cart-line__media">
-        {item.image && <img src={item.image.src} alt="" loading="lazy" />}
+        {item.image && <SafeImage src={item.image.src} alt="" loading="lazy" />}
       </div>
       <div className="cart-line__body">
         <div className="cart-line__head">
@@ -108,46 +109,50 @@ export function CartLine({ item, onRemove }) {
  * Recommendations, in kd's order, that are not already in the cart, from the
  * same public product list as Home's. The row and its + both open the
  * product page, where options are chosen; the + is named for that, not
- * "Add", because it does not add anything by itself.
+ * "Add", because it does not add anything by itself. The section always
+ * shows; with nothing to recommend it says so quietly, never with stand-ins.
  */
 function CartRecommendations() {
   const cart = useCart()
   const titleId = useId()
-  const { data } = usePublicProducts()
+  const { data, status } = usePublicProducts()
   const { cartKdTitle } = STOREFRONT_COPY
   const inCart = new Set(cart.items.map((item) => item.productId))
   const picks = kdRecommendations(data?.products ?? [], inCart).slice(0, 3)
-
-  if (picks.length === 0) return null
+  const known = Boolean(data) || status === 'error'
 
   return (
-    <section className="cart-recs" aria-labelledby={titleId}>
+    <section className="cart-recs" aria-labelledby={titleId} aria-busy={!known || undefined}>
       <h3 className="cart-recs__title" id={titleId}>
         {cartKdTitle}
       </h3>
-      <ul className="cart-recs__list">
-        {picks.map((product) => {
-          const image = product.primaryImage
-          const to = `/product/${product.slug}`
-          return (
-            <li className="cart-rec" key={product.id}>
-              <div className="cart-rec__media">
-                {image && <img src={image.url} alt={image.alt || product.name} loading="lazy" />}
-              </div>
-              <div className="cart-rec__body">
-                <p className="cart-rec__name">
-                  <Link to={to}>{product.name}</Link>
-                </p>
-                <Price price={product.price} from={product.price.from} className="cart-rec__price" />
-              </div>
-              <Link className="cart-rec__add" to={to}>
-                <StepIcon plus />
-                <span className="visually-hidden">Choose options for {product.name}</span>
-              </Link>
-            </li>
-          )
-        })}
-      </ul>
+      {picks.length === 0 ? (
+        known && <p className="text-muted">No recommendations right now.</p>
+      ) : (
+        <ul className="cart-recs__list">
+          {picks.map((product) => {
+            const image = product.primaryImage
+            const to = `/product/${product.slug}`
+            return (
+              <li className="cart-rec" key={product.id}>
+                <div className="cart-rec__media">
+                  {image && <SafeImage src={image.url} alt={image.alt || product.name} loading="lazy" />}
+                </div>
+                <div className="cart-rec__body">
+                  <p className="cart-rec__name">
+                    <Link to={to}>{product.name}</Link>
+                  </p>
+                  <Price price={product.price} from={product.price.from} className="cart-rec__price" />
+                </div>
+                <Link className="cart-rec__add" to={to}>
+                  <StepIcon plus />
+                  <span className="visually-hidden">Choose options for {product.name}</span>
+                </Link>
+              </li>
+            )
+          })}
+        </ul>
+      )}
     </section>
   )
 }

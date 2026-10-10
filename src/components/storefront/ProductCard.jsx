@@ -1,6 +1,8 @@
 import { Link } from 'react-router-dom'
 import Badge from '../common/Badge.jsx'
+import { Skeleton } from '../common/Feedback.jsx'
 import { formatPrice } from '../../utils/money.js'
+import SafeImage from './SafeImage.jsx'
 import './product-card.css'
 
 const STOCK_LINE = { out_of_stock: 'Sold out', low_stock: 'Only a few left' }
@@ -23,7 +25,7 @@ function ProductCard({ product }) {
           // Photos are 4:5 like the slot; object-fit: cover guards any other
           // ratio. The slot's aspect-ratio reserves the space, so no shift.
           // No alt text saved: the product name stands in.
-          <img
+          <SafeImage
             src={primaryImage.url}
             alt={primaryImage.alt || name}
             loading="lazy"
@@ -77,6 +79,22 @@ function ProductCard({ product }) {
         </Badge>
       )}
     </article>
+  )
+}
+
+/** A card-shaped placeholder while products load: same grid, photo slot and rows, no content. */
+export function ProductCardSkeleton() {
+  return (
+    <div className="product-card" aria-hidden="true">
+      <div className="product-card__media">
+        <Skeleton variant="block" className="skeleton--fill" />
+      </div>
+      <div className="product-card__body">
+        <Skeleton />
+        <Skeleton className="product-card__skeleton-price" />
+      </div>
+      <Skeleton className="product-card__skeleton-add" />
+    </div>
   )
 }
 

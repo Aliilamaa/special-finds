@@ -4,8 +4,9 @@ import { useStorefrontProduct } from '../../api/products.js'
 import { useVariantPurchase } from '../../cart/useVariantPurchase.js'
 import Badge from '../../components/common/Badge.jsx'
 import Button from '../../components/common/Button.jsx'
-import { LoadingIndicator } from '../../components/common/Feedback.jsx'
+import { Skeleton } from '../../components/common/Feedback.jsx'
 import BackButton from '../../components/storefront/BackButton.jsx'
+import SafeImage from '../../components/storefront/SafeImage.jsx'
 import Price from '../../components/storefront/Price.jsx'
 import QuantityStepper from '../../components/storefront/QuantityStepper.jsx'
 import VariantOptions from '../../components/storefront/VariantOptions.jsx'
@@ -30,7 +31,7 @@ function ProductGallery({ images = [], show = null }) {
     <div className="pdp-gallery">
       <div className="pdp-gallery__main">
         {image && (
-          <img
+          <SafeImage
             src={image.src}
             alt={image.alt ?? ''}
             fetchPriority="high"
@@ -48,7 +49,7 @@ function ProductGallery({ images = [], show = null }) {
                 aria-pressed={index === active}
                 onClick={() => setActive(index)}
               >
-                <img src={thumb.src} alt="" loading="lazy" />
+                <SafeImage src={thumb.src} alt="" loading="lazy" />
               </button>
             </li>
           ))}
@@ -165,7 +166,33 @@ function ProductPage() {
   const { categoryIndex } = useStorefrontCatalog()
   const request = useStorefrontProduct(slug)
 
-  if (request.status === 'loading') return <LoadingIndicator label="Loading product…" />
+  // The page's own structure, unfilled, so nothing jumps when the product
+  // arrives and no earlier product shows meanwhile.
+  if (request.status === 'loading') {
+    return (
+      <article className="pdp" aria-busy="true">
+        <p className="visually-hidden" role="status">Loading product…</p>
+        <div className="pdp-top">
+          <BackButton />
+        </div>
+        <div className="pdp-layout" aria-hidden="true">
+          <div className="pdp-gallery">
+            <div className="pdp-gallery__main">
+              <Skeleton variant="block" className="skeleton--fill" />
+            </div>
+          </div>
+          <div className="pdp-info">
+            <div className="pdp-heading">
+              <Skeleton className="pdp-skeleton-short" />
+              <Skeleton className="pdp-skeleton-name" />
+            </div>
+            <Skeleton className="pdp-skeleton-price" />
+            <Skeleton className="pdp-skeleton-buy" />
+          </div>
+        </div>
+      </article>
+    )
+  }
 
   // Unknown, Draft and Archived products all answer 404 (a malformed slug
   // 422): the same "not found" for each, so nothing private shows.
@@ -185,7 +212,7 @@ function ProductPage() {
     return (
       <section className="pdp-missing" aria-labelledby="pdp-missing-title">
         <h1 id="pdp-missing-title">This product couldn’t be loaded</h1>
-        <p className="text-muted">Check your connection and try again.</p>
+        <p className="text-muted" role="alert">Check your connection and try again.</p>
         <Button variant="secondary" onClick={request.retry}>
           Try again
         </Button>

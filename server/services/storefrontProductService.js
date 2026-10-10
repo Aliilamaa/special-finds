@@ -43,7 +43,9 @@ function detailDto(row,indexed,mediaBaseUrl) {
   const optionValues=new Map((indexed.options.get(value.productId)??[]).map((option)=>[String(option.id),[]]))
   for (const item of indexed.values.get(value.productId)??[]) optionValues.get(String(item.option_id))?.push({ id:String(item.id),label:item.label })
   const options=(indexed.options.get(value.productId)??[]).map((option)=>({ id:String(option.id),name:option.name,values:optionValues.get(String(option.id))??[] }))
-  const variants=value.variants.map(({row:variant,price,available,state})=>({ id:String(variant.id),optionValueIds:(indexed.mappings.get(String(variant.id))??[]).map(({option_value_id})=>String(option_value_id)),price,mediaId:variant.media_id==null?null:String(variant.media_id),availableQuantity:available,stockState:state,isAvailable:available>0 }))
+  // A variant's image counts only while it is one of the product's active public photos.
+  const publicMedia=new Set(value.media.map(({id})=>id))
+  const variants=value.variants.map(({row:variant,price,available,state})=>({ id:String(variant.id),optionValueIds:(indexed.mappings.get(String(variant.id))??[]).map(({option_value_id})=>String(option_value_id)),price,mediaId:publicMedia.has(String(variant.media_id))?String(variant.media_id):null,availableQuantity:available,stockState:state,isAvailable:available>0 }))
   return { id:value.productId,slug:row.slug,name:row.name,description:row.description??'',brand:relation(row,'brand'),category:relation(row,'category'),media:value.media,price:value.price,options,variants,isBestSeller:row.is_best_seller,isKdRecommendation:row.kd_position!=null,kdRecommendationOrder:row.kd_position,stockState:value.aggregateState,availableQuantity:value.total,sellableVariantId:options.length===0&&variants.length===1?variants[0].id:null }
 }
 

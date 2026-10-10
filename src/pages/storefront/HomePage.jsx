@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { loadPublicProducts, usePublicProducts } from '../../api/products.js'
-import Button from '../../components/common/Button.jsx'
-import { EmptyState } from '../../components/common/Feedback.jsx'
-import ProductCard from '../../components/storefront/ProductCard.jsx'
+import { RetryNotice, Skeleton } from '../../components/common/Feedback.jsx'
+import ProductCard, { ProductCardSkeleton } from '../../components/storefront/ProductCard.jsx'
 import SignatureHeading from '../../components/storefront/SignatureHeading.jsx'
 import { STOREFRONT_COPY, useStorefrontCatalog } from '../../data/mock-store.js'
 import { kdRecommendations } from '../../utils/catalog.js'
@@ -207,15 +206,29 @@ function HomePage() {
           assistive tech without adding visible copy. */}
       <h1 className="visually-hidden">Special Finds</h1>
 
+      {/* Until the first list arrives: one rail-shaped placeholder where the
+          rails go, so they do not push the page down when they appear.
+          Categories and brands below stay usable meanwhile. */}
+      {!productList.data && productList.status !== 'error' && (
+        <section aria-busy="true">
+          <p className="visually-hidden" role="status">Loading products…</p>
+          <div className="home-section__header" aria-hidden="true">
+            <Skeleton className="home-skeleton-title" />
+          </div>
+          <ul className="home-products" aria-hidden="true">
+            {[1, 2, 3, 4].map((key) => (
+              <li key={key}>
+                <ProductCardSkeleton />
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {productList.status === 'error' && !productList.data && (
-        <EmptyState
-          title="Products couldn’t be loaded"
-          description="Check your connection and try again."
-          action={
-            <Button variant="secondary" onClick={() => loadPublicProducts({ force: true }).catch(() => {})}>
-              Try again
-            </Button>
-          }
+        <RetryNotice
+          title="Product catalogue couldn’t be loaded"
+          onRetry={() => loadPublicProducts({ force: true }).catch(() => {})}
         />
       )}
 

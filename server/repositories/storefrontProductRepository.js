@@ -17,7 +17,8 @@ export async function findPublicProductRows(db, filters) {
   }
   if (filters.brand) where.push(`brand.is_active AND brand.slug = ${add(filters.brand)}`)
   for (const term of filters.search.toLowerCase().split(/\s+/).filter(Boolean)) {
-    const pattern = add(`%${term}%`)
+    // A shopper's % and _ are literal characters, not LIKE wildcards (backslash is LIKE's escape).
+    const pattern = add(`%${term.replace(/[\\%_]/g, '\\$&')}%`)
     where.push(`lower(concat_ws(' ', product.name, CASE WHEN brand.is_active THEN brand.name END, CASE WHEN category.id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM category_ancestors hidden JOIN categories ancestor ON ancestor.id=hidden.ancestor_id WHERE hidden.descendant_id=category.id AND NOT ancestor.is_active) THEN (SELECT string_agg(ancestor.name, ' ') FROM category_ancestors path JOIN categories ancestor ON ancestor.id=path.ancestor_id WHERE path.descendant_id=category.id) END)) LIKE ${pattern}`)
   }
   return (await db.query(

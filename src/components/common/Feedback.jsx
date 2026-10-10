@@ -31,6 +31,22 @@ function EmptyState({ title, description, action }) {
   )
 }
 
+/* A failed load with its one recovery: compact, in the error toast's style, so
+   it never reads like an empty result. Announced when it appears. */
+function RetryNotice({ title, onRetry, retryRef }) {
+  return (
+    <div className="toast toast--error retry-notice" role="alert">
+      <div className="stack">
+        <strong>{title}</strong>
+        <p>Check your connection and try again.</p>
+      </div>
+      <button className="button button--secondary button--compact" type="button" ref={retryRef} onClick={onRetry}>
+        Try again
+      </button>
+    </div>
+  )
+}
+
 function LoadingIndicator({ label = 'Loading' }) {
   return (
     <div className="loading-indicator" role="status" aria-live="polite">
@@ -49,4 +65,4 @@ function Skeleton({ variant = 'text', className = '' }) {
   )
 }
 
-export { EmptyState, LoadingIndicator, Skeleton, Toast }
+export { EmptyState, LoadingIndicator, RetryNotice, Skeleton, Toast }

@@ -2,9 +2,9 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { useNavigationType, useSearchParams } from 'react-router-dom'
 import { useStorefrontProducts } from '../../api/products.js'
 import Button from '../../components/common/Button.jsx'
-import { EmptyState, LoadingIndicator } from '../../components/common/Feedback.jsx'
+import { EmptyState, RetryNotice } from '../../components/common/Feedback.jsx'
 import { Drawer } from '../../components/common/Overlays.jsx'
-import ProductCard from '../../components/storefront/ProductCard.jsx'
+import ProductCard, { ProductCardSkeleton } from '../../components/storefront/ProductCard.jsx'
 import kdSignatureUrl from '../../assets/kd-signature.png'
 import { STOREFRONT_COPY, useStorefrontCatalog } from '../../data/mock-store.js'
 import { PRICE_SORTS } from '../../utils/catalog.js'
@@ -53,7 +53,7 @@ function CategoryOptions({ nodes, name, value, onChange }) {
 /* Rendered in the desktop sidebar and in the mobile drawer. Both read and
    write the same URL state, so the two can never disagree; useId keeps each
    instance's radio groups separate. */
-function FilterPanel({ categories, category, brand, brands, onCategory, onBrand }) {
+function FilterPanel({ categories, category, brand, brands, brandsLoading, onCategory, onBrand }) {
   const id = useId()
 
   return (
@@ -79,7 +79,9 @@ function FilterPanel({ categories, category, brand, brands, onCategory, onBrand 
         />
       </fieldset>
 
-      <fieldset className="shop-filter">
+      {/* While a new category's brands load, the last list stays in place
+          (no flicker) but disabled, so a brand it may not carry cannot be picked. */}
+      <fieldset className="shop-filter" disabled={brandsLoading} aria-busy={brandsLoading || undefined}>
         <legend>Brand</legend>
         <ul className="shop-options">
           <li>
@@ -118,10 +120,12 @@ function ShopPage() {
   const navigationType = useNavigationType()
   const resultsRef = useRef(null)
   const resultsSectionRef = useRef(null)
+  const resultsTitleRef = useRef(null)
   const pendingRevealRef = useRef(false)
 
-  // The URL is the only source of truth; unknown values are ignored.
-  const query = (params.get('q') ?? '').trim()
+  // The URL is the only source of truth; unknown values are ignored. A search
+  // longer than the API takes is cut to that length, and shown as cut.
+  const query = (params.get('q') ?? '').slice(0, SEARCH_LIMIT).trim()
   const category = CATEGORY_INDEX.has(params.get('category'))
     ? params.get('category')
     : ''
@@ -137,15 +141,18 @@ function ShopPage() {
   // search or sort, the scope is the result. Each request cancels the one
   // before it, so a slow older response never replaces a newer one.
   const scope = useStorefrontProducts(catalog.ready ? { category } : null)
-  const brands = scope.status === 'ready'
-    ? catalog.brands.filter((option) => scope.data.products.some((product) => product.brand?.slug === option.slug))
-    : []
+  const brandsIn = (list) =>
+    catalog.brands.filter((option) => list?.products.some((product) => product.brand?.slug === option.slug))
+  const brands = brandsIn(scope.status === 'ready' ? scope.data : null)
+  // While the next scope loads, the previous list holds the layout (disabled).
+  const brandsLoading = scope.status !== 'ready'
+  const shownBrands = brandsLoading ? brandsIn(scope.previous) : brands
   const waitingOnScope = Boolean(requestedBrand) && scope.status !== 'ready'
   const brand = waitingOnScope || brands.some((option) => option.slug === requestedBrand) ? requestedBrand : ''
   const narrowed = Boolean(brand || query || sort)
   const filtered = useStorefrontProducts(
     catalog.ready && narrowed && !waitingOnScope
-      ? { category, brand, sort, search: query.slice(0, SEARCH_LIMIT) }
+      ? { category, brand, sort, search: query }
       : null,
   )
   const results = narrowed && !waitingOnScope ? filtered : scope
@@ -244,7 +251,8 @@ function ShopPage() {
       categories={catalog.categories}
       category={category}
       brand={brand}
-      brands={brands}
+      brands={shownBrands}
+      brandsLoading={brandsLoading}
       onCategory={selectCategory}
       onBrand={(slug) => update({ brand: slug })}
     />
@@ -288,12 +296,14 @@ function ShopPage() {
           aria-labelledby="shop-results-title"
           ref={resultsSectionRef}
         >
-          <h2 className="visually-hidden" id="shop-results-title">
+          {/* Focus lands here after Try again, so it never drops to the page. */}
+          <h2 className="visually-hidden" id="shop-results-title" tabIndex={-1} ref={resultsTitleRef}>
             Products
           </h2>
 
           <div className="shop-toolbar" id="shop-results" ref={resultsRef}>
             <p className="shop-count" aria-live="polite">
+              {results.status === 'loading' && 'Loading products…'}
               {results.status === 'ready' && (
                 <>
                   {countLabel}
@@ -332,19 +342,25 @@ function ShopPage() {
             </div>
           </div>
 
-          {/* Loading and a failed request are not "no results": an empty
-              answer from the API is. Never stand-in products. */}
+          {/* Loading, a failed request and no results each look different:
+              card-shaped placeholders (never the previous results), a compact
+              retry notice, and the dashed "No products found". Never
+              stand-in products. */}
           {results.status === 'loading' ? (
-            <LoadingIndicator label="Loading products…" />
+            <ul className="shop-grid" aria-hidden="true">
+              {[1, 2, 3, 4, 5, 6].map((key) => (
+                <li key={key}>
+                  <ProductCardSkeleton />
+                </li>
+              ))}
+            </ul>
           ) : results.status === 'error' ? (
-            <EmptyState
-              title="Products couldn’t be loaded"
-              description="Check your connection and try again."
-              action={
-                <Button variant="secondary" onClick={results.retry}>
-                  Try again
-                </Button>
-              }
+            <RetryNotice
+              title="Product catalogue couldn’t be loaded"
+              onRetry={() => {
+                results.retry()
+                resultsTitleRef.current?.focus()
+              }}
             />
           ) : products.length > 0 ? (
             <ul className="shop-grid">
