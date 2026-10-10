@@ -10,7 +10,7 @@ import { ConfirmDialog, Modal } from '../../components/common/Overlays.jsx'
 import { uploadMediaBatch } from '../../api/media.js'
 import { ApiError } from '../../api/client.js'
 import {
-  createAdminProduct,
+  createAdminProductOnce,
   deleteAdminProduct,
   getAdminProduct,
   productForEditor,
@@ -510,7 +510,7 @@ function ProductEditor({ id }) {
   const [saving, setSaving] = useState(false)
   const [serverErrors, setServerErrors] = useState({})
   const [stockWarning, setStockWarning] = useState(false)
-  const createStarted = useRef(false)
+  const createRequest = useRef(null)
   // Which problems show, live as the form changes: Save's ('save'), Activate's ('activate', Save's
   // included), or none until one of them is tried.
   const [check, setCheck] = useState(null)
@@ -530,9 +530,7 @@ function ProductEditor({ id }) {
   useEffect(() => {
     let active = true
     if (!id) {
-      if (createStarted.current) return () => { active = false }
-      createStarted.current = true
-      createAdminProduct()
+      createAdminProductOnce(createRequest)
         .then((created) => active && navigate(`/admin/products/${created.id}`, { replace: true, state: location.state }))
         .catch(() => active && setLoadState('error'))
       return () => { active = false }

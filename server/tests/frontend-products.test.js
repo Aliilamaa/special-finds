@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { afterEach, test } from 'node:test'
 import {
   createAdminProduct,
+  createAdminProductOnce,
   deleteAdminProduct,
   getAdminProduct,
   getAdminProducts,
@@ -34,11 +35,30 @@ test('Product API functions use list, detail, create, aggregate save, lifecycle,
     return json({ product: aggregate }, options.method === 'POST' ? 201 : 200)
   }
   await getAdminProducts({ page: 1, pageSize: 10, search: '', status: '', category: '', brand: '' })
-  await getAdminProduct('1'); await createAdminProduct(); await saveAdminProduct('1', { name: null })
-  await setAdminProductStatus('1', 'archived'); await deleteAdminProduct('1')
+  const loaded = await getAdminProduct('1')
+  const created = await createAdminProduct()
+  await saveAdminProduct('1', { name: null })
+  await setAdminProductStatus('1', 'archived')
+  await deleteAdminProduct('1')
   assert.deepEqual(calls.map(({ method }) => method), ['GET','GET','POST','PUT','PATCH','DELETE'])
   assert.equal(calls[1].url, '/api/v1/admin/products/1')
   assert.deepEqual(calls[4].body, { status: 'archived' })
+  assert.deepEqual(loaded, aggregate)
+  assert.deepEqual(created, aggregate)
+})
+
+test('blank Draft creation reuses one POST throughout an effect lifecycle', async () => {
+  let posts = 0
+  globalThis.fetch = async () => {
+    posts += 1
+    return json({ product: aggregate }, 201)
+  }
+  const request = { current: null }
+  const first = createAdminProductOnce(request)
+  const replay = createAdminProductOnce(request)
+  assert.strictEqual(replay, first)
+  assert.deepEqual(await replay, aggregate)
+  assert.equal(posts, 1)
 })
 
 test('Product editor adapter preserves stable Media, Option, Value, Variant, stock, and pricing identities', () => {

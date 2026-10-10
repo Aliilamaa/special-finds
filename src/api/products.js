@@ -115,6 +115,10 @@ export function resetPublicProductsForTests() {
 export const getAdminProducts = (filters) => apiRequest(`/admin/products?${params(filters)}`)
 export const getAdminProduct = (id) => apiRequest(`/admin/products/${id}`).then(({ product }) => product)
 export const createAdminProduct = () => apiRequest('/admin/products', { method: 'POST' }).then(({ product }) => product)
+export function createAdminProductOnce(request) {
+  request.current ??= createAdminProduct()
+  return request.current
+}
 export const saveAdminProduct = (id, product) => apiRequest(`/admin/products/${id}`, { method: 'PUT', body: product }).then(({ product: saved }) => saved)
 export const setAdminProductStatus = (id, status) => apiRequest(`/admin/products/${id}/status`, { method: 'PATCH', body: { status } }).then(({ product }) => product)
 export const deleteAdminProduct = (id) => apiRequest(`/admin/products/${id}`, { method: 'DELETE' })

@@ -14,6 +14,18 @@ test('Product list separates loading, error, and empty states with server pagina
   assert.match(source, /result\.pagination/)
 })
 
+test('new Product creation survives effect replay and replaces /new with the returned Product route', async () => {
+  const source = await readFile(editorUrl, 'utf8')
+  assert.match(source, /const createRequest = useRef\(null\)/)
+  assert.match(source, /createAdminProductOnce\(createRequest\)/)
+  assert.match(source, /navigate\(`\/admin\/products\/\$\{created\.id\}`,[\s\S]*replace: true/)
+  assert.match(source, /getAdminProduct\(id\)[\s\S]*setLoadState\('ready'\)/)
+  assert.match(source, /catch\(\(\) => active && setLoadState\('error'\)\)/)
+  assert.match(source, /Product couldn/)
+  assert.match(source, /Try again/)
+  assert.doesNotMatch(source, /createStarted/)
+})
+
 test('Draft editing stays permissive while activation exposes actionable requirements', async () => {
   const source = await readFile(editorUrl, 'utf8')
   assert.match(source, /unfinished Draft saves/)
