@@ -190,7 +190,8 @@ test('Wrangler config is non-secret, route-free, single-instance, and SPA-safe',
   assert.deepEqual(config.assets.run_worker_first, ['/api', '/api/*', '/media', '/media/*'])
   assert.equal(config.vars.NODE_ENV, 'production')
   assert.equal(config.vars.APP_ORIGIN, 'https://specialfindslb.com')
-  for (const name of ['DATABASE_URL', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'RESEND_API_KEY', 'TRUST_PROXY']) {
+  assert.equal(config.vars.TRUST_PROXY, '1')
+  for (const name of ['DATABASE_URL', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'RESEND_API_KEY']) {
     assert.equal(name in config.vars, false, name)
   }
 })
@@ -211,6 +212,7 @@ test('Wrangler staging is isolated, production-like, and workers.dev-only', asyn
   assert.deepEqual(staging.vars, {
     NODE_ENV: 'production',
     APP_ORIGIN: 'https://special-finds-staging.specialfindslb.workers.dev',
+    TRUST_PROXY: '1',
     MEDIA_STORAGE: 'r2',
     R2_BUCKET_NAME: 'special-finds-media',
     R2_PUBLIC_BASE_URL: 'https://media.specialfindslb.com',
@@ -218,7 +220,7 @@ test('Wrangler staging is isolated, production-like, and workers.dev-only', asyn
     RESEND_FROM_EMAIL: 'orders@specialfindslb.com',
     RESEND_FROM_NAME: 'Special Finds',
   })
-  for (const name of ['DATABASE_URL', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'RESEND_API_KEY', 'TRUST_PROXY']) {
+  for (const name of ['DATABASE_URL', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'RESEND_API_KEY']) {
     assert.equal(name in staging.vars, false, name)
   }
 })

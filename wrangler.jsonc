@@ -40,6 +40,7 @@
   "vars": {
     "NODE_ENV": "production",
     "APP_ORIGIN": "https://specialfindslb.com",
+    "TRUST_PROXY": "1",
     "MEDIA_STORAGE": "r2",
     "R2_BUCKET_NAME": "special-finds-media",
     "R2_PUBLIC_BASE_URL": "https://media.specialfindslb.com",
@@ -87,6 +88,7 @@
       "vars": {
         "NODE_ENV": "production",
         "APP_ORIGIN": "https://special-finds-staging.specialfindslb.workers.dev",
+        "TRUST_PROXY": "1",
         "MEDIA_STORAGE": "r2",
         "R2_BUCKET_NAME": "special-finds-media",
         "R2_PUBLIC_BASE_URL": "https://media.specialfindslb.com",

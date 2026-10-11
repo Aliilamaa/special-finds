@@ -39,5 +39,6 @@ server/uploads/
 Thumbs.db
 
 # Local AI/design tooling
+.agents/
 .claude/
 .impeccable/

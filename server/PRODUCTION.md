@@ -1,6 +1,6 @@
 # Production operations
 
-Special Finds is prepared for Cloudflare, but this repository has not been deployed. The apex and `www` domains, DNS, routes, Container, Worker, and production secrets remain intentionally untouched until the full audit and final security sweep are complete.
+Special Finds production is prepared for Cloudflare but has not been deployed. A workers.dev-only staging Worker and Container are deployed; the apex and `www` domains, DNS, production routes, production Worker, and production secrets remain intentionally untouched until the full audit and final security sweep are complete.
 
 ## Architecture
 
@@ -65,18 +65,17 @@ R2_ACCOUNT_ID
 R2_ACCESS_KEY_ID
 R2_SECRET_ACCESS_KEY
 RESEND_API_KEY
-TRUST_PROXY
 ```
 
 The Worker passes only the explicit contract above plus `PORT=3000` to the Container. It never passes `TEST_DATABASE_URL` or arbitrary Worker environment values. `DATABASE_URL` remains a normal Neon PostgreSQL TLS URL and the app retains its own `pg` pool; Hyperdrive is not configured. R2 remains the existing server-side S3 adapter. Resend remains the existing outbox transport, and no browser receives either service's credentials.
 
 ### TRUST_PROXY and client IP
 
-`TRUST_PROXY` is intentionally absent from committed Wrangler variables. The correct hop count cannot be proven on this machine without observing a real Cloudflare Worker-to-Container request, so setting `1` here would be a guess. Production startup fails until an explicit integer from 0 through 5 is supplied; never use `true`.
+`TRUST_PROXY=1` was verified on the deployed staging Worker and Container on 2026-10-11. The privacy-safe diagnostic observed one Worker-created forwarded address, one Express `req.ips` entry, `req.ip` resolving to that forwarded identity, and a different Container socket address. Normal traffic and separate client attempts to supply `X-Forwarded-For` and `Forwarded` produced the same structure. The temporary diagnostic was removed after measurement.
 
-Before routing a domain, use a non-public staging/preview deployment to inspect what Express receives as `req.socket.remoteAddress` and the sanitized `X-Forwarded-For` chain for one request. Count from Express back to the client address and set that exact hop count, then repeat the login and Track Order spoof tests through the staging Worker. Do not enable a live route until the observed result is recorded.
+At the edge, the Worker deletes incoming `Forwarded` and `X-Forwarded-For`. It then creates a one-address `X-Forwarded-For` value only from Cloudflare's edge-owned `CF-Connecting-IP`; if that header is absent, it sends no forwarding identity. Express therefore trusts exactly the one Worker-to-Container proxy hop. A browser-supplied forwarding chain cannot become the login or Track Order rate-limit identity. Configuration still accepts only integer hop counts from 0 through 5; never use `true`.
 
-At the edge, the Worker deletes incoming `Forwarded` and `X-Forwarded-For`. It then creates a one-address `X-Forwarded-For` value only from Cloudflare's edge-owned `CF-Connecting-IP`; if that header is absent, it sends no forwarding identity. Any internal Container proxy may append its own hop, which is why the final numeric count still requires the staging observation. A browser-supplied forwarding chain can never become the rate-limit identity.
+Attaching `specialfindslb.com` later changes the public route into the Worker, not the Worker-to-Container hop or this header-rebuilding code, so the verified value remains `1` for production. Smoke-test the production hostname after attachment to catch routing/configuration drift, but a different hop count is not expected from the hostname change itself.
 
 ## Browser security and caching
 
@@ -117,8 +116,6 @@ npx wrangler secret put R2_ACCOUNT_ID
 npx wrangler secret put R2_ACCESS_KEY_ID
 npx wrangler secret put R2_SECRET_ACCESS_KEY
 npx wrangler secret put RESEND_API_KEY
-npx wrangler secret put TRUST_PROXY
-
 npm run db:migrate
 npx wrangler deploy
 ```
@@ -129,10 +126,10 @@ The last command is documentation only and was not executed while preparing this
 
 - [ ] Complete the full system audit and final security sweep; fix and retest findings.
 - [ ] Build/test the image with Docker; verify live/readiness, WebSocket upgrade, and SIGTERM using isolated resources.
-- [ ] Verify the Worker-to-Container forwarding topology in staging and install the numeric `TRUST_PROXY` value.
+- [x] Verify the Worker-to-Container forwarding topology in staging and commit numeric `TRUST_PROXY=1`.
 - [ ] Confirm Neon Frankfurt backups, point-in-time recovery, TLS connection string, and restore drill.
 - [ ] Run migrations separately and confirm the rerun applies zero.
-- [ ] Install all six runtime-only secrets through Cloudflare secret management.
+- [ ] Install all five runtime-only secrets through Cloudflare secret management.
 - [ ] Confirm the R2 custom domain and immutable object responses.
 - [ ] Confirm the Resend sender/domain, then send one approved staging Order email.
 - [ ] Create the owner Admin with `npm run admin:create`; there is no default account.
