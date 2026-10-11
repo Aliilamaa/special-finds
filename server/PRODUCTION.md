@@ -1,112 +1,164 @@
 # Production operations
 
-How Special Finds runs in production, what still has to be chosen, and what to do when something breaks. Nothing here has been applied yet. No real hostnames, keys or passwords belong in this file.
+Special Finds is prepared for Cloudflare, but this repository has not been deployed. The apex and `www` domains, DNS, routes, Container, Worker, and production secrets remain intentionally untouched until the full audit and final security sweep are complete.
 
-## Serving contract
+## Architecture
 
-The application uses one HTTPS origin (`APP_ORIGIN`) for API and WebSocket traffic. Public media is delivered from the configured R2 custom domain (`R2_PUBLIC_BASE_URL`).
+```text
+Browser -> Cloudflare Worker Static Assets -> Vite dist
+        -> /api/* -> one named Cloudflare Container -> Node/Express
+        -> media.specialfindslb.com -> Cloudflare R2
 
-| Path | Goes to | Notes |
+Express -> Neon PostgreSQL (Frankfurt)
+        -> Cloudflare R2 S3 API
+        -> Resend
+```
+
+The Worker in `cloudflare/worker.js` is only a deployment adapter. Express remains authoritative for REST behavior, authentication/session cookies, Origin checks, Orders, Checkout, COD, Whish, Inventory, email, media uploads, health, and realtime authorization.
+
+| Path | Destination | Cache/behavior |
 | --- | --- | --- |
-| `/api/*` | Node (`npm start`) | Includes the WebSocket upgrade on `/api/v1/admin/realtime`. Pass `Upgrade`/`Connection` through. Never cache: the API sends `Cache-Control: no-store`. |
-| `https://media.specialfindslb.com/*` | Cloudflare R2 custom domain | Public Product, Category, and Brand images with immutable one-year caching. |
-| `/media/*` | Node (local mode only) | Development/test compatibility for database-backed local media. |
-| `/assets/*` | `dist/assets` (static) | Hashed files, cache for a year. |
-| everything else | `dist/index.html` | SPA fallback, `no-cache`. Never return it for `/api` or `/media`. |
+| `/api` and `/api/*` | the single named Express Container | Response returned unchanged; existing API `no-store` remains authoritative. |
+| `/api/v1/admin/realtime` | the same Container through its WebSocket-capable `fetch()` | Express performs all session, Origin, authorization, heartbeat, and backpressure checks. |
+| `/assets/*` | Cloudflare Static Assets from Vite `dist` | Hashed files: one year, immutable. |
+| `/media` and `/media/*` | explicit 404 at the Worker | Never SPA HTML. Production media uses the R2 custom domain directly. |
+| other paths | Cloudflare Static Assets | Existing asset if present, otherwise `index.html` SPA fallback with revalidation. |
 
-TLS ends at the proxy or Cloudflare. Set `TRUST_PROXY` to the number of proxies between the client and Node. Express then takes the client address from `X-Forwarded-For` exactly that many hops back, so a client can never choose its own rate-limit identity. `Forwarded` is ignored.
+`wrangler.jsonc` has no route or custom domain and disables `workers.dev`. It declares one `BackendContainer` maximum and routes every request to the stable `primary` instance. This is deliberate: login and Track Order limits are in-process, as are the realtime registry and email dispatcher. Do not raise `max_instances` or choose multiple Container names until rate limiting uses shared storage and the other process-local behavior has been reviewed. This is an initial deployment constraint, not the permanent scaling design.
 
-The API's own headers (`nosniff`, `no-referrer`, `X-Frame-Options: DENY`, and a deny-all CSP on JSON) are set by Node. The HTML shell's headers, including a page CSP, belong to whatever serves `dist/` and are decided with hosting. A page CSP needs `connect-src 'self'` (and `wss:` for the same host), `img-src 'self' https://media.specialfindslb.com data: blob:` for public media and upload previews, and the Google Fonts origins actually used.
+The Container stays active between requests so the email outbox dispatcher can retry. Cloudflare can still restart it; the existing database claim/lease behavior and graceful shutdown remain authoritative.
 
-## Configuration
+## Image and lifecycle
 
-`.env.example` lists every variable. Production refuses to start, and prints only the name of the bad setting, unless it has:
+The production `Dockerfile` uses Node 22 on Debian slim, installs the lockfile's production dependencies with `npm ci --omit=dev`, copies only backend runtime code, and runs as the image's unprivileged `node` user. Its exec-form command is `node server/server.js`, the command behind `npm start`, so SIGTERM reaches Node directly. It does not include `dist`, local media, environment files, tests, or a test database, and it never runs migrations on boot.
 
-- `NODE_ENV=production` and an `https://` `APP_ORIGIN` with no path, credentials, query or fragment.
-- `DATABASE_URL`: the database name must not end in `_dev`/`_test`. A remote host needs `?sslmode=verify-full` (or `require`/`verify-ca`).
-- `TRUST_PROXY`: an explicit hop count, `0` to `5`.
-- `MEDIA_STORAGE=r2` with `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, and `R2_PUBLIC_BASE_URL`.
-- The production bucket is `special-finds-media`, and `R2_PUBLIC_BASE_URL` is the HTTPS custom media domain with no credentials, query, or fragment.
-- `MEDIA_STORAGE=local` remains available for development/test; production local mode requires an absolute `MEDIA_DIR` on persistent disk.
-- `EMAIL_DELIVERY=resend` with `RESEND_API_KEY` and `RESEND_FROM_EMAIL`, or `EMAIL_DELIVERY=disabled`. Disabled is allowed, logs a warning, and leaves Order emails pending.
+The Container binding targets port 3000 and probes `/api/v1/health/live`. Express listens on the supplied `PORT` without a localhost bind. `/api/v1/health/live` checks the process; `/api/v1/health` checks PostgreSQL readiness. On SIGTERM, the existing runtime stops realtime upgrades/sockets, waits for an in-flight email send, drains HTTP (up to 10 seconds), and closes the PostgreSQL pool.
 
-Secrets (`DATABASE_URL`, `RESEND_API_KEY`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`) live only in Cloudflare secret/runtime configuration. Never put R2 credentials in Git or the browser, and never prefix them with `VITE_`: anything `VITE_*` ships to every browser. The frontend build reads no `.env` file.
+Run migrations separately before a release takes traffic:
 
-## Commands
+```powershell
+npm run db:migrate
+```
 
-1. `npm ci`, then `npm run build`: produces `dist/`.
-2. `npm run db:migrate`: run before the new version takes traffic. It exits non-zero on failure, which must stop the deploy. A second run applies 0 migrations. An advisory lock stops parallel runs racing.
-3. `npm start`: the API. Stop it with SIGTERM: realtime sockets close (1001), in-flight email sends finish, connections drain for up to 10 s, then the pool closes.
-4. `npm run admin:create`: the only way to create an Admin. It is interactive with hidden password prompts, and there is no default account.
+A successful rerun must report zero applied migrations.
 
-Health: `GET /api/v1/health/live` checks the process only. `GET /api/v1/health` is readiness and checks PostgreSQL. Both return only a status.
+## Runtime configuration
 
-## Production setup checklist
+Committed non-secret Worker variables are:
 
-- [ ] Choose backend hosting. Record its proxy topology and set `TRUST_PROXY`.
-- [ ] Choose PostgreSQL hosting with automated backups and point-in-time restore. Set retention. Get a TLS connection string.
-- [x] Media storage: Cloudflare R2 bucket `special-finds-media` through its S3-compatible API.
-- [ ] Attach `media.specialfindslb.com` as the bucket's custom domain, then set `R2_PUBLIC_BASE_URL=https://media.specialfindslb.com`. Do not use `r2.dev` for production.
-- [ ] Resend: create an API key and add the sending domain.
-- [ ] Cloudflare: add Resend's DNS records and wait until Resend shows the domain verified. Set `RESEND_FROM_EMAIL` to an address on it.
-- [ ] Put all variables in the host's secret store. Check them against `.env.example`.
-- [ ] `npm run build`, then `npm run db:migrate`, then `npm start`.
-- [ ] `npm run admin:create` for the owner account.
-- [ ] Check that `/api/v1/health/live` and `/api/v1/health` return 200.
-- [ ] Sign in and confirm the bell connects: one `wss://…/api/v1/admin/realtime` socket in DevTools.
-- [ ] Upload Product, Category, and Brand images, restart or redeploy the app, and confirm their DTO URLs use the custom media domain and remain available.
-- [ ] Place a test Order and confirm the email arrives and the outbox row shows Sent.
+```text
+NODE_ENV=production
+APP_ORIGIN=https://specialfindslb.com
+MEDIA_STORAGE=r2
+R2_BUCKET_NAME=special-finds-media
+R2_PUBLIC_BASE_URL=https://media.specialfindslb.com
+EMAIL_DELIVERY=resend
+RESEND_FROM_EMAIL=orders@specialfindslb.com
+RESEND_FROM_NAME=Special Finds
+```
 
-## Cloudflare (later, once hosting exists)
+Install these runtime-only values through Cloudflare secret management later; never add values to Git or a `VITE_*` variable:
 
-- DNS record for the site pointing at the host, proxied.
-- SSL/TLS mode Full (strict).
-- WebSockets on.
-- Resend's DNS records (SPF/DKIM/return-path) exactly as Resend shows them.
-- No cache rule for `/api/*`, and no "cache everything" rule covering it. R2 object metadata already marks opaque media keys as immutable for one year.
-- Count Cloudflare as a hop in `TRUST_PROXY`, plus any host load balancer.
+```text
+DATABASE_URL
+R2_ACCOUNT_ID
+R2_ACCESS_KEY_ID
+R2_SECRET_ACCESS_KEY
+RESEND_API_KEY
+TRUST_PROXY
+```
 
-## Backups
+The Worker passes only the explicit contract above plus `PORT=3000` to the Container. It never passes `TEST_DATABASE_URL` or arbitrary Worker environment values. `DATABASE_URL` remains a normal Neon PostgreSQL TLS URL and the app retains its own `pg` pool; Hyperdrive is not configured. R2 remains the existing server-side S3 adapter. Resend remains the existing outbox transport, and no browser receives either service's credentials.
 
-- Automated daily database backups with point-in-time recovery if the provider offers it. Write the retention down.
-- Do a restore drill into a scratch database before launch, then on a schedule.
-- Back up the R2 bucket together with PostgreSQL because media rows contain R2 object keys. A database restore and bucket restore must describe the same point in the media lifecycle.
+### TRUST_PROXY and client IP
+
+`TRUST_PROXY` is intentionally absent from committed Wrangler variables. The correct hop count cannot be proven on this machine without observing a real Cloudflare Worker-to-Container request, so setting `1` here would be a guess. Production startup fails until an explicit integer from 0 through 5 is supplied; never use `true`.
+
+Before routing a domain, use a non-public staging/preview deployment to inspect what Express receives as `req.socket.remoteAddress` and the sanitized `X-Forwarded-For` chain for one request. Count from Express back to the client address and set that exact hop count, then repeat the login and Track Order spoof tests through the staging Worker. Do not enable a live route until the observed result is recorded.
+
+At the edge, the Worker deletes incoming `Forwarded` and `X-Forwarded-For`. It then creates a one-address `X-Forwarded-For` value only from Cloudflare's edge-owned `CF-Connecting-IP`; if that header is absent, it sends no forwarding identity. Any internal Container proxy may append its own hop, which is why the final numeric count still requires the staging observation. A browser-supplied forwarding chain can never become the rate-limit identity.
+
+## Browser security and caching
+
+`public/_headers` is copied into `dist` by Vite and applied by Cloudflare Static Assets. It sets CSP, `nosniff`, `no-referrer`, frame denial, and a restrictive permissions policy. The CSP allows:
+
+- same-origin scripts, API fetches, assets, and forms;
+- the exact production `wss://specialfindslb.com` realtime endpoint;
+- `media.specialfindslb.com` images plus `data:` CSS images and `blob:` Admin upload previews;
+- the Google Fonts stylesheet/font hosts already referenced by `index.html`.
+
+`unsafe-eval` and wildcard sources are not allowed. `style-src 'unsafe-inline'` is currently required because React renders dynamic inline styles for charts, swatches, and a decorative transform; scripts remain self-only. Replacing those inline style attributes would allow removing this exception later.
+
+Vite source maps are explicitly disabled. Cloudflare gives `/assets/*` immutable one-year caching and `index.html` revalidation. API cache headers remain Express-owned, and R2 object metadata remains immutable one-year caching.
+
+## Local production-like verification
+
+The normal `npm run dev` plus `npm run server` workflow is unchanged. The Cloudflare path is additional and requires Docker plus a current Wrangler:
+
+```powershell
+Copy-Item .dev.vars.example .dev.vars
+# Edit only .dev.vars to point at an isolated local/development PostgreSQL database.
+npm run cloudflare:dev
+```
+
+Wrangler builds Vite `dist`, builds the Container, and serves the Worker locally on port 8787. `.dev.vars` is ignored by Git and Docker. The example disables Resend and R2 so local verification sends no email and touches no production storage. Delete the local file when finished. Docker was not available during preparation, so this end-to-end path still must be executed on a Docker-capable machine.
+
+## Later deployment commands — do not run yet
+
+After the full audit, security fixes, Docker test, and staging `TRUST_PROXY` verification:
+
+```powershell
+npm ci
+npm run build
+npm run test:cloudflare
+
+npx wrangler secret put DATABASE_URL
+npx wrangler secret put R2_ACCOUNT_ID
+npx wrangler secret put R2_ACCESS_KEY_ID
+npx wrangler secret put R2_SECRET_ACCESS_KEY
+npx wrangler secret put RESEND_API_KEY
+npx wrangler secret put TRUST_PROXY
+
+npm run db:migrate
+npx wrangler deploy
+```
+
+The last command is documentation only and was not executed while preparing this configuration. The config has no routes, so a later deployment still does not attach `specialfindslb.com` or `www.specialfindslb.com`. Add those routes and change DNS only after the release is approved. Attach `media.specialfindslb.com` directly to the R2 bucket; do not proxy normal media through the application Worker.
+
+## Launch checklist
+
+- [ ] Complete the full system audit and final security sweep; fix and retest findings.
+- [ ] Build/test the image with Docker; verify live/readiness, WebSocket upgrade, and SIGTERM using isolated resources.
+- [ ] Verify the Worker-to-Container forwarding topology in staging and install the numeric `TRUST_PROXY` value.
+- [ ] Confirm Neon Frankfurt backups, point-in-time recovery, TLS connection string, and restore drill.
+- [ ] Run migrations separately and confirm the rerun applies zero.
+- [ ] Install all six runtime-only secrets through Cloudflare secret management.
+- [ ] Confirm the R2 custom domain and immutable object responses.
+- [ ] Confirm the Resend sender/domain, then send one approved staging Order email.
+- [ ] Create the owner Admin with `npm run admin:create`; there is no default account.
+- [ ] Check both health endpoints through the Worker and confirm one Admin realtime socket.
+- [ ] Exercise login and Track Order rate-limit spoof cases through the Worker.
+- [ ] Only then attach apex/`www` routes and make the approved DNS changes.
 
 ## Runbooks
 
-**Database restore**
+### Database restore
 
 1. Take the app out of rotation so nothing writes.
-2. Restore the backup or point in time.
-3. Run `npm run db:migrate` and expect 0 applied.
-4. Check that `GET /api/v1/health` returns 200.
-5. In Admin, spot-check recent Orders, Inventory (on hand, reserved, available) and Revenue.
+2. Restore Neon to the chosen point in time.
+3. Run `npm run db:migrate` and expect zero new migrations.
+4. Confirm `/api/v1/health` returns 200.
+5. Spot-check recent Orders, Inventory, and Revenue in Admin.
 6. Put the app back in rotation.
 
-**Email (Resend)**
+### Email
 
-- Orders never depend on email. If Resend is down or misconfigured, Checkout still succeeds and messages stay Pending (retried up to 5 times with backoff) or become Failed.
-- Investigate with the outbox's safe codes, shown as the Admin drawer's email status:
-  - `resend_unauthorized`: the key is wrong or revoked.
-  - `resend_sender_rejected`: the domain or sender is unverified.
-  - `resend_rate_limited` / `resend_quota_exceeded`: plan limits.
-  - `resend_unavailable` / `resend_unreachable` / `transport_timeout`: transient.
-- Don't hand-edit `email_outbox` rows. Failed messages are not resent automatically, and there is no resend feature yet.
-- Delivery is at-least-once. The outbox key goes to Resend as `Idempotency-Key`, which removes duplicates within Resend's 24-hour window.
+Orders do not depend on email delivery. Resend failures leave outbox messages Pending for retry or Failed after the existing limit. Do not hand-edit outbox rows. The outbox key is the Resend idempotency key. Investigate the existing safe codes (`resend_unauthorized`, `resend_sender_rejected`, `resend_rate_limited`, `resend_quota_exceeded`, `resend_unavailable`, `resend_unreachable`, and `transport_timeout`) without logging the API key.
 
-**Realtime bell**
+### Realtime
 
-- The bell is always correct over HTTP: the socket only says "refetch". No Order or notification is lost while it is down.
-- If the bell never updates live: check that the proxy forwards `Upgrade` on `/api/v1/admin/realtime`, that Cloudflare WebSockets are on, and that `APP_ORIGIN` matches the browser origin exactly. A 403 on the upgrade means an Origin mismatch; a 401 means no valid session.
+The bell is eventually correct over HTTP; the socket only asks the browser to refetch. Check the exact path, `Upgrade` forwarding, session cookie, and exact Origin. A 401 means the session is invalid and a 403 means the Origin failed. The Worker adds no alternate token or authorization path.
 
-**Media**
+### Media
 
-- Production images live in R2 and are delivered through `R2_PUBLIC_BASE_URL`; the S3 endpoint and credentials are never public URLs.
-- Uploads remain Admin browser -> protected API -> R2. There are no browser credentials, presigned uploads, or upload CORS requirements.
-- If storage fails during an upload, the upload returns an error and nothing is recorded. Existing products are unaffected.
-- The API writes the object before inserting its database row. If the insert fails it deletes the object. If that cleanup delete also fails, a safe `media_cleanup_failed` event is logged and an unreferenced object can remain; there is no automated orphan sweeper yet.
-
-## Known limits
-
-- The login and Track Order rate limits are in memory, per process. They are correct for one API instance. Several instances each keep their own counts, so the effective limit multiplies; use a shared store such as Redis before scaling out.
-- The realtime socket registry and the email dispatcher also run per process. Several processes are safe (claims are database-locked) but each holds its own sockets.
+Uploads remain Admin browser to protected Express API to R2. Public DTO URLs use `https://media.specialfindslb.com/<opaque-key>`. There are no browser R2 credentials, presigned upload flow, or upload CORS requirement. If an object write succeeds but its database insert fails, the existing adapter attempts cleanup and logs only the safe `media_cleanup_failed` code if cleanup also fails.

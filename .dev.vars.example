@@ -1,0 +1,18 @@
+# Local Cloudflare Worker + Container verification only. Copy to .dev.vars; never commit that file.
+# Use an isolated local/development database. These values are deliberately not production credentials.
+NODE_ENV=development
+APP_ORIGIN=http://localhost:8787
+DATABASE_URL=postgresql://sf_dev:replace-with-local-password@host.docker.internal:5432/special_finds_dev
+TRUST_PROXY=0
+
+MEDIA_STORAGE=local
+R2_ACCOUNT_ID=00000000000000000000000000000000
+R2_ACCESS_KEY_ID=local-placeholder-key
+R2_SECRET_ACCESS_KEY=local-placeholder-secret
+R2_BUCKET_NAME=special-finds-media-local
+R2_PUBLIC_BASE_URL=https://media.invalid
+
+EMAIL_DELIVERY=disabled
+RESEND_API_KEY=re_local_placeholder
+RESEND_FROM_EMAIL=orders@example.invalid
+RESEND_FROM_NAME=Special Finds
