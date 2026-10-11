@@ -195,6 +195,34 @@ test('Wrangler config is non-secret, route-free, single-instance, and SPA-safe',
   }
 })
 
+test('Wrangler staging is isolated, production-like, and workers.dev-only', async () => {
+  const config = JSON.parse(await readFile(rootFile('wrangler.jsonc'), 'utf8'))
+  const staging = config.env.staging
+  assert.equal(staging.name, 'special-finds-staging')
+  assert.equal(staging.workers_dev, true)
+  assert.equal('routes' in staging, false)
+  assert.equal('route' in staging, false)
+  assert.deepEqual(staging.assets, config.assets)
+  assert.deepEqual(staging.containers, config.containers)
+  assert.deepEqual(staging.exports, config.exports)
+  assert.equal(staging.durable_objects.bindings[0].name, 'BACKEND_CONTAINER')
+  assert.equal(staging.durable_objects.bindings[0].class_name, 'BackendContainer')
+  assert.equal('script_name' in staging.durable_objects.bindings[0], false)
+  assert.deepEqual(staging.vars, {
+    NODE_ENV: 'production',
+    APP_ORIGIN: 'https://special-finds-staging.specialfindslb.workers.dev',
+    MEDIA_STORAGE: 'r2',
+    R2_BUCKET_NAME: 'special-finds-media',
+    R2_PUBLIC_BASE_URL: 'https://media.specialfindslb.com',
+    EMAIL_DELIVERY: 'resend',
+    RESEND_FROM_EMAIL: 'orders@specialfindslb.com',
+    RESEND_FROM_NAME: 'Special Finds',
+  })
+  for (const name of ['DATABASE_URL', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'RESEND_API_KEY', 'TRUST_PROXY']) {
+    assert.equal(name in staging.vars, false, name)
+  }
+})
+
 test('Docker runtime is lockfile-built, production-only, non-root, and exec-form Node', async () => {
   const dockerfile = await readFile(rootFile('Dockerfile'), 'utf8')
   assert.match(dockerfile, /npm ci --omit=dev/)
