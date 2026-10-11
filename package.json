@@ -19,7 +19,7 @@
     "test:schema": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/schema.test.js server/tests/migration.test.js",
     "test:auth": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/password.test.js server/tests/auth-security.test.js server/tests/auth.test.js",
     "test:store-content": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/store-content-api.test.js",
-    "test:media": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/media-api.test.js",
+    "test:media": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/r2-media-storage.test.js server/tests/r2-media-integration.test.js server/tests/media-api.test.js",
     "test:categories": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/categories-api.test.js",
     "test:brands": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/brands-api.test.js",
     "test:products": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/products-api.test.js",
@@ -46,6 +46,7 @@
     "test:frontend-inventory": "node --test server/tests/frontend-inventory.test.js"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1149.0",
     "express": "^5.2.1",
     "pg": "^8.23.1",
     "react": "^19.2.8",

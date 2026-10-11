@@ -76,7 +76,7 @@ export function createMediaService({ db, storage, baseUrl, logger = console }) {
       const storageKey = `${randomUUID()}.${processed.extension}`
       let written = false
       try {
-        await storage.write(storageKey, processed.bytes)
+        await storage.write(storageKey, processed.bytes, { contentType: processed.contentType })
         written = true
         const row = await insertMediaFile(db, {
           storageKey,

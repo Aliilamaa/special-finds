@@ -24,6 +24,19 @@ import { createStorefrontService } from './services/storefrontService.js'
 import { createStorefrontProductService } from './services/storefrontProductService.js'
 import { createWebsiteContentService } from './services/websiteContentService.js'
 import { createLocalMediaStorage } from './storage/localMediaStorage.js'
+import { createR2Client, createR2MediaStorage } from './storage/r2MediaStorage.js'
+
+export function configuredMediaStorage(config) {
+  if (!config.mediaStorage || config.mediaStorage === 'local') return createLocalMediaStorage(config.mediaDir ?? 'server/uploads')
+  if (config.mediaStorage === 'r2') {
+    return createR2MediaStorage({
+      client: createR2Client(config.r2),
+      bucketName: config.r2.bucketName,
+      publicBaseUrl: config.r2.publicBaseUrl,
+    })
+  }
+  throw new TypeError('Unsupported media storage configuration.')
+}
 
 export function createApp({
   db,
@@ -37,7 +50,7 @@ export function createApp({
 }) {
   if (!db) throw new TypeError('createApp requires a database client.')
   if (!config) throw new TypeError('createApp requires configuration.')
-  const activeMediaStorage = mediaStorage ?? createLocalMediaStorage(config.mediaDir ?? 'server/uploads')
+  const activeMediaStorage = mediaStorage ?? configuredMediaStorage(config)
 
   const app = express()
   app.disable('x-powered-by')
@@ -50,8 +63,8 @@ export function createApp({
   app.use(requireSameOrigin(config))
 
   const authService = createAuthService(db)
-  const mediaBaseUrl = config.mediaBaseUrl ?? '/media'
-  const mediaService = createMediaService({ db, storage: activeMediaStorage, baseUrl: config.mediaBaseUrl ?? '/media', logger })
+  const mediaBaseUrl = activeMediaStorage.publicBaseUrl ?? config.mediaBaseUrl ?? '/media'
+  const mediaService = createMediaService({ db, storage: activeMediaStorage, baseUrl: mediaBaseUrl, logger })
   const productService = createProductService({ db, baseUrl: mediaBaseUrl })
   const inventoryService = createInventoryService({ db, baseUrl: mediaBaseUrl })
   const orderService = createOrderService({
@@ -72,7 +85,9 @@ export function createApp({
   app.use(`${API_PREFIX}/auth`, jsonBody(), createAuthRouter({ authService, cookie, rateLimiter: authRateLimiter }))
   app.use(`${API_PREFIX}/admin`, createAdminRouter({ requireAdmin, brandService, categoryService, inventoryService, mediaService, orderService, productService, storeDetailsService, websiteContentService }))
   app.use(`${API_PREFIX}/storefront`, createStorefrontRouter({ service: storefrontService, productService: storefrontProductService, orderService, trackRateLimiter }))
-  app.use(config.mediaBaseUrl ?? '/media', createPublicMediaRouter({ service: mediaService, storage: activeMediaStorage }))
+  if (config.mediaStorage !== 'r2') {
+    app.use(config.mediaBaseUrl ?? '/media', createPublicMediaRouter({ service: mediaService, storage: activeMediaStorage }))
+  }
   app.use(notFound)
   app.use(errorHandler(logger))
   return app

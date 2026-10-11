@@ -70,6 +70,16 @@ const PRODUCTION_ENV = {
   RESEND_API_KEY: 're_SECRETKEYabc123',
   RESEND_FROM_EMAIL: 'orders@shop.example',
 }
+const R2_ENV = {
+  ...PRODUCTION_ENV,
+  MEDIA_STORAGE: 'r2',
+  MEDIA_DIR: '',
+  R2_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
+  R2_ACCESS_KEY_ID: 'TESTONLYACCESSKEY1234567890',
+  R2_SECRET_ACCESS_KEY: 'test-only-secret-value-1234567890',
+  R2_BUCKET_NAME: 'special-finds-media',
+  R2_PUBLIC_BASE_URL: 'https://media.specialfindslb.com/',
+}
 
 test('a complete production configuration loads with explicit email, storage and proxy settings', () => {
   const config = loadConfig(PRODUCTION_ENV)
@@ -81,6 +91,39 @@ test('a complete production configuration loads with explicit email, storage and
   assert.equal(loadConfig({ ...PRODUCTION_ENV, RESEND_FROM_NAME: "Special Finds & Co." }).email.from, 'Special Finds & Co. <orders@shop.example>')
   assert.equal(loadConfig({ ...PRODUCTION_ENV, EMAIL_DELIVERY: 'disabled', RESEND_API_KEY: '' }).email.delivery, 'disabled')
   assert.equal(loadConfig({ ...PRODUCTION_ENV, DATABASE_URL: 'postgresql://sf_app:pw@localhost:5432/special_finds' }).nodeEnv, 'production', 'a local database may skip TLS')
+})
+
+test('R2 configuration is validated, server-only, and does not require a local directory', async () => {
+  const { inspect } = await import('node:util')
+  const config = loadConfig(R2_ENV)
+  assert.equal(config.mediaStorage, 'r2')
+  assert.deepEqual({ ...config.r2 }, {
+    accountId: R2_ENV.R2_ACCOUNT_ID,
+    bucketName: 'special-finds-media',
+    publicBaseUrl: 'https://media.specialfindslb.com',
+  })
+  assert.equal(config.r2.accessKeyId, R2_ENV.R2_ACCESS_KEY_ID)
+  assert.equal(config.r2.secretAccessKey, R2_ENV.R2_SECRET_ACCESS_KEY)
+  assert.doesNotMatch(JSON.stringify(config), /TESTONLYACCESSKEY|test-only-secret/)
+  assert.doesNotMatch(inspect(config, { depth: 5 }), /TESTONLYACCESSKEY|test-only-secret/)
+})
+
+test('R2 mode fails closed when any required setting is missing or malformed', () => {
+  const cases = [
+    [{ R2_ACCOUNT_ID: '' }, /R2_ACCOUNT_ID is required/],
+    [{ R2_ACCOUNT_ID: 'not-an-account' }, /R2_ACCOUNT_ID must be/],
+    [{ R2_ACCESS_KEY_ID: '' }, /R2_ACCESS_KEY_ID is required/],
+    [{ R2_SECRET_ACCESS_KEY: '' }, /R2_SECRET_ACCESS_KEY is required/],
+    [{ R2_BUCKET_NAME: '' }, /R2_BUCKET_NAME is required/],
+    [{ R2_BUCKET_NAME: '../bucket' }, /R2_BUCKET_NAME must be/],
+    [{ R2_PUBLIC_BASE_URL: '' }, /R2_PUBLIC_BASE_URL is required/],
+    [{ R2_PUBLIC_BASE_URL: 'http://media.specialfindslb.com' }, /R2_PUBLIC_BASE_URL must use https/],
+    [{ R2_PUBLIC_BASE_URL: 'https://user:password@media.specialfindslb.com' }, /R2_PUBLIC_BASE_URL must not contain credentials/],
+    [{ R2_PUBLIC_BASE_URL: 'https://media.specialfindslb.com/?token=secret' }, /R2_PUBLIC_BASE_URL must not contain credentials/],
+  ]
+  for (const [change, expected] of cases) {
+    assert.throws(() => loadConfig({ ...R2_ENV, ...change }), (error) => error instanceof ConfigError && expected.test(error.message), JSON.stringify(change))
+  }
 })
 
 test('production refuses to start when a required setting is missing or unsafe', () => {
@@ -99,7 +142,7 @@ test('production refuses to start when a required setting is missing or unsafe',
     [{ TRUST_PROXY: 'true' }, /TRUST_PROXY must be a whole number/],
     [{ TRUST_PROXY: '9' }, /TRUST_PROXY must be a whole number/],
     [{ MEDIA_STORAGE: '' }, /MEDIA_STORAGE must be set explicitly/],
-    [{ MEDIA_STORAGE: 's3' }, /MEDIA_STORAGE must be one of: local/],
+    [{ MEDIA_STORAGE: 's3' }, /MEDIA_STORAGE must be one of: local, r2/],
     [{ MEDIA_DIR: '' }, /MEDIA_DIR must be an absolute path/],
     [{ MEDIA_DIR: 'server/uploads' }, /MEDIA_DIR must be an absolute path/],
     [{ EMAIL_DELIVERY: '' }, /EMAIL_DELIVERY must be set explicitly/],

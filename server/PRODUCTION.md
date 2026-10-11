@@ -4,18 +4,19 @@ How Special Finds runs in production, what still has to be chosen, and what to d
 
 ## Serving contract
 
-One public HTTPS origin (`APP_ORIGIN`). Browsers talk to it only, and the app makes every call same-origin (`/api/v1/...`, `/media/...`, `wss://<host>/api/v1/admin/realtime`).
+The application uses one HTTPS origin (`APP_ORIGIN`) for API and WebSocket traffic. Public media is delivered from the configured R2 custom domain (`R2_PUBLIC_BASE_URL`).
 
 | Path | Goes to | Notes |
 | --- | --- | --- |
 | `/api/*` | Node (`npm start`) | Includes the WebSocket upgrade on `/api/v1/admin/realtime`. Pass `Upgrade`/`Connection` through. Never cache: the API sends `Cache-Control: no-store`. |
-| `/media/*` | Node | Public product images, `Cache-Control: public, max-age=31536000, immutable`. |
+| `https://media.specialfindslb.com/*` | Cloudflare R2 custom domain | Public Product, Category, and Brand images with immutable one-year caching. |
+| `/media/*` | Node (local mode only) | Development/test compatibility for database-backed local media. |
 | `/assets/*` | `dist/assets` (static) | Hashed files, cache for a year. |
 | everything else | `dist/index.html` | SPA fallback, `no-cache`. Never return it for `/api` or `/media`. |
 
 TLS ends at the proxy or Cloudflare. Set `TRUST_PROXY` to the number of proxies between the client and Node. Express then takes the client address from `X-Forwarded-For` exactly that many hops back, so a client can never choose its own rate-limit identity. `Forwarded` is ignored.
 
-The API's own headers (`nosniff`, `no-referrer`, `X-Frame-Options: DENY`, and a deny-all CSP on JSON) are set by Node. The HTML shell's headers, including a page CSP, belong to whatever serves `dist/` and are decided with hosting. A page CSP needs `connect-src 'self'` (and `wss:` for the same host), `img-src 'self' data: blob:` for upload previews, and the Google Fonts origins actually used.
+The API's own headers (`nosniff`, `no-referrer`, `X-Frame-Options: DENY`, and a deny-all CSP on JSON) are set by Node. The HTML shell's headers, including a page CSP, belong to whatever serves `dist/` and are decided with hosting. A page CSP needs `connect-src 'self'` (and `wss:` for the same host), `img-src 'self' https://media.specialfindslb.com data: blob:` for public media and upload previews, and the Google Fonts origins actually used.
 
 ## Configuration
 
@@ -24,10 +25,12 @@ The API's own headers (`nosniff`, `no-referrer`, `X-Frame-Options: DENY`, and a 
 - `NODE_ENV=production` and an `https://` `APP_ORIGIN` with no path, credentials, query or fragment.
 - `DATABASE_URL`: the database name must not end in `_dev`/`_test`. A remote host needs `?sslmode=verify-full` (or `require`/`verify-ca`).
 - `TRUST_PROXY`: an explicit hop count, `0` to `5`.
-- `MEDIA_STORAGE=local` with an absolute `MEDIA_DIR` on persistent disk.
+- `MEDIA_STORAGE=r2` with `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, and `R2_PUBLIC_BASE_URL`.
+- The production bucket is `special-finds-media`, and `R2_PUBLIC_BASE_URL` is the HTTPS custom media domain with no credentials, query, or fragment.
+- `MEDIA_STORAGE=local` remains available for development/test; production local mode requires an absolute `MEDIA_DIR` on persistent disk.
 - `EMAIL_DELIVERY=resend` with `RESEND_API_KEY` and `RESEND_FROM_EMAIL`, or `EMAIL_DELIVERY=disabled`. Disabled is allowed, logs a warning, and leaves Order emails pending.
 
-Secrets (`DATABASE_URL`, `RESEND_API_KEY`) live only in the host's secret store. Never prefix them with `VITE_`: anything `VITE_*` ships to every browser. The frontend build reads no `.env` file.
+Secrets (`DATABASE_URL`, `RESEND_API_KEY`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`) live only in Cloudflare secret/runtime configuration. Never put R2 credentials in Git or the browser, and never prefix them with `VITE_`: anything `VITE_*` ships to every browser. The frontend build reads no `.env` file.
 
 ## Commands
 
@@ -42,7 +45,8 @@ Health: `GET /api/v1/health/live` checks the process only. `GET /api/v1/health` 
 
 - [ ] Choose backend hosting. Record its proxy topology and set `TRUST_PROXY`.
 - [ ] Choose PostgreSQL hosting with automated backups and point-in-time restore. Set retention. Get a TLS connection string.
-- [ ] Choose media storage: a persistent disk mounted at an absolute `MEDIA_DIR` and backed up, or an object-storage adapter (not built yet).
+- [x] Media storage: Cloudflare R2 bucket `special-finds-media` through its S3-compatible API.
+- [ ] Attach `media.specialfindslb.com` as the bucket's custom domain, then set `R2_PUBLIC_BASE_URL=https://media.specialfindslb.com`. Do not use `r2.dev` for production.
 - [ ] Resend: create an API key and add the sending domain.
 - [ ] Cloudflare: add Resend's DNS records and wait until Resend shows the domain verified. Set `RESEND_FROM_EMAIL` to an address on it.
 - [ ] Put all variables in the host's secret store. Check them against `.env.example`.
@@ -50,7 +54,7 @@ Health: `GET /api/v1/health/live` checks the process only. `GET /api/v1/health` 
 - [ ] `npm run admin:create` for the owner account.
 - [ ] Check that `/api/v1/health/live` and `/api/v1/health` return 200.
 - [ ] Sign in and confirm the bell connects: one `wss://…/api/v1/admin/realtime` socket in DevTools.
-- [ ] Upload a product image, restart or redeploy the app, and confirm the image is still served.
+- [ ] Upload Product, Category, and Brand images, restart or redeploy the app, and confirm their DTO URLs use the custom media domain and remain available.
 - [ ] Place a test Order and confirm the email arrives and the outbox row shows Sent.
 
 ## Cloudflare (later, once hosting exists)
@@ -59,14 +63,14 @@ Health: `GET /api/v1/health/live` checks the process only. `GET /api/v1/health` 
 - SSL/TLS mode Full (strict).
 - WebSockets on.
 - Resend's DNS records (SPF/DKIM/return-path) exactly as Resend shows them.
-- No cache rule for `/api/*`, and no "cache everything" rule covering it.
+- No cache rule for `/api/*`, and no "cache everything" rule covering it. R2 object metadata already marks opaque media keys as immutable for one year.
 - Count Cloudflare as a hop in `TRUST_PROXY`, plus any host load balancer.
 
 ## Backups
 
 - Automated daily database backups with point-in-time recovery if the provider offers it. Write the retention down.
 - Do a restore drill into a scratch database before launch, then on a schedule.
-- With local media, back up `MEDIA_DIR` together with the database, because media rows point at files by key.
+- Back up the R2 bucket together with PostgreSQL because media rows contain R2 object keys. A database restore and bucket restore must describe the same point in the media lifecycle.
 
 ## Runbooks
 
@@ -97,8 +101,10 @@ Health: `GET /api/v1/health/live` checks the process only. `GET /api/v1/health` 
 
 **Media**
 
-- Images must survive restarts, deploys and host replacement. A local `MEDIA_DIR` must be a persistent volume, never the app's working directory.
+- Production images live in R2 and are delivered through `R2_PUBLIC_BASE_URL`; the S3 endpoint and credentials are never public URLs.
+- Uploads remain Admin browser -> protected API -> R2. There are no browser credentials, presigned uploads, or upload CORS requirements.
 - If storage fails during an upload, the upload returns an error and nothing is recorded. Existing products are unaffected.
+- The API writes the object before inserting its database row. If the insert fails it deletes the object. If that cleanup delete also fails, a safe `media_cleanup_failed` event is logged and an unreferenced object can remain; there is no automated orphan sweeper yet.
 
 ## Known limits
 

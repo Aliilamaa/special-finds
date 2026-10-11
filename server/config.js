@@ -66,6 +66,11 @@ function withSecret(object, name, value) {
   return Object.freeze(Object.defineProperty(object, name, { value, enumerable: false }))
 }
 
+function withSecrets(object, values) {
+  for (const [name, value] of Object.entries(values)) Object.defineProperty(object, name, { value, enumerable: false })
+  return Object.freeze(object)
+}
+
 function emailConfig(env, nodeEnv) {
   const delivery = oneOf(env, 'EMAIL_DELIVERY', ['disabled', 'resend'], 'disabled', { requiredInProduction: true, nodeEnv })
   if (delivery === 'disabled') return Object.freeze({ delivery })
@@ -85,6 +90,27 @@ function mediaBaseUrl(value = '/media') {
     throw new ConfigError('MEDIA_BASE_URL must be a safe absolute URL path such as /media.')
   }
   return normalized
+}
+
+function r2Config(env) {
+  const accountId = required(env, 'R2_ACCOUNT_ID')
+  if (!/^[a-f0-9]{32}$/i.test(accountId)) throw new ConfigError('R2_ACCOUNT_ID must be a 32-character Cloudflare account ID.')
+  const accessKeyId = required(env, 'R2_ACCESS_KEY_ID')
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(accessKeyId)) throw new ConfigError('R2_ACCESS_KEY_ID must be a valid server-side access key ID.')
+  const secretAccessKey = required(env, 'R2_SECRET_ACCESS_KEY')
+  if (/\s/.test(secretAccessKey) || secretAccessKey.length < 16 || secretAccessKey.length > 256) {
+    throw new ConfigError('R2_SECRET_ACCESS_KEY must be a valid server-side secret.')
+  }
+  const bucketName = required(env, 'R2_BUCKET_NAME')
+  if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucketName) || bucketName.includes('..')) {
+    throw new ConfigError('R2_BUCKET_NAME must be a valid bucket name.')
+  }
+  const publicUrl = parseUrl(required(env, 'R2_PUBLIC_BASE_URL'), 'R2_PUBLIC_BASE_URL', ['https:'])
+  if (publicUrl.username || publicUrl.password || publicUrl.search || publicUrl.hash) {
+    throw new ConfigError('R2_PUBLIC_BASE_URL must not contain credentials, a query, or a fragment.')
+  }
+  const publicBaseUrl = publicUrl.href.replace(/\/$/, '')
+  return withSecrets({ accountId, bucketName, publicBaseUrl }, { accessKeyId, secretAccessKey })
 }
 
 export function loadConfig(env = process.env) {
@@ -118,12 +144,12 @@ export function loadConfig(env = process.env) {
   }
   if (nodeEnv === 'production') checkProductionDatabase(developmentDatabaseUrl)
 
-  // Media: only local (persistent) disk exists today; production must choose it knowingly, with an absolute path.
-  const mediaStorage = oneOf(env, 'MEDIA_STORAGE', ['local'], 'local', { requiredInProduction: true, nodeEnv })
+  const mediaStorage = oneOf(env, 'MEDIA_STORAGE', ['local', 'r2'], 'local', { requiredInProduction: true, nodeEnv })
   const mediaDir = env.MEDIA_DIR?.trim()
-  if (nodeEnv === 'production' && (!mediaDir || !path.isAbsolute(mediaDir))) {
+  if (nodeEnv === 'production' && mediaStorage === 'local' && (!mediaDir || !path.isAbsolute(mediaDir))) {
     throw new ConfigError('MEDIA_DIR must be an absolute path on persistent storage in production.')
   }
+  const r2 = mediaStorage === 'r2' ? r2Config(env) : null
   // Reverse proxies in front of Node (Cloudflare, the host's load balancer) as a hop count, never "true",
   // so a client cannot choose its own rate-limit IP through X-Forwarded-For.
   if (nodeEnv === 'production' && !env.TRUST_PROXY?.trim()) {
@@ -142,6 +168,7 @@ export function loadConfig(env = process.env) {
     mediaStorage,
     mediaDir: path.resolve(mediaDir || 'server/uploads'),
     mediaBaseUrl: mediaBaseUrl(env.MEDIA_BASE_URL),
+    r2,
     email: emailConfig(env, nodeEnv),
   })
 }
