@@ -10,6 +10,11 @@ const escapeHtml = (value) => clean(value).replace(/[&<>"']/g, (character) => ({
 })[character])
 const money = (cents) => `$${(Number(cents) / 100).toFixed(2)}`
 const orderNumber = (number) => `#${String(number).padStart(3, '0')}`
+const COLORS = Object.freeze({
+  page: '#151416', panel: '#211f22', line: '#3a353b', text: '#ffffff', muted: '#bbb4bd', pink: '#e8a6d3', ink: '#251e24',
+})
+const font = "font-family:Arial,'Helvetica Neue',Helvetica,sans-serif"
+const cell = `padding:0 28px;${font};color:${COLORS.text}`
 
 function optionText(options) {
   if (Array.isArray(options)) return options.map(({ name, value }) => `${clean(name)}: ${clean(value)}`).join(', ')
@@ -30,7 +35,8 @@ function htmlItems(items, { includeSku = false } = {}) {
     const details = optionText(item.options)
     const sku = includeSku && item.sku ? ` &middot; SKU: ${escapeHtml(item.sku)}` : ''
     const unit = item.sale_price_cents ?? item.unit_price_cents
-    return `<li><strong>${escapeHtml(item.product_name)}</strong>${details ? ` (${escapeHtml(details)})` : ''}${sku} &middot; Qty ${item.quantity} &middot; ${money(unit)} each &middot; ${money(item.line_total_cents)}</li>`
+    const thumbnail = item.image_url ? `<td width="76" valign="top" style="padding-right:14px"><img src="${escapeHtml(item.image_url)}" alt="${escapeHtml(item.product_name)}" width="64" height="64" style="display:block;width:64px;height:64px;border:0;border-radius:12px;object-fit:cover"></td>` : ''
+    return `<tr><td style="padding:16px 0;border-bottom:1px solid ${COLORS.line}"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>${thumbnail}<td valign="top"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td style="${font};color:${COLORS.text};font-size:17px;line-height:1.35;font-weight:700">${escapeHtml(item.product_name)}</td><td align="right" style="${font};color:${COLORS.text};font-size:15px;line-height:1.35;font-weight:700;white-space:nowrap">${money(item.line_total_cents)}</td></tr>${details || sku ? `<tr><td colspan="2" style="padding-top:4px;${font};color:${COLORS.muted};font-size:13px;line-height:1.45">${details ? escapeHtml(details) : ''}${sku}</td></tr>` : ''}<tr><td colspan="2" style="padding-top:4px;${font};color:${COLORS.muted};font-size:14px;line-height:1.45">Qty ${item.quantity} &middot; ${money(unit)} each</td></tr></table></td></tr></table></td></tr>`
   }).join('')
 }
 
@@ -44,8 +50,15 @@ function totalsText(order) {
 }
 
 function totalsHtml(order) {
-  return `<p>Subtotal: ${money(order.subtotal_cents)}<br>Delivery: ${order.delivery_fee_cents === 0 ? 'Free' : money(order.delivery_fee_cents)}<br><strong>Total: ${money(order.total_cents)}</strong></p>`
+  return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td style="padding:5px 0;${font};color:${COLORS.muted};font-size:15px">Subtotal</td><td align="right" style="padding:5px 0;${font};color:${COLORS.text};font-size:15px">${money(order.subtotal_cents)}</td></tr><tr><td style="padding:5px 0 14px;${font};color:${COLORS.muted};font-size:15px;border-bottom:1px solid ${COLORS.line}">Delivery fee</td><td align="right" style="padding:5px 0 14px;${font};color:${COLORS.text};font-size:15px;border-bottom:1px solid ${COLORS.line}">${order.delivery_fee_cents === 0 ? 'Free' : money(order.delivery_fee_cents)}</td></tr><tr><td style="padding:14px 0 6px;${font};color:${COLORS.pink};font-size:22px;font-weight:700">Total</td><td align="right" style="padding:14px 0 6px;${font};color:${COLORS.pink};font-size:22px;font-weight:700">${money(order.total_cents)}</td></tr></table>`
 }
+
+const heading = (title) => `<h2 style="margin:0 0 10px;${font};color:${COLORS.text};font-size:21px;line-height:1.25">${title}</h2>`
+const section = (content) => `<tr><td style="${cell};padding-top:22px;padding-bottom:22px;border-top:1px solid ${COLORS.line}">${content}</td></tr>`
+const meta = (order) => `<p style="margin:0;${font};color:${COLORS.text};font-size:15px;line-height:1.55">Order ${orderNumber(order.number)}<br><span style="color:${COLORS.muted}">Tracking: ${escapeHtml(order.tracking_id)}</span></p>`
+const facts = () => `<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td style="padding:5px 0;${font};color:${COLORS.muted};font-size:14px">Payment method</td><td align="right" style="padding:5px 0;${font};color:${COLORS.text};font-size:14px">Cash on delivery</td></tr><tr><td style="padding:5px 0;${font};color:${COLORS.muted};font-size:14px">Status at placement</td><td align="right" style="padding:5px 0;${font};color:${COLORS.text};font-size:14px">Pending confirmation</td></tr></table>`
+const button = (href, label) => `<table role="presentation" cellspacing="0" cellpadding="0" style="margin-top:16px"><tr><td bgcolor="${COLORS.pink}" style="border-radius:12px"><a href="${escapeHtml(href)}" style="display:inline-block;padding:14px 24px;${font};color:${COLORS.ink};font-size:16px;font-weight:700;text-decoration:none">${label}</a></td></tr></table>`
+const shell = (body) => `<!doctype html><html><body style="margin:0;padding:0;background:${COLORS.page}"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="${COLORS.page}"><tr><td align="center" style="padding:24px 12px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="${COLORS.panel}" style="max-width:600px;border:1px solid ${COLORS.line};border-radius:18px;border-collapse:separate;overflow:hidden"><tr><td style="${cell};padding-top:22px;padding-bottom:22px;${font};color:${COLORS.pink};font-size:19px;font-weight:700">Special Finds</td></tr>${body}<tr><td style="${cell};padding-top:18px;padding-bottom:18px;border-top:1px solid ${COLORS.line};${font};color:${COLORS.muted};font-size:13px">Special Finds</td></tr></table></td></tr></table></body></html>`
 
 function customerTemplate(snapshot, appOrigin) {
   const { order, items } = snapshot
@@ -66,7 +79,7 @@ ${deliveryText(order)}
 Payment: Cash on delivery
 
 Track your order at ${trackUrl} using your tracking reference and phone number.`
-  const html = `<h1>We received your order</h1><p>Hi ${escapeHtml(order.customer_name)},</p><p>Your Special Finds order <strong>${orderNumber(order.number)}</strong> is <strong>pending confirmation</strong>.</p><p>Tracking reference: <strong>${escapeHtml(order.tracking_id)}</strong></p><ul>${htmlItems(items)}</ul>${totalsHtml(order)}<p><strong>Delivery to</strong><br>${escapeHtml(deliveryText(order)).replaceAll('\n', '<br>')}</p><p>Payment: Cash on delivery</p><p><a href="${escapeHtml(trackUrl)}">Track your order</a> using your tracking reference and phone number.</p>`
+  const html = shell(`<tr><td style="${cell};padding-top:30px;padding-bottom:26px;border-top:1px solid ${COLORS.line}"><h1 style="margin:0 0 16px;${font};color:${COLORS.text};font-size:32px;line-height:1.15">Thank you for your order</h1><p style="margin:0 0 6px;${font};color:${COLORS.text};font-size:17px;line-height:1.55">Hello ${escapeHtml(order.customer_name)},</p><p style="margin:0 0 20px;${font};color:${COLORS.muted};font-size:16px;line-height:1.55">We&rsquo;ve received your order and will keep you updated.</p>${meta(order)}</td></tr>${section(`${heading('Your items')}<table role="presentation" width="100%" cellspacing="0" cellpadding="0">${htmlItems(items)}</table>`)}${section(`${heading('Order totals')}${totalsHtml(order)}<div style="height:14px"></div>${facts(order)}`)}${section(`${heading('Delivery details')}<p style="margin:0;${font};color:${COLORS.text};font-size:15px;line-height:1.55">${escapeHtml(deliveryText(order)).replaceAll('\n', '<br>')}</p>`)}${section(`${heading('Follow your order')}<p style="margin:0;${font};color:${COLORS.muted};font-size:15px;line-height:1.5">Use the reference above and your checkout phone number to track your order.</p>${button(trackUrl, 'Track your order')}`)}`)
   return { subject, text, html }
 }
 
@@ -90,7 +103,7 @@ ${totalsText(order)}
 Payment: Cash on delivery
 
 Review orders: ${ordersUrl}`
-  const html = `<h1>New order ${orderNumber(order.number)}</h1><p>Status: <strong>Pending confirmation</strong><br>Tracking reference: <strong>${escapeHtml(order.tracking_id)}</strong></p><p><strong>Customer</strong><br>${escapeHtml(order.customer_name)}<br>${escapeHtml(order.customer_email)}<br>${escapeHtml(order.customer_phone)}</p><p><strong>Delivery</strong><br>${escapeHtml(deliveryText(order)).replaceAll('\n', '<br>')}</p><ul>${htmlItems(items, { includeSku: true })}</ul>${totalsHtml(order)}<p>Payment: Cash on delivery</p><p><a href="${escapeHtml(ordersUrl)}">Review orders</a></p>`
+  const html = shell(`<tr><td style="${cell};padding-top:30px;padding-bottom:26px;border-top:1px solid ${COLORS.line}"><h1 style="margin:0 0 16px;${font};color:${COLORS.text};font-size:32px;line-height:1.15">New order received</h1>${meta(order)}</td></tr>${section(`${heading('Customer &amp; contact')}<p style="margin:0;${font};color:${COLORS.text};font-size:15px;line-height:1.55">${escapeHtml(order.customer_name)}<br><a href="mailto:${escapeHtml(order.customer_email)}" style="color:${COLORS.pink};text-decoration:none">${escapeHtml(order.customer_email)}</a><br>${escapeHtml(order.customer_phone)}</p>`)}${section(`${heading('Delivery details')}<p style="margin:0;${font};color:${COLORS.text};font-size:15px;line-height:1.55">${escapeHtml(deliveryText(order)).replaceAll('\n', '<br>')}</p>`)}${section(`${heading('Your items')}<table role="presentation" width="100%" cellspacing="0" cellpadding="0">${htmlItems(items, { includeSku: true })}</table>`)}${section(`${heading('Order totals')}${totalsHtml(order)}<div style="height:14px"></div>${facts(order)}${button(ordersUrl, 'Review order')}`)}`)
   return { subject, text, html }
 }
 

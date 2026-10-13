@@ -88,11 +88,11 @@ export async function insertOrder(db, values, trackingId) {
 export async function insertOrderItem(db, orderId, lineNumber, line) {
   await db.query(
     `INSERT INTO order_items (
-       order_id,line_number,product_id,variant_id,product_name,sku,options,image_file_id,image_alt,
+       order_id,line_number,product_id,variant_id,product_name,sku,options,image_file_id,image_alt,image_url,
        quantity,unit_price_cents,sale_price_cents
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
     [orderId, lineNumber, line.productId, line.variantId, line.productName, line.sku,
-      JSON.stringify(line.options), line.imageFileId, line.imageAlt, line.quantity,
+      JSON.stringify(line.options), line.imageFileId, line.imageAlt, line.imageUrl, line.quantity,
       line.regularCents, line.saleCents],
   )
 }
@@ -110,7 +110,7 @@ export async function insertOrderNotification(db, orderId) {
 
 export async function findOrderItems(db, orderId) {
   return (await db.query(
-    `SELECT item.id,item.product_id,item.variant_id,item.product_name,item.sku,item.options,item.image_alt,
+    `SELECT item.id,item.product_id,item.variant_id,item.product_name,item.sku,item.options,item.image_alt,item.image_url,
             item.quantity,item.unit_price_cents,item.sale_price_cents,item.line_total_cents,
             media.storage_key AS image_key
      FROM order_items item LEFT JOIN media_files media ON media.id=item.image_file_id

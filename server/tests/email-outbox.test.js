@@ -18,7 +18,7 @@ const silent = { error() {}, warn() {} }
 let config, pool, sequence = 0
 const one = async (sql, values) => (await pool.query(sql, values)).rows[0]
 
-async function product({ stock = 20 } = {}) {
+async function product({ stock = 20, withImage = false } = {}) {
   sequence += 1
   const created = await one(
     `INSERT INTO products(status,name,slug,sku,base_price_cents,base_sale_price_cents)
@@ -29,6 +29,17 @@ async function product({ stock = 20 } = {}) {
     "INSERT INTO product_variants(product_id,combination_key,stock,is_active) VALUES($1,'',$2,true) RETURNING id",
     [created.id, stock],
   )
+  if (withImage) {
+    const media = await one(
+      `INSERT INTO media_files(storage_key,original_filename,content_type,byte_size)
+       VALUES($1,'snapshot.png','image/png',64) RETURNING id`,
+      [`email-snapshot-${sequence}.png`],
+    )
+    await pool.query(
+      'INSERT INTO product_media(product_id,media_file_id,alt_text,position) VALUES($1,$2,$3,1)',
+      [created.id, media.id, `Snapshot Bag ${sequence}`],
+    )
+  }
   return { productId: String(created.id), variantId: String(variant.id) }
 }
 
@@ -43,12 +54,12 @@ function checkoutValues(item, overrides = {}) {
   })
 }
 
-async function place({ adminEmail = 'admin-old@example.com', onEmailsEnqueued, values } = {}) {
+async function place({ adminEmail = 'admin-old@example.com', onEmailsEnqueued, values, productOptions } = {}) {
   await pool.query(
     'UPDATE store_settings SET delivery_fee_inside_cents=500,delivery_fee_outside_cents=900,order_notification_email=$1',
     [adminEmail],
   )
-  const item = await product()
+  const item = await product(productOptions)
   const service = createOrderService({ db: pool, baseUrl: '/media', onEmailsEnqueued })
   const confirmation = await service.checkout(values ?? checkoutValues(item))
   const order = await one('SELECT id,* FROM orders WHERE tracking_id=$1', [confirmation.reference])
@@ -204,6 +215,15 @@ test('customer and Admin templates are complete, escaped, readable and privacy-s
   }
   const customer = renderOrderEmail({ messageType: EMAIL_MESSAGE.CUSTOMER_ACKNOWLEDGMENT, snapshot, appOrigin: 'https://shop.example' })
   const admin = renderOrderEmail({ messageType: EMAIL_MESSAGE.ADMIN_NEW_ORDER, snapshot, appOrigin: 'https://shop.example' })
+  assert.match(customer.html, /Thank you for your order/)
+  assert.match(customer.html, /Follow your order/)
+  assert.match(customer.html, /background:#151416/)
+  assert.match(customer.html, /border-radius:18px/)
+  assert.match(customer.html, /color:#e8a6d3/)
+  assert.match(customer.html, /href="https:\/\/shop\.example\/track-order"/)
+  assert.match(admin.html, /New order received/)
+  assert.match(admin.html, /Customer &amp; contact/)
+  assert.match(admin.html, /href="https:\/\/shop\.example\/admin\/orders"/)
   for (const value of [customer.text, customer.html]) {
     for (const expected of ['Maya', 'SF-ABC234', 'Rose Bag', 'Color', 'Rose', 'Qty 2', '$40.00 each', '$80.00', 'Free', 'Hamra', 'inside_beirut', 'Cash on delivery']) assert.match(value, new RegExp(expected.replace('$', '\\$'), 'i'))
     assert.match(value, /pending confirmation/i)
@@ -220,6 +240,28 @@ test('customer and Admin templates are complete, escaped, readable and privacy-s
     assert.doesNotMatch(value, /SECRET-WHISH|revenue|991/)
   }
   assert.doesNotMatch(admin.html, /<script>|<img|<b>/)
+})
+
+test('checkout snapshots the canonical item image URL and both HTML templates render it without a live media read', async () => {
+  const { order } = await place({ productOptions: { withImage: true } })
+  let snapshot = await findOrderEmailSnapshot(pool, order.id)
+  assert.equal(snapshot.items[0].image_url, '/media/email-snapshot-1.png')
+
+  await pool.query("UPDATE media_files SET storage_key='changed-after-checkout.png'")
+  snapshot = await findOrderEmailSnapshot(pool, order.id)
+  assert.equal(snapshot.items[0].image_url, '/media/email-snapshot-1.png')
+  for (const messageType of Object.values(EMAIL_MESSAGE)) {
+    const rendered = renderOrderEmail({ messageType, snapshot, appOrigin: 'https://shop.example' })
+    assert.match(rendered.html, /<img src="\/media\/email-snapshot-1\.png"/)
+    assert.match(rendered.html, /width="64" height="64"/)
+    assert.match(rendered.html, /border-radius:12px/)
+    assert.doesNotMatch(rendered.text, /email-snapshot|\.png/)
+  }
+
+  const historical = { ...snapshot, items: snapshot.items.map((item) => ({ ...item, image_url: null })) }
+  for (const messageType of Object.values(EMAIL_MESSAGE)) {
+    assert.doesNotMatch(renderOrderEmail({ messageType, snapshot: historical, appOrigin: 'https://shop.example' }).html, /<img/)
+  }
 })
 
 test('transient delivery failure retries with the same key and cannot alter the committed Order', async () => {
@@ -628,7 +670,7 @@ test('templates neutralise hostile markup, entities, control characters and unus
   for (const messageType of Object.values(EMAIL_MESSAGE)) {
     const { subject, text, html } = renderOrderEmail({ messageType, snapshot, appOrigin: 'https://shop.example' })
     assert.doesNotMatch(subject, /[\r\n]|script|evil/)
-    assert.doesNotMatch(html, /<script|onmouseover="|"></)
+    assert.doesNotMatch(html, /<script|onmouseover="x"|">&lt;script/)
     assert.doesNotMatch(html, controls)
     assert.match(html, /&lt;script&gt;/)
     assert.match(html, /&amp;amp;/, 'entity text is shown literally, not decoded')

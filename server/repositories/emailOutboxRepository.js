@@ -65,7 +65,7 @@ export async function findOrderEmailSnapshot(db, orderId) {
   )).rows[0]
   if (!order) return null
   const items = (await db.query(
-    `SELECT line_number,product_name,sku,options,quantity,unit_price_cents,sale_price_cents,line_total_cents
+    `SELECT line_number,product_name,sku,options,image_url,quantity,unit_price_cents,sale_price_cents,line_total_cents
      FROM order_items WHERE order_id=$1 ORDER BY line_number`, [orderId],
   )).rows
   return { order, items }

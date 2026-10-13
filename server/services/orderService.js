@@ -63,7 +63,7 @@ function lineDto(row, baseUrl) {
   return {
     id: String(row.id), productId: String(row.product_id), variantId: String(row.variant_id),
     name: row.product_name, sku: row.sku, options: row.options,
-    image: row.image_key ? { src: `${baseUrl}/${row.image_key}`, alt: row.image_alt ?? '' } : null,
+    image: row.image_url || row.image_key ? { src: row.image_url ?? `${baseUrl}/${row.image_key}`, alt: row.image_alt ?? '' } : null,
     quantity: row.quantity, priceCents: regular, salePriceCents: row.sale_price_cents,
     unitCents: current, lineCents: row.line_total_cents,
   }
@@ -120,7 +120,7 @@ async function aggregate(db, row, baseUrl, { publicOnly = false, confirmation = 
   return dto
 }
 
-function quoteLine(row, requested) {
+function quoteLine(row, requested, baseUrl) {
   const price = variantPrice(row, row, row.adjustment_cents)
   const valid = row.product_status === 'active' && row.is_active
     && row.product_name && row.product_sku && price.regularCents > 0
@@ -142,6 +142,7 @@ function quoteLine(row, requested) {
     productId: requested.productId, variantId: requested.variantId, quantity: requested.quantity,
     productName: row.product_name, sku: row.option_count ? row.variant_sku : row.product_sku,
     options: row.options, imageFileId: row.image_file_id, imageAlt: row.image_alt,
+    imageUrl: row.image_key ? `${baseUrl.replace(/\/$/, '')}/${row.image_key}` : null,
     regularCents: price.regularCents, saleCents: price.saleCents,
     currentCents: price.currentCents, lineCents: price.currentCents * requested.quantity,
   }
@@ -207,7 +208,7 @@ export function createOrderService({ db, baseUrl = '/media', onEmailsEnqueued, o
           if (rows.length !== variantIds.length) throw new HttpError(409, 'item_unavailable', 'A cart item is no longer available. Please review your cart.')
 
           const byId = new Map(rows.map((row) => [String(row.variant_id), row]))
-          const lines = values.lines.map((line) => quoteLine(byId.get(line.variantId) ?? {}, line))
+          const lines = values.lines.map((line) => quoteLine(byId.get(line.variantId) ?? {}, line, baseUrl))
           const subtotalCents = lines.reduce((sum, line) => sum + line.lineCents, 0)
           const settings = await findStoreDeliverySettings(client)
           const deliveryFeeCents = deliveryFee(settings, values.delivery.zone)

@@ -232,6 +232,7 @@ test('order item snapshots are calculated, immutable, and protect ordered catalo
   const inserted = await createOrderItem(order, product, variant, 3)
   assert.equal(inserted.rows[0].line_total_cents, 2400)
   await expectPgError(pool.query('UPDATE order_items SET quantity = 2 WHERE id = $1', [inserted.rows[0].id]), '55000')
+  await expectPgError(pool.query("UPDATE order_items SET image_url = 'https://media.example/swap.png' WHERE id = $1", [inserted.rows[0].id]), '55000')
   await expectPgError(pool.query('DELETE FROM order_items WHERE id = $1', [inserted.rows[0].id]), '55000')
   await expectPgError(pool.query('DELETE FROM product_variants WHERE id = $1', [variant]), ['23001', '23503'])
   await expectPgError(pool.query('DELETE FROM products WHERE id = $1', [product]), ['23001', '23503'])
