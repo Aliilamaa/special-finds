@@ -208,3 +208,11 @@ test('Admin Order email delivery loads on its own, drops stale responses and kee
   assert.match(orders, /setDetail\(\{ status: 'ready', id: selectedId, order \}\); setAsking\(null\)/)
   assert.match(adminCss, /\.order-email \.order-facts > div \{\s*flex-direction: column;/)
 })
+
+test('a refused Order action re-reads the Order, and a lost-answer checkout explains itself', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const read = (file) => readFile(new URL(`../../${file}`, import.meta.url), 'utf8')
+  const [orders, checkout] = await Promise.all([read('src/pages/admin/OrdersPage.jsx'), read('src/pages/storefront/CheckoutPage.jsx')])
+  assert.match(orders, /const id = detail\.order\.id; load\(\); getOrder\(id\)\.then\(\(order\) => setDetail\(\(current\) => current\.id === id \? \{ status: 'ready', id, order \} : current\)/)
+  assert.match(checkout, /error\.code === 'checkout_already_processed'[\s\S]*This Order was already placed/)
+})

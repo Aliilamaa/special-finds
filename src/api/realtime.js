@@ -23,6 +23,7 @@ export function createAdminRealtime({
   onInvalidate,
   WebSocketImpl = globalThis.WebSocket,
   network = globalThis,
+  page = globalThis.document,
   random = Math.random,
 }) {
   let socket = null
@@ -31,6 +32,9 @@ export function createAdminRealtime({
   let stopped = true
   let refreshing = null
   let refreshAgain = false
+  // A hidden tab holds no socket: the server re-checks each open socket's session every 30 s, which
+  // would keep the database awake (Neon Free compute hours) for a bell nobody is looking at.
+  const hidden = () => page?.visibilityState === 'hidden'
 
   // At most one refresh in flight; any number of invalidations meanwhile become one more refresh.
   function refresh() {
@@ -57,9 +61,18 @@ export function createAdminRealtime({
     schedule(base / 2 + random() * (base / 2))
   }
 
+  function disconnect() {
+    const current = socket
+    socket = null
+    if (current) {
+      current.onopen = current.onmessage = current.onclose = null
+      current.close(1000)
+    }
+  }
+
   function connect() {
     timer = null
-    if (stopped || socket) return
+    if (stopped || socket || hidden()) return
     let next
     try {
       next = new WebSocketImpl(url)
@@ -84,12 +97,23 @@ export function createAdminRealtime({
     schedule(0)
   }
 
+  // Hidden: close and stay closed. Visible again: reconnect, and the open refetches what was missed.
+  function visibility() {
+    if (stopped) return
+    if (hidden()) {
+      clearTimeout(timer)
+      timer = null
+      disconnect()
+    } else if (!socket) online()
+  }
+
   return Object.freeze({
     start() {
       // No WebSocket in this runtime: the bell simply stays HTTP-only.
       if (!stopped || typeof WebSocketImpl !== 'function') return
       stopped = false
       network.addEventListener?.('online', online)
+      page?.addEventListener?.('visibilitychange', visibility)
       // Deferred, so StrictMode's mount/unmount/mount never opens (and aborts) a first socket.
       schedule(0)
     },
@@ -98,12 +122,8 @@ export function createAdminRealtime({
       clearTimeout(timer)
       timer = null
       network.removeEventListener?.('online', online)
-      const current = socket
-      socket = null
-      if (current) {
-        current.onopen = current.onmessage = current.onclose = null
-        current.close(1000)
-      }
+      page?.removeEventListener?.('visibilitychange', visibility)
+      disconnect()
     },
   })
 }

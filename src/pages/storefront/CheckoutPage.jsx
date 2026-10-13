@@ -138,6 +138,9 @@ export function CheckoutPage() {
       if (error instanceof ApiError && ['stock_changed', 'item_unavailable'].includes(error.code)) {
         await cart.refresh()
         setSubmitError('Stock changed for an item in your cart. Review its quantity, then try again.')
+      } else if (error instanceof ApiError && error.code === 'checkout_already_processed') {
+        // An earlier attempt went through (its answer was lost) and the form changed since.
+        setSubmitError('This Order was already placed. Check your email for its confirmation and tracking ID before ordering again.')
       } else if (error instanceof ApiError && ['quote_changed', 'delivery_unavailable'].includes(error.code)) {
         await Promise.allSettled([cart.refresh(), loadPublicStorefront({ force: true })])
         setSubmitError('A price or delivery detail changed. Review your Order total, then try again.')

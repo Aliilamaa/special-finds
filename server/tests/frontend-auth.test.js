@@ -64,3 +64,14 @@ test('API client preserves validation fields and rate-limit retry information', 
     return true
   })
 })
+
+test('Admin code and the Admin session check stay out of the storefront bundle', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const read = (file) => readFile(new URL(`../../${file}`, import.meta.url), 'utf8')
+  const [app, main, admin] = await Promise.all([read('src/App.jsx'), read('src/main.jsx'), read('src/AdminApp.jsx')])
+  assert.match(app, /const AdminApp = lazy\(\(\) => import\('\.\/AdminApp\.jsx'\)\)/)
+  assert.match(app, /path="admin\/\*"/)
+  assert.doesNotMatch(app, /from '\.\/(pages\/admin|layouts\/AdminLayout|auth)\//, 'no static Admin import in the storefront entry')
+  assert.doesNotMatch(main, /AuthProvider|auth\//, 'shoppers never trigger /auth/me')
+  assert.match(admin, /<AuthProvider>\s*<Routes>/)
+})

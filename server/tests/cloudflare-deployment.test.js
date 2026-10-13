@@ -249,6 +249,8 @@ test('static headers enforce CSP, SPA freshness, and immutable hashed assets', a
   assert.doesNotMatch(headers, /unsafe-eval|default-src \*/)
   assert.match(headers, /img-src 'self' https:\/\/media\.specialfindslb\.com data: blob:/)
   assert.match(headers, /connect-src 'self' wss:\/\/specialfindslb\.com/)
+  assert.match(headers, /font-src 'self';/)
+  assert.doesNotMatch(headers, /googleapis|gstatic/, 'fonts are self-hosted: no third-party font or stylesheet host')
   assert.match(headers, /X-Content-Type-Options: nosniff/)
   assert.match(headers, /frame-ancestors 'none'/)
   assert.match(headers, /\/assets\/\*[\s\S]*max-age=31536000, immutable/)

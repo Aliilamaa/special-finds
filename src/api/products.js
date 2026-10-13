@@ -55,9 +55,22 @@ function useLatest(key, load) {
   }
 }
 
-/** Shop: products for `query`, or null to wait. */
-export const useStorefrontProducts = (query) =>
-  useLatest(query && params(query), (signal) => getStorefrontProducts(query, { signal }))
+/**
+ * Shop: products for `query`, or null to wait. The unfiltered list is the shared one Home and the
+ * cart already hold, so Shop neither fetches it twice nor waits for it again on each visit.
+ */
+export function useStorefrontProducts(query) {
+  const key = query && params(query)
+  const shared = usePublicProducts()
+  const latest = useLatest(key === '' ? null : key, (signal) => getStorefrontProducts(query, { signal }))
+  if (key !== '') return latest
+  // Data already shown stays shown while a background refresh runs (or fails).
+  const status = shared.data ? 'ready' : shared.status === 'error' ? 'error' : 'loading'
+  return {
+    status, data: shared.data, error: shared.data ? null : shared.error, previous: shared.data,
+    retry: () => loadPublicProducts({ force: true }).catch(() => {}),
+  }
+}
 
 /** Product page: the product for `slug`. */
 export const useStorefrontProduct = (slug) =>

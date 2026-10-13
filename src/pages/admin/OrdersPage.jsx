@@ -95,7 +95,11 @@ function OrdersPage() {
       setDetail({ status: 'ready', id: selectedId, order }); setAsking(null); setWhish({ open: false, value: '', error: '' }); load(); showToast(action === 'mark_whish_paid' ? 'Whish payment recorded.' : 'Order updated.'); requestAnimationFrame(() => document.getElementById('order-status')?.focus())
     } catch (error) {
       if (action === 'mark_whish_paid' && error instanceof ApiError && (error.fields?.publicId || error.code === 'whish_public_id_used')) setWhish((current) => ({ ...current, error: error.fields?.publicId ?? 'This Whish Public ID is already recorded.' }))
-      else showToast(error instanceof ApiError && error.code === 'dispatch_stock_shortage' ? 'Order is still Confirmed. Restore stock before dispatch.' : error.message, 'error')
+      else {
+        showToast(error instanceof ApiError && error.code === 'dispatch_stock_shortage' ? 'Order is still Confirmed. Restore stock before dispatch.' : error.message, 'error')
+        // Another tab may have moved this Order on: show its current state and actions, not the stale ones.
+        const id = detail.order.id; load(); getOrder(id).then((order) => setDetail((current) => current.id === id ? { status: 'ready', id, order } : current), () => {})
+      }
     } finally { setBusyAction('') }
   }
   const counts = state.data?.counts ?? {}; const paged = state.data ? { ...state.data.pagination, from: state.data.pagination.total ? (page - 1) * 10 + 1 : 0, to: Math.min(page * 10, state.data.pagination.total), setPage: (next) => { setState({ status: 'loading', data: null }); setPage(next) } } : null; const shown = detail.id === selectedId ? detail.order : null

@@ -211,7 +211,7 @@ test('offline waits for the online event, which reconnects at once', async () =>
 })
 
 test('Admin shell wiring: one owner effect, HTTP stays the truth, Vite proxies the upgrade', async () => {
-  const [layout, vite, app] = await Promise.all([source('src/layouts/AdminLayout.jsx'), source('vite.config.js'), source('src/App.jsx')])
+  const [layout, vite, app] = await Promise.all([source('src/layouts/AdminLayout.jsx'), source('vite.config.js'), source('src/AdminApp.jsx')])
   assert.match(vite, /'\/api': \{ target: apiTarget, ws: true \}/)
   assert.match(layout, /createAdminRealtime\(\{ url: adminRealtimeUrl\(window\.location\), onInvalidate: sync\.refresh \}\)\s*realtime\.start\(\)\s*return \(\) => realtime\.stop\(\)\s*\}, \[sync\]\)/)
   assert.match(layout, /const \[sync\] = useState\(\(\) => createNotificationSync\(\{ apply: setNotifications \}\)\)/)
@@ -225,7 +225,7 @@ test('Admin shell wiring: one owner effect, HTTP stays the truth, Vite proxies t
   assert.doesNotMatch(layout, /unread\w*\s*\+\s*1|\+\+unread|setUnread/i)
   assert.doesNotMatch(layout, /localStorage|sessionStorage|BroadcastChannel|document\.cookie|token=|\?session/)
   // AdminLayout only renders inside RequireAdmin; no public or login surface imports the client.
-  assert.match(app, /<Route element=\{<RequireAdmin \/>\}>\s*<Route path="admin" element=\{<AdminLayout \/>\}>/)
+  assert.match(app, /<Route element=\{<RequireAdmin \/>\}>\s*<Route element=\{<AdminLayout \/>\}>/)
   const { readdir } = await import('node:fs/promises')
   const files = (await readdir(new URL('../../src/', import.meta.url), { recursive: true })).filter((file) => /\.(jsx?|mjs)$/.test(file))
   const users = []
@@ -468,4 +468,27 @@ test('the realtime scope is one event and one Admin owner; no storefront or extr
     }
   }
   assert.deepEqual(hits.sort(), ['server/app.js', 'server/realtime/adminRealtime.js', 'src/api/realtime.js'])
+})
+
+test('a hidden tab holds no socket (no server session checks), and showing it reconnects and refetches', async () => {
+  const page = { ...network(), visibilityState: 'visible' }
+  const calls = { refresh: 0 }
+  const realtime = createAdminRealtime({
+    url: 'ws://admin.test/api/v1/admin/realtime', onInvalidate: async () => { calls.refresh += 1 },
+    WebSocketImpl: FakeSocket, network: network(), page, random: () => 1,
+  })
+  realtime.start(); mock.timers.tick(0)
+  sockets[0].open(); await flush()
+  assert.equal(calls.refresh, 1)
+  page.visibilityState = 'hidden'; page.fire('visibilitychange')
+  assert.equal(sockets[0].closedWith, 1000, 'hiding closes the socket')
+  mock.timers.tick(120_000)
+  assert.equal(sockets.length, 1, 'nothing reconnects while hidden')
+  page.visibilityState = 'visible'; page.fire('visibilitychange')
+  mock.timers.tick(0)
+  assert.equal(live().length, 1, 'showing the tab opens one new socket')
+  sockets[1].open(); await flush()
+  assert.equal(calls.refresh, 2, 'the reconnect refetches what was missed while hidden')
+  realtime.stop()
+  assert.equal(page.listeners.size, 0)
 })
