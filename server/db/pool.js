@@ -6,7 +6,9 @@ export function createPool(config, logger = console) {
   const pool = new Pool({
     connectionString: config.databaseUrl,
     max: config.pgPoolMax,
-    idleTimeoutMillis: 30_000,
+    // A new TLS connection to Neon costs ~5 round trips. Neon suspends only after 5 minutes without
+    // queries (idle connections do not count) and closes connections then, so close ours just before.
+    idleTimeoutMillis: 240_000,
     connectionTimeoutMillis: 5_000,
     application_name: 'special-finds-api',
   })

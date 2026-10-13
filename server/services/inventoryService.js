@@ -65,8 +65,8 @@ export function createInventoryService({ db, baseUrl = '/media' }) {
     },
 
     async movements(variantId, page) {
-      if (!await findInventoryRow(db, variantId)) throw notFound()
-      const { rows, total } = await findMovements(db, variantId, page)
+      const [row, { rows, total }] = await Promise.all([findInventoryRow(db, variantId), findMovements(db, variantId, page)])
+      if (!row) throw notFound()
       return { items: rows.map(movementDto), pagination: { ...page, total, pages: Math.max(1, Math.ceil(total / page.pageSize)) } }
     },
 

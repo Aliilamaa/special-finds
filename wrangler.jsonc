@@ -20,7 +20,10 @@
       "class_name": "BackendContainer",
       "image": "./Dockerfile",
       "max_instances": 1,
-      "instance_type": "basic"
+      "instance_type": "basic",
+      "constraints": {
+        "regions": ["EEUR"]
+      }
     }
   ],
   "durable_objects": {
@@ -68,7 +71,10 @@
           "class_name": "BackendContainer",
           "image": "./Dockerfile",
           "max_instances": 1,
-          "instance_type": "basic"
+          "instance_type": "basic",
+          "constraints": {
+            "regions": ["EEUR"]
+          }
         }
       ],
       "durable_objects": {

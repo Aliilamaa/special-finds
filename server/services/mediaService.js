@@ -12,6 +12,9 @@ const FORMATS = Object.freeze({
   webp: { extension: 'webp', contentType: 'image/webp' },
 })
 const MAX_INPUT_PIXELS = 40_000_000
+// Longest stored edge: the PDP gallery is at most 448 CSS px wide (4:5), so 1600 covers ~3x screens.
+// Phone originals (4000 px+) would otherwise reach every product card and Admin thumbnail as-is.
+export const MAX_IMAGE_EDGE = 1600
 
 function invalidImage(message = 'Upload a valid JPEG, PNG, or WebP image.') {
   return new HttpError(415, 'unsupported_media_type', message)
@@ -42,6 +45,7 @@ async function processImage(source) {
   if ((metadata.pages ?? 1) !== 1) throw invalidImage('Animated or multi-page images are not supported.')
 
   let pipeline = sharp(source, { limitInputPixels: MAX_INPUT_PIXELS }).rotate()
+    .resize({ width: MAX_IMAGE_EDGE, height: MAX_IMAGE_EDGE, fit: 'inside', withoutEnlargement: true })
   if (metadata.format === 'jpeg') pipeline = pipeline.jpeg({ quality: 88, mozjpeg: true })
   if (metadata.format === 'png') pipeline = pipeline.png({ compressionLevel: 9, adaptiveFiltering: true })
   if (metadata.format === 'webp') pipeline = pipeline.webp({ quality: 88, effort: 4 })

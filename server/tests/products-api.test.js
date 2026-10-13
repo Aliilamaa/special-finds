@@ -438,3 +438,44 @@ test('list pagination, search, filters, counts, and lifecycle/delete are server-
   assert.equal((await request('DELETE', `/api/v1/admin/products/${two.id}`)).status, 204)
   assert.equal((await request('GET', `/api/v1/admin/products/${two.id}`)).status, 404)
 })
+
+test('a Product save costs the same number of queries for 4 or 16 Variants (no per-row round trips)', async () => {
+  const { createProductService } = await import('../services/productService.js')
+  const { validateProduct } = await import('../validation/products.js')
+  let queries = 0
+  const counted = (target) => new Proxy(target, { get(inner, key) {
+    if (key === 'query') return (...args) => { queries += 1; return inner.query(...args) }
+    if (key === 'connect') return async () => counted(await inner.connect())
+    const value = inner[key]
+    return typeof value === 'function' ? value.bind(inner) : value
+  } })
+  const service = createProductService({ db: counted(pool), baseUrl: '/media', storage })
+  const grid = (size, prefix, media) => {
+    const option = (key, name, position) => ({ id: null, key, name, position, isActive: true, values: Array.from({ length: size }, (_, i) => ({ id: null, key: `${key}${i}`, label: `${name} ${i}`, position: i + 1, isActive: true, priceAdjustmentCents: 0 })) })
+    const variants = Array.from({ length: size * size }, (_, i) => ({ id: null, key: `v${i}`, valueKeys: [`c${Math.floor(i / size)}`, `s${i % size}`], sku: `${prefix}-${i}`, priceOverrideCents: null, salePriceOverrideCents: null, onHand: 3, threshold: null, mediaKey: 'm1', isActive: true }))
+    return simple({ name: `Grid ${prefix}`, productSku: prefix, basePriceCents: 5000, media, options: [option('c', 'Color', 1), option('s', 'Size', 2)], variants })
+  }
+  const edit = (dto) => simple({
+    name: dto.name, productSku: dto.productSku, basePriceCents: dto.basePriceCents,
+    media: dto.media.map((m) => ({ id: m.id, key: m.key, mediaId: m.mediaId, position: m.position, isActive: m.isActive, description: null })),
+    options: dto.options.map((o) => ({ id: o.id, key: o.key, name: o.name, position: o.position, isActive: o.isActive, values: o.values.map((v) => ({ id: v.id, key: v.key, label: v.label, position: v.position, isActive: v.isActive, priceAdjustmentCents: v.priceAdjustmentCents })) })),
+    variants: dto.variants.map((v) => ({ id: v.id, key: v.key, valueKeys: v.valueIds.map((id) => `value:${id}`), sku: v.sku, priceOverrideCents: null, salePriceOverrideCents: null, onHand: v.onHand, expectedOnHand: v.onHand, mediaKey: v.media?.key ?? null, isActive: v.isActive })),
+  })
+  const cost = async (prefix, size) => {
+    const draft = await createDraft()
+    const media = [{ id: null, key: 'm1', mediaId: (await upload()).id, position: 1, isActive: true, description: null }]
+    queries = 0
+    const created = await service.update(draft.id, validateProduct(grid(size, prefix, media)), adminId)
+    const creating = queries
+    queries = 0
+    const edited = await service.update(draft.id, validateProduct(edit(created)), adminId)
+    assert.equal(edited.variants.filter(({ isActive }) => isActive).length, size * size)
+    return { creating, editing: queries }
+  }
+  const small = await cost('GRID-A', 2)
+  const large = await cost('GRID-B', 4)
+  assert.equal(large.editing, small.editing, `edit: ${small.editing} vs ${large.editing} queries`)
+  assert.ok(large.editing <= 35, `edit queries: ${large.editing}`)
+  // Creating inserts each new Option Value row by row (ids are needed); Variants, mappings and stock history are one statement each.
+  assert.equal(large.creating - small.creating, 4, `create: ${small.creating} vs ${large.creating} queries`)
+})

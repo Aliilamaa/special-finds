@@ -552,3 +552,47 @@ test('Order snapshots, status history and finance ledger reject direct mutation'
   assert.equal((await one('SELECT product_name FROM order_items WHERE order_id=$1', [orderId])).product_name, 'Rose Bag')
   assert.equal((await one('SELECT amount_cents FROM payment_transactions WHERE order_id=$1', [orderId])).amount_cents, 4500)
 })
+
+test('the notification list keeps every unread entry plus the 50 newest, so it never grows with history', async () => {
+  for (let index = 0; index < 60; index += 1) {
+    const order = await one(
+      `INSERT INTO orders (tracking_id,checkout_key,status,customer_name,customer_email,customer_phone,delivery_zone,delivery_area,delivery_address,subtotal_cents,delivery_fee_cents,total_cents,placed_at)
+       VALUES ($1,$2,'pending_confirmation','Customer','c@example.com','+96170123456','inside_beirut','Hamra','Street',1000,0,1000,now()) RETURNING id`,
+      [`SF-${'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[index % 32]}${'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.floor(index / 32)]}AAAA`, crypto.randomUUID()],
+    )
+    // The 5 oldest stay unread; everything newer is read.
+    await pool.query("INSERT INTO admin_notifications(order_id,created_at,read_at) VALUES($1, now() - ($2::int * interval '1 minute'), CASE WHEN $2::int > 55 THEN NULL ELSE now() END)", [order.id, 60 - index])
+  }
+  const { items, unreadCount } = await (await admin('GET', '/notifications')).json()
+  assert.equal(items.length, 55, '50 newest read + the 5 older unread')
+  assert.equal(unreadCount, 5)
+  assert.equal(items.filter(({ unread }) => unread).length, 5)
+})
+
+test('Today, period filters and revenue days are Beirut days even in a GMT session (Neon runs in GMT)', async () => {
+  const { default: pg } = await import('pg')
+  const { createOrderService } = await import('../services/orderService.js')
+  const gmt = new pg.Pool({ connectionString: config.databaseUrl, options: '-c TimeZone=GMT' })
+  try {
+    assert.equal((await gmt.query('SHOW TimeZone')).rows[0].TimeZone, 'GMT')
+    // 00:30 in Beirut is still the previous day in GMT.
+    const earlyToday = "(((now() AT TIME ZONE 'Asia/Beirut')::date)::timestamp + interval '30 minutes') AT TIME ZONE 'Asia/Beirut'"
+    const order = await one(
+      `INSERT INTO orders (tracking_id,checkout_key,status,payment_status,payment_method,customer_name,customer_email,customer_phone,delivery_zone,delivery_area,delivery_address,subtotal_cents,delivery_fee_cents,total_cents,placed_at)
+       VALUES ('SF-TZTEST',$1,'out_for_delivery','paid','cod','Night Owl','owl@example.com','+96170123456','inside_beirut','Hamra','Street',1000,0,1000,${earlyToday}) RETURNING id`,
+      [crypto.randomUUID()],
+    )
+    await pool.query(`INSERT INTO payment_transactions(order_id,kind,method,amount_cents,admin_id,occurred_at) VALUES ($1,'payment','cod',1000,$2,${earlyToday})`, [order.id, adminId])
+    const service = createOrderService({ db: gmt })
+    const today = await service.list({ page: 1, pageSize: 10, search: '', status: '', payment: '', period: '1' })
+    assert.deepEqual(today.items.map(({ id }) => id), [String(order.id)])
+    const ledger = await service.transactions({ page: 1, pageSize: 10, search: '', period: '1', status: '' })
+    assert.equal(ledger.items.length, 1)
+    const revenue = await service.revenue({ days: 7 })
+    assert.equal(revenue.series.at(-1).value, 1000, "a 00:30 Beirut payment is on today's bar")
+    assert.equal(revenue.current.revenueCents, 1000)
+    assert.equal(revenue.previous.revenueCents, 0)
+  } finally {
+    await gmt.end()
+  }
+})

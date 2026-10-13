@@ -1,3 +1,8 @@
+// The store keeps Beirut days. Neon sessions run in GMT (local PostgreSQL may not), so day boundaries are
+// explicit: STORE_TODAY is today's Beirut date and dayStart(date) that date's Beirut midnight as a timestamptz.
+const STORE_TODAY = "(now() AT TIME ZONE 'Asia/Beirut')::date"
+const dayStart = (date) => `((${date})::timestamp AT TIME ZONE 'Asia/Beirut')`
+
 const ORDER_COLUMNS = `customer_order.id, customer_order.number, customer_order.tracking_id,
   customer_order.checkout_key, customer_order.status, customer_order.payment_status,
   customer_order.payment_method, customer_order.customer_name, customer_order.customer_email,
@@ -159,7 +164,7 @@ export async function findOrders(db, filters) {
   else if (filters.status) where.push(`customer_order.status=${add(filters.status)}`)
   if (filters.payment === 'unpaid') where.push("customer_order.payment_status='unpaid'")
   else if (filters.payment) where.push(`customer_order.payment_status='paid' AND customer_order.payment_method=${add(filters.payment)}`)
-  if (filters.period !== 'all') where.push(`customer_order.placed_at >= current_date - (${add(Number(filters.period))}::int - 1) * interval '1 day'`)
+  if (filters.period !== 'all') where.push(`customer_order.placed_at >= ${dayStart(`${STORE_TODAY} - (${add(Number(filters.period))}::int - 1)`)}`)
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : ''
   const filterValues = [...values]
   const limit = add(filters.pageSize)
@@ -237,7 +242,7 @@ export async function findTransactions(db, filters) {
   const add = (value) => { values.push(value); return `$${values.length}` }
   const where = []
   if (filters.status) where.push(`ledger.kind=${add(filters.status === 'paid' ? 'payment' : 'reversal')}`)
-  if (filters.period !== 'all') where.push(`ledger.occurred_at >= current_date - (${add(Number(filters.period))}::int - 1) * interval '1 day'`)
+  if (filters.period !== 'all') where.push(`ledger.occurred_at >= ${dayStart(`${STORE_TODAY} - (${add(Number(filters.period))}::int - 1)`)}`)
   if (filters.search) {
     const compact = filters.search.toLowerCase().replace(/\W/g, '')
     const number = filters.search.match(/^#?0*(\d+)$/)?.[1]
@@ -245,76 +250,70 @@ export async function findTransactions(db, filters) {
     else where.push(`lower(concat('tr',ledger.id::text)) LIKE ${add(`%${compact.replace(/[\\%_]/g, '\\$&')}%`)}`)
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : ''
-  const total = (await db.query(`SELECT count(*)::int AS count FROM payment_transactions ledger JOIN orders customer_order ON customer_order.id=ledger.order_id ${clause}`, values)).rows[0].count
-  const rows = (await db.query(
+  const filterValues = [...values]
+  const [count, page, sums] = await Promise.all([db.query(`SELECT count(*)::int AS count FROM payment_transactions ledger JOIN orders customer_order ON customer_order.id=ledger.order_id ${clause}`, filterValues), db.query(
     `SELECT ledger.*,customer_order.number AS order_number
      FROM payment_transactions ledger JOIN orders customer_order ON customer_order.id=ledger.order_id
      ${clause} ORDER BY ledger.occurred_at DESC,ledger.id DESC
      LIMIT ${add(filters.pageSize)} OFFSET ${add((filters.page - 1) * filters.pageSize)}`, values,
-  )).rows
-  const totals = (await db.query(
+  ), db.query(
     `SELECT COALESCE(sum(amount_cents) FILTER(WHERE kind='payment'),0)::bigint AS paid,
             COALESCE(sum(-amount_cents) FILTER(WHERE kind='reversal'),0)::bigint AS reversed
      FROM payment_transactions`,
-  )).rows[0]
-  return { rows, total, totals }
+  )])
+  return { rows: page.rows, total: count.rows[0].count, totals: sums.rows[0] }
 }
 
 export async function revenueFacts(db, days) {
-  const rangeSql = `occurred_at >= current_date - ($1::int - 1) * interval '1 day' AND occurred_at < current_date + interval '1 day'`
-  const previousSql = `occurred_at >= current_date - ($1::int * 2 - 1) * interval '1 day' AND occurred_at < current_date - ($1::int - 1) * interval '1 day'`
+  const rangeSql = `occurred_at >= ${dayStart(`${STORE_TODAY} - ($1::int - 1)`)} AND occurred_at < ${dayStart(`${STORE_TODAY} + 1`)}`
+  const previousSql = `occurred_at >= ${dayStart(`${STORE_TODAY} - ($1::int * 2 - 1)`)} AND occurred_at < ${dayStart(`${STORE_TODAY} - ($1::int - 1)`)}`
   const totals = async (clause) => (await db.query(
     `SELECT COALESCE(sum(amount_cents),0)::bigint AS revenue,
             count(DISTINCT order_id) FILTER(WHERE kind='payment')::int AS paid_orders,
             COALESCE(sum(-amount_cents) FILTER(WHERE kind='reversal'),0)::bigint AS reversed
      FROM payment_transactions WHERE ${clause}`, [days],
   )).rows[0]
-  const current = await totals(rangeSql)
-  const previous = await totals(previousSql)
-  const series = (await db.query(
+  // Six independent reads at once: one round trip, not six.
+  const [current, previous, series, payments, orderCounts, top] = await Promise.all([totals(rangeSql), totals(previousSql), db.query(
     `WITH days AS (
-       SELECT generate_series(current_date-($1::int-1),current_date,interval '1 day')::date AS day
+       SELECT generate_series(${STORE_TODAY}-($1::int-1),${STORE_TODAY},interval '1 day')::date AS day
      ) SELECT to_char(days.day,'YYYY-MM-DD') AS day,COALESCE(sum(transaction.amount_cents),0)::bigint AS value
-     FROM days LEFT JOIN payment_transactions transaction ON transaction.occurred_at::date=days.day
+     FROM days LEFT JOIN payment_transactions transaction ON (transaction.occurred_at AT TIME ZONE 'Asia/Beirut')::date=days.day
      GROUP BY days.day ORDER BY days.day`, [days],
-  )).rows
-  const payments = (await db.query(
+  ).then(({ rows }) => rows), db.query(
     `SELECT COALESCE(sum(amount_cents) FILTER(WHERE kind='payment' AND method='cod' AND ${rangeSql}),0)::bigint AS cod,
             COALESCE(sum(amount_cents) FILTER(WHERE kind='payment' AND method='whish' AND ${rangeSql}),0)::bigint AS whish,
             COALESCE(sum(-amount_cents) FILTER(WHERE kind='reversal' AND ${rangeSql}),0)::bigint AS reversed
      FROM payment_transactions`, [days],
-  )).rows[0]
-  const orderCounts = (await db.query(
+  ).then(({ rows }) => rows[0]), db.query(
     `SELECT count(*) FILTER(WHERE status='confirmed' AND payment_status='unpaid')::int AS unpaid,
-            count(*) FILTER(WHERE status='cancelled' AND placed_at >= current_date-($1::int-1)*interval '1 day')::int AS cancelled
+            count(*) FILTER(WHERE status='cancelled' AND placed_at >= ${dayStart(`${STORE_TODAY}-($1::int-1)`)})::int AS cancelled
      FROM orders`, [days],
-  )).rows[0]
-  const top = (await db.query(
+  ).then(({ rows }) => rows[0]), db.query(
     `SELECT item.product_id,item.product_name,item.image_alt,media.storage_key AS image_key,
             sum(item.quantity)::int AS sold,sum(item.line_total_cents)::bigint AS revenue
      FROM order_items item JOIN payment_transactions payment ON payment.order_id=item.order_id AND payment.kind='payment'
      LEFT JOIN payment_transactions reversal ON reversal.order_id=item.order_id AND reversal.kind='reversal'
      LEFT JOIN media_files media ON media.id=item.image_file_id
-     WHERE payment.occurred_at >= current_date-($1::int-1)*interval '1 day' AND reversal.id IS NULL
+     WHERE payment.occurred_at >= ${dayStart(`${STORE_TODAY}-($1::int-1)`)} AND reversal.id IS NULL
      GROUP BY item.product_id,item.product_name,item.image_alt,media.storage_key
      ORDER BY revenue DESC,item.product_id LIMIT 6`, [days],
-  )).rows
+  ).then(({ rows }) => rows)])
   return { current, previous, series, payments: { ...payments, ...orderCounts }, top }
 }
 
 export async function overviewFacts(db) {
-  const counts = (await db.query(
+  const [counts, recent] = await Promise.all([db.query(
     `SELECT count(*) FILTER(WHERE status='pending_confirmation')::int AS pending,
             count(*) FILTER(WHERE status='confirmed')::int AS confirmed FROM orders`,
-  )).rows[0]
-  const recent = (await db.query(
+  ).then(({ rows }) => rows[0]), db.query(
     `SELECT ${ORDER_COLUMNS},(SELECT COALESCE(sum(quantity),0)::int FROM order_items WHERE order_id=customer_order.id) AS item_count,
             payment.occurred_at AS paid_at,reversal.occurred_at AS reversed_at
      FROM orders customer_order
      LEFT JOIN payment_transactions payment ON payment.order_id=customer_order.id AND payment.kind='payment'
      LEFT JOIN payment_transactions reversal ON reversal.order_id=customer_order.id AND reversal.kind='reversal'
      ORDER BY customer_order.placed_at DESC,customer_order.id DESC LIMIT 5`,
-  )).rows
+  ).then(({ rows }) => rows)])
   return { counts, recent }
 }
 
@@ -324,6 +323,10 @@ export async function findNotifications(db) {
             customer_order.number,customer_order.customer_name,customer_order.total_cents,
             (SELECT COALESCE(sum(quantity),0)::int FROM order_items WHERE order_id=customer_order.id) AS item_count
      FROM admin_notifications notification JOIN orders customer_order ON customer_order.id=notification.order_id
+     -- Every unread one (the bell counts them all) and the 50 newest: the drawer never grows with order history.
+     WHERE notification.read_at IS NULL OR notification.id IN (
+       SELECT id FROM admin_notifications ORDER BY created_at DESC,id DESC LIMIT 50
+     )
      ORDER BY notification.created_at DESC,notification.id DESC`,
   )).rows
 }

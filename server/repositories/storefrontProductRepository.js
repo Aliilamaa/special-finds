@@ -54,27 +54,30 @@ export async function findPublicProductRowsBySlug(db, slug) {
   return rows[0] ?? null
 }
 
+// One statement (one round trip, one snapshot): each fact list comes back as a JSON array in its
+// original order. JSON makes bigint ids numbers; every caller already reads them through String()/Number().
+const factList = (select, order) => `(SELECT COALESCE(json_agg(fact ORDER BY ${order}), '[]'::json) FROM (${select}) fact)`
+
+const FACTS = `SELECT
+  ${factList(`SELECT association.id,association.product_id,association.alt_text,association.position,media.storage_key
+    FROM product_media association JOIN media_files media ON media.id=association.media_file_id
+    WHERE association.product_id=ANY($1::bigint[]) AND association.archived_at IS NULL`, 'fact.product_id,fact.position,fact.id')} AS media,
+  ${factList(`SELECT id,product_id,name,position FROM product_options WHERE product_id=ANY($1::bigint[]) AND is_active`, 'fact.product_id,fact.position,fact.id')} AS options,
+  ${factList(`SELECT value.id,option.product_id,value.option_id,value.label,value.position,value.price_adjustment_cents,option.position AS option_position
+    FROM product_option_values value JOIN product_options option ON option.id=value.option_id
+    WHERE option.product_id=ANY($1::bigint[]) AND option.is_active AND value.is_active`, 'fact.product_id,fact.option_position,fact.option_id,fact.position,fact.id')} AS values,
+  ${factList(`SELECT variant.id,variant.product_id,variant.price_cents,variant.sale_price_cents,variant.media_id,
+           variant.low_stock_threshold,stock.available
+    FROM product_variants variant JOIN variant_stock stock ON stock.variant_id=variant.id
+    WHERE variant.product_id=ANY($1::bigint[]) AND variant.is_active`, 'fact.product_id,fact.id')} AS variants,
+  ${factList(`SELECT mapping.variant_id,mapping.option_id,mapping.option_value_id,option.position AS option_position
+    FROM variant_option_values mapping
+    JOIN product_variants variant ON variant.id=mapping.variant_id
+    JOIN product_options option ON option.id=mapping.option_id AND option.is_active
+    JOIN product_option_values value ON value.id=mapping.option_value_id AND value.is_active
+    WHERE variant.product_id=ANY($1::bigint[]) AND variant.is_active`, 'fact.variant_id,fact.option_position,fact.option_id')} AS mappings`
+
 export async function findPublicProductFacts(db, productIds) {
   if (!productIds.length) return { media: [], options: [], values: [], variants: [], mappings: [] }
-  const media = await db.query(`SELECT association.id,association.product_id,association.alt_text,association.position,media.storage_key
-      FROM product_media association JOIN media_files media ON media.id=association.media_file_id
-      WHERE association.product_id=ANY($1::bigint[]) AND association.archived_at IS NULL
-      ORDER BY association.product_id,association.position,association.id`, [productIds])
-  const options = await db.query(`SELECT id,product_id,name,position FROM product_options WHERE product_id=ANY($1::bigint[]) AND is_active ORDER BY product_id,position,id`, [productIds])
-  const values = await db.query(`SELECT value.id,option.product_id,value.option_id,value.label,value.position,value.price_adjustment_cents
-      FROM product_option_values value JOIN product_options option ON option.id=value.option_id
-      WHERE option.product_id=ANY($1::bigint[]) AND option.is_active AND value.is_active
-      ORDER BY option.product_id,option.position,option.id,value.position,value.id`, [productIds])
-  const variants = await db.query(`SELECT variant.id,variant.product_id,variant.price_cents,variant.sale_price_cents,variant.media_id,
-                    variant.low_stock_threshold,stock.available
-      FROM product_variants variant JOIN variant_stock stock ON stock.variant_id=variant.id
-      WHERE variant.product_id=ANY($1::bigint[]) AND variant.is_active ORDER BY variant.product_id,variant.id`, [productIds])
-  const mappings = await db.query(`SELECT mapping.variant_id,mapping.option_id,mapping.option_value_id
-      FROM variant_option_values mapping
-      JOIN product_variants variant ON variant.id=mapping.variant_id
-      JOIN product_options option ON option.id=mapping.option_id AND option.is_active
-      JOIN product_option_values value ON value.id=mapping.option_value_id AND value.is_active
-      WHERE variant.product_id=ANY($1::bigint[]) AND variant.is_active
-      ORDER BY mapping.variant_id,option.position,option.id`, [productIds])
-  return { media:media.rows, options:options.rows, values:values.rows, variants:variants.rows, mappings:mappings.rows }
+  return (await db.query(FACTS, [productIds])).rows[0]
 }

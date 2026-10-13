@@ -186,6 +186,8 @@ test('Wrangler config is non-secret, route-free, single-instance, and SPA-safe',
   assert.equal('routes' in config, false)
   assert.equal(config.containers[0].max_instances, 1)
   assert.equal(config.containers[0].image, './Dockerfile')
+  // Unconstrained, staging started in Newark (~85 ms per query to Neon Frankfurt); EEUR measured Berlin (~13 ms).
+  assert.deepEqual(config.containers[0].constraints, { regions: ['EEUR'] })
   assert.equal(config.assets.not_found_handling, 'single-page-application')
   assert.deepEqual(config.assets.run_worker_first, ['/api', '/api/*', '/media', '/media/*'])
   assert.equal(config.vars.NODE_ENV, 'production')

@@ -543,11 +543,14 @@ test('saved public settings and content survive a fresh backend app instance', a
   }
 })
 
-test('public DTO reads settings and content from one repeatable-read snapshot', async () => {
+test('public DTO issues its four independent reads at once (one round trip), with no transaction', async () => {
   const queries = []
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
   const client = {
     async query(sql) {
       queries.push(sql.replace(/\s+/g, ' ').trim())
+      await gate
       if (sql.includes('FROM store_settings')) {
         return {
           rows: [{
@@ -568,18 +571,20 @@ test('public DTO reads settings and content from one repeatable-read snapshot', 
       queries.push('RELEASE')
     },
   }
-  const dto = await createStorefrontService({ async connect() { return client } }).get()
+  const pending = createStorefrontService(client).get()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(queries.length, 4, 'all four reads are in flight before any answers')
+  release()
+  const dto = await pending
   assert.equal(dto.settings.supportEmail, 'support@example.com')
   assert.equal(dto.settings.orderNotificationEmail, undefined)
-  assert.deepEqual(queries.slice(0, 4), [
-    'BEGIN',
-    'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY',
+  assert.deepEqual(queries.slice(0, 2), [
     'SELECT support_email, business_phone, instagram_url, order_notification_email, free_delivery, delivery_fee_inside_cents, delivery_fee_outside_cents, updated_at FROM store_settings WHERE id = 1',
     'SELECT DISTINCT ON (section) section, version, is_enabled, title, body, published_at FROM content_versions ORDER BY section, version DESC',
   ])
-  assert.match(queries[4], /^SELECT category\.id, category\.parent_id/)
-  assert.match(queries[5], /^SELECT brand\.id, brand\.name/)
-  assert.deepEqual(queries.slice(6), ['COMMIT', 'RELEASE'])
+  assert.match(queries[2], /^SELECT category\.id, category\.parent_id/)
+  assert.match(queries[3], /^SELECT brand\.id, brand\.name/)
+  assert.equal(queries.some((sql) => /BEGIN|COMMIT|SET TRANSACTION/.test(sql)), false)
 })
 
 test('public database failures return only the safe error envelope', async () => {

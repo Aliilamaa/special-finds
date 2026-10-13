@@ -50,7 +50,11 @@ export async function findInventory(db, filters) {
   const status = filters.status === 'alerts'
     ? "row.stock_state <> 'in_stock'"
     : filters.status ? `row.stock_state = ${add(filters.status)}` : 'true'
-  const counts = (await db.query(
+  const countValues = [...values]
+  // Low stock leads the alerts (still sellable, worth restocking first).
+  const order = filters.status === 'alerts' ? "CASE row.stock_state WHEN 'low_stock' THEN 0 ELSE 1 END, " : ''
+  // The counts and the page are independent: one round trip, not two.
+  const [counts, rows] = await Promise.all([db.query(
     `WITH row AS (${ROWS}) SELECT
        count(*)::int AS all_rows,
        count(*) FILTER (WHERE row.stock_state = 'in_stock')::int AS in_stock,
@@ -58,16 +62,13 @@ export async function findInventory(db, filters) {
        count(*) FILTER (WHERE row.stock_state = 'out_of_stock')::int AS out_of_stock,
        count(*) FILTER (WHERE ${status})::int AS total
      FROM row ${scoped}`,
-    values,
-  )).rows[0]
-  // Low stock leads the alerts (still sellable, worth restocking first).
-  const order = filters.status === 'alerts' ? "CASE row.stock_state WHEN 'low_stock' THEN 0 ELSE 1 END, " : ''
-  const rows = (await db.query(
+    countValues,
+  ).then((result) => result.rows[0]), db.query(
     `WITH row AS (${ROWS}) SELECT row.* FROM row ${scoped ? `${scoped} AND` : 'WHERE'} ${status}
      ORDER BY ${order}row.product_created_at DESC, row.product_id DESC, row.variant_id
      LIMIT ${add(filters.pageSize)} OFFSET ${add((filters.page - 1) * filters.pageSize)}`,
     values,
-  )).rows
+  ).then((result) => result.rows)])
   return { rows, counts }
 }
 
@@ -116,8 +117,7 @@ export async function insertStockMovement(db, { variantId, change, after, reason
 }
 
 export async function findMovements(db, variantId, { page, pageSize }) {
-  const total = (await db.query('SELECT count(*)::int AS count FROM stock_movements WHERE variant_id = $1', [variantId])).rows[0].count
-  const rows = (await db.query(
+  const [total, rows] = await Promise.all([db.query('SELECT count(*)::int AS count FROM stock_movements WHERE variant_id = $1', [variantId]).then((result) => result.rows[0].count), db.query(
     `SELECT movement.id, movement.quantity_change, movement.stock_after, movement.reason, movement.source, movement.note, movement.created_at,
             admin.name AS admin_name, customer_order.number AS order_number
      FROM stock_movements movement
@@ -127,6 +127,6 @@ export async function findMovements(db, variantId, { page, pageSize }) {
      ORDER BY movement.created_at DESC, movement.id DESC
      LIMIT $2 OFFSET $3`,
     [variantId, pageSize, (page - 1) * pageSize],
-  )).rows
+  ).then((result) => result.rows)])
   return { rows, total }
 }

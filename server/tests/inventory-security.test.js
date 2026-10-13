@@ -252,7 +252,7 @@ test('rollback: a failure writing the movement or the stock leaves no partial st
     },
   })
   // Inventory: its stock UPDATE, then its movement INSERT. Editor: its variant UPDATE (stock included), then the movement.
-  for (const [pattern, surfaces] of [[/INSERT INTO stock_movements/, ['inventory', 'editor']], [/UPDATE product_variants SET stock/, ['inventory']], [/UPDATE product_variants SET combination_key/, ['editor']]]) {
+  for (const [pattern, surfaces] of [[/INSERT INTO stock_movements/, ['inventory', 'editor']], [/UPDATE product_variants SET stock/, ['inventory']], [/UPDATE product_variants variant\s+SET combination_key/, ['editor']]]) {
     const broken = await listen(createApp({ db: failing(pattern), config, logger: silent }))
     try {
       const base = `http://127.0.0.1:${broken.address().port}`

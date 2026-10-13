@@ -7,7 +7,6 @@ import {
   productListFacts,
   productOrderCount,
 } from '../repositories/productRepository.js'
-import { insertStockMovement } from '../repositories/inventoryRepository.js'
 import { HttpError } from '../utils/http-error.js'
 import { availableQuantity, needsBelowReservedAcknowledgement, stockMovement, stockState, variantPrice } from '../domain/product.js'
 
@@ -120,32 +119,49 @@ async function normalizeKd(db, productId, enabled, requested) {
   const rows = (await db.query('SELECT id, kd_position FROM products WHERE kd_position IS NOT NULL ORDER BY kd_position, id FOR UPDATE')).rows
   const ids = rows.map(({ id }) => String(id)).filter((id) => id !== String(productId))
   if (enabled) ids.splice(Math.min(requested - 1, ids.length), 0, String(productId))
+  // Already this order at positions 1..n (most saves never touch KD): nothing to write.
+  if (ids.length === rows.length && ids.every((id, index) => id === String(rows[index].id) && rows[index].kd_position === index + 1)) return
   await db.query('UPDATE products SET kd_position = NULL WHERE id = ANY($1::bigint[])', [[String(productId), ...ids]])
-  for (const [index, id] of ids.entries()) await db.query('UPDATE products SET kd_position = $2 WHERE id = $1', [id, index + 1])
+  // kd_position's unique constraint is deferred, so the whole order is written in one statement.
+  await db.query('UPDATE products SET kd_position = ordered.position FROM unnest($1::bigint[]) WITH ORDINALITY AS ordered(id, position) WHERE products.id = ordered.id', [ids])
 }
 
+// Product saves write each kind of row in one statement (unnest), never one round trip per row:
+// the database is a network hop away, so a 64-Variant Product used to cost hundreds of round trips.
 async function reconcileMedia(db, productId, items) {
   if (new Set(items.map(({ key }) => key)).size !== items.length) throw invalid({ media: 'Media keys must be unique.' })
   if (new Set(items.map(({ mediaId }) => mediaId)).size !== items.length) throw invalid({ media: 'Each uploaded image may be associated once.' })
   if (items.filter(({ isActive }) => isActive).length > 8) throw invalid({ media: 'A Product may have at most 8 active images.' })
   const existing = (await db.query('SELECT id, media_file_id FROM product_media WHERE product_id = $1 FOR UPDATE', [productId])).rows
   const existingIds = new Set(existing.map(({ id }) => String(id)))
-  const keyToId = new Map()
-  const kept = []
-  for (const item of items) {
-    if (item.id && !existingIds.has(item.id)) throw invalid({ media: 'Product Media does not belong to this Product.' })
-    let associationId = item.id
-    if (associationId) {
-      await db.query(`UPDATE product_media SET media_file_id = $3, alt_text = $4, position = $5, archived_at = CASE WHEN $6 THEN NULL ELSE COALESCE(archived_at, now()) END WHERE product_id = $1 AND id = $2`, [productId, associationId, item.mediaId, item.description, item.position, item.isActive])
-    } else {
-      const media = await db.query("SELECT id FROM media_files WHERE id = $1 AND content_type IN ('image/jpeg','image/png','image/webp')", [item.mediaId])
-      if (!media.rowCount) throw invalid({ media: 'Choose an uploaded JPEG, PNG, or WebP image.' })
-      associationId = String((await db.query(`INSERT INTO product_media (product_id, media_file_id, alt_text, position, archived_at) VALUES ($1,$2,$3,$4,CASE WHEN $5 THEN NULL ELSE now() END) RETURNING id`, [productId, item.mediaId, item.description, item.position, item.isActive])).rows[0].id)
-    }
-    keyToId.set(item.key, associationId)
-    kept.push(associationId)
+  if (items.some((item) => item.id && !existingIds.has(item.id))) throw invalid({ media: 'Product Media does not belong to this Product.' })
+  const saved = items.filter(({ id }) => id)
+  const added = items.filter(({ id }) => !id)
+  const keyToId = new Map(saved.map((item) => [item.key, item.id]))
+  if (saved.length) {
+    await db.query(
+      `UPDATE product_media association
+       SET media_file_id = item.media_file_id, alt_text = item.alt_text, position = item.position,
+           archived_at = CASE WHEN item.is_active THEN NULL ELSE COALESCE(association.archived_at, now()) END
+       FROM unnest($2::bigint[], $3::bigint[], $4::text[], $5::int[], $6::boolean[]) AS item(id, media_file_id, alt_text, position, is_active)
+       WHERE association.product_id = $1 AND association.id = item.id`,
+      [productId, saved.map(({ id }) => id), saved.map(({ mediaId }) => mediaId), saved.map(({ description }) => description), saved.map(({ position }) => position), saved.map(({ isActive }) => isActive)],
+    )
   }
-  await db.query('UPDATE product_media SET archived_at = COALESCE(archived_at, now()) WHERE product_id = $1 AND NOT (id = ANY($2::bigint[]))', [productId, kept])
+  if (added.length) {
+    const images = await db.query("SELECT id FROM media_files WHERE id = ANY($1::bigint[]) AND content_type IN ('image/jpeg','image/png','image/webp')", [added.map(({ mediaId }) => mediaId)])
+    if (images.rowCount !== added.length) throw invalid({ media: 'Choose an uploaded JPEG, PNG, or WebP image.' })
+    const inserted = (await db.query(
+      `INSERT INTO product_media (product_id, media_file_id, alt_text, position, archived_at)
+       SELECT $1, item.media_file_id, item.alt_text, item.position, CASE WHEN item.is_active THEN NULL ELSE now() END
+       FROM unnest($2::bigint[], $3::text[], $4::int[], $5::boolean[]) AS item(media_file_id, alt_text, position, is_active)
+       RETURNING id, media_file_id`,
+      [productId, added.map(({ mediaId }) => mediaId), added.map(({ description }) => description), added.map(({ position }) => position), added.map(({ isActive }) => isActive)],
+    )).rows
+    const byFile = new Map(inserted.map((row) => [String(row.media_file_id), String(row.id)]))
+    for (const item of added) keyToId.set(item.key, byFile.get(String(item.mediaId)))
+  }
+  await db.query('UPDATE product_media SET archived_at = COALESCE(archived_at, now()) WHERE product_id = $1 AND NOT (id = ANY($2::bigint[]))', [productId, [...keyToId.values()]])
   return keyToId
 }
 
@@ -161,19 +177,39 @@ async function reconcileOptions(db, productId, options) {
   for (const option of options) {
     if (option.isActive && !option.values.some(({ isActive }) => isActive)) throw invalid({ options: 'Every active Option needs at least one active Value.' })
     if (option.id && !optionIds.has(option.id)) throw invalid({ options: 'Option does not belong to this Product.' })
-    const optionId = option.id ?? String((await db.query('INSERT INTO product_options (product_id,name,position,is_active) VALUES ($1,$2,$3,$4) RETURNING id', [productId, option.name, option.position, option.isActive])).rows[0].id)
-    if (option.id) await db.query('UPDATE product_options SET name=$3,position=$4,is_active=$5 WHERE product_id=$1 AND id=$2', [productId, optionId, option.name, option.position, option.isActive])
-    keptOptions.push(optionId)
     if (new Set(option.values.map(({ key }) => key)).size !== option.values.length) throw invalid({ options: 'Option Value keys must be unique.' })
+    if (option.values.some((value) => value.id && !valueIds.has(value.id))) throw invalid({ options: 'Option Value does not belong to this Product.' })
+  }
+  // Saved Options and Values change in one statement each; new ones are inserted one by one (their ids are needed).
+  const savedOptions = options.filter(({ id }) => id)
+  if (savedOptions.length) {
+    await db.query(
+      `UPDATE product_options option SET name = item.name, position = item.position, is_active = item.is_active
+       FROM unnest($2::bigint[], $3::text[], $4::int[], $5::boolean[]) AS item(id, name, position, is_active)
+       WHERE option.product_id = $1 AND option.id = item.id`,
+      [productId, savedOptions.map(({ id }) => id), savedOptions.map(({ name }) => name), savedOptions.map(({ position }) => position), savedOptions.map(({ isActive }) => isActive)],
+    )
+  }
+  const optionIdFor = new Map(savedOptions.map((option) => [option, option.id]))
+  for (const option of options.filter(({ id }) => !id)) {
+    optionIdFor.set(option, String((await db.query('INSERT INTO product_options (product_id,name,position,is_active) VALUES ($1,$2,$3,$4) RETURNING id', [productId, option.name, option.position, option.isActive])).rows[0].id))
+  }
+  const savedValues = options.flatMap((option) => option.values.filter(({ id }) => id).map((value) => ({ ...value, optionId: optionIdFor.get(option) })))
+  if (savedValues.length) {
+    const updated = await db.query(
+      `UPDATE product_option_values value
+       SET label = item.label, position = item.position, is_active = item.is_active, price_adjustment_cents = item.price_adjustment_cents
+       FROM unnest($1::bigint[], $2::bigint[], $3::text[], $4::int[], $5::boolean[], $6::int[]) AS item(id, option_id, label, position, is_active, price_adjustment_cents)
+       WHERE value.option_id = item.option_id AND value.id = item.id RETURNING value.id`,
+      [savedValues.map(({ id }) => id), savedValues.map(({ optionId }) => optionId), savedValues.map(({ label }) => label), savedValues.map(({ position }) => position), savedValues.map(({ isActive }) => isActive), savedValues.map(({ priceAdjustmentCents }) => priceAdjustmentCents)],
+    )
+    if (updated.rowCount !== savedValues.length) throw invalid({ options: 'Option Value belongs to another Option.' })
+  }
+  for (const option of options) {
+    const optionId = optionIdFor.get(option)
+    keptOptions.push(optionId)
     for (const value of option.values) {
-      if (value.id && !valueIds.has(value.id)) throw invalid({ options: 'Option Value does not belong to this Product.' })
-      let valueId = value.id
-      if (valueId) {
-        const updated = await db.query('UPDATE product_option_values SET label=$3,position=$4,is_active=$5,price_adjustment_cents=$6 WHERE option_id=$1 AND id=$2 RETURNING id', [optionId, valueId, value.label, value.position, value.isActive, value.priceAdjustmentCents])
-        if (!updated.rowCount) throw invalid({ options: 'Option Value belongs to another Option.' })
-      } else {
-        valueId = String((await db.query('INSERT INTO product_option_values (option_id,label,position,is_active,price_adjustment_cents) VALUES ($1,$2,$3,$4,$5) RETURNING id', [optionId, value.label, value.position, value.isActive, value.priceAdjustmentCents])).rows[0].id)
-      }
+      const valueId = value.id ?? String((await db.query('INSERT INTO product_option_values (option_id,label,position,is_active,price_adjustment_cents) VALUES ($1,$2,$3,$4,$5) RETURNING id', [optionId, value.label, value.position, value.isActive, value.priceAdjustmentCents])).rows[0].id)
       keptValues.push(valueId)
       valueKeyTo.set(value.key, { id: valueId, optionId, active: option.isActive && value.isActive, optionPosition: option.position, valuePosition: value.position })
     }
@@ -210,12 +246,15 @@ async function reconcileVariants(db, productId, variants, valueKeyTo, mediaKeyTo
   })
   if (new Set(resolved.map(({ combination }) => combination)).size !== resolved.length) throw invalid({ variants: 'Variant combinations must be unique.' })
   if (resolved.length !== expected.length || expected.some((key) => !resolved.some(({ combination }) => combination === key))) throw invalid({ variants: 'Every active Option combination must have one active Variant.' })
-  const kept = []
   const inactive = variants.filter(({ isActive }) => !isActive).map((item) => {
     const selected = item.valueKeys.map((key) => valueKeyTo.get(key))
     if (selected.some((value) => !value)) throw invalid({ variants: 'Variant uses an unknown Option Value.' })
     return { ...item, selected, combination: selected.map(({ id }) => id).join('/') }
   })
+  const activeMedia = new Set((await db.query('SELECT id FROM product_media WHERE product_id=$1 AND archived_at IS NULL', [productId])).rows.map(({ id }) => String(id)))
+  // Saved rows by id (a later payload entry for the same row wins, as sequential writes did), new rows in order.
+  const updates = new Map()
+  const inserts = []
   for (const variant of [...resolved, ...inactive]) {
     if (variant.id && !byId.has(variant.id)) throw invalid({ variants: 'Variant does not belong to this Product.' })
     const existing = (variant.id && byId.get(variant.id)) || byCombination.get(variant.combination)
@@ -231,22 +270,57 @@ async function reconcileVariants(db, productId, variants, valueKeyTo, mediaKeyTo
     const threshold = variant.threshold === undefined ? (existing?.low_stock_threshold ?? null) : variant.threshold
     if (existing && needsBelowReservedAcknowledgement(existing.stock, onHand ?? 0, existing.reserved) && !acknowledge) throw conflict('stock_below_reserved', 'On hand stock is below the quantity reserved by orders.', { variants: 'Acknowledge stock below reserved before saving.' })
     const mediaId = variant.mediaKey == null ? null : mediaKeyToId.get(variant.mediaKey)
-    if (variant.mediaKey != null && !mediaId) throw invalid({ variants: 'Variant image must be an active image from this Product.' })
-    const activeMedia = variant.mediaKey == null ? null : await db.query('SELECT id FROM product_media WHERE product_id=$1 AND id=$2 AND archived_at IS NULL', [productId, mediaId])
-    if (variant.mediaKey != null && !activeMedia.rowCount) throw invalid({ variants: 'Variant image must be an active image from this Product.' })
-    let variantId
-    if (existing) {
-      variantId = String(existing.id)
-      await db.query(`UPDATE product_variants SET combination_key=$3,sku=$4,price_cents=$5,sale_price_cents=$6,stock=$7,low_stock_threshold=$8,media_id=$9,is_active=$10 WHERE product_id=$1 AND id=$2`, [productId, variantId, variant.combination, variant.sku, variant.priceOverrideCents, variant.salePriceOverrideCents, onHand, threshold, mediaId, variant.isActive])
-      if (onHand != null && onHand - (existing.stock ?? 0) !== 0) await insertStockMovement(db, { variantId, ...editorMovement(existing.stock, onHand), adminId })
-    } else {
-      variantId = String((await db.query(`INSERT INTO product_variants (product_id,combination_key,sku,price_cents,sale_price_cents,stock,low_stock_threshold,media_id,is_active) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, [productId, variant.combination, variant.sku, variant.priceOverrideCents, variant.salePriceOverrideCents, onHand, threshold, mediaId, variant.isActive])).rows[0].id)
-      // A new variant's entered stock is history too: the same editor correction, from nothing.
-      if (onHand > 0) await insertStockMovement(db, { variantId, ...editorMovement(null, onHand), adminId })
-    }
-    kept.push(variantId)
-    await db.query('DELETE FROM variant_option_values WHERE variant_id=$1', [variantId])
-    for (const value of variant.selected) await db.query('INSERT INTO variant_option_values (product_id,variant_id,option_id,option_value_id) VALUES ($1,$2,$3,$4)', [productId, variantId, value.optionId, value.id])
+    if (variant.mediaKey != null && (!mediaId || !activeMedia.has(String(mediaId)))) throw invalid({ variants: 'Variant image must be an active image from this Product.' })
+    const row = { combination: variant.combination, sku: variant.sku, price: variant.priceOverrideCents, sale: variant.salePriceOverrideCents, onHand, threshold, mediaId, isActive: variant.isActive, selected: variant.selected }
+    if (existing) updates.set(String(existing.id), { ...row, before: existing.stock })
+    else inserts.push(row)
+  }
+  const columns = (rows) => [rows.map((row) => row.combination), rows.map((row) => row.sku), rows.map((row) => row.price), rows.map((row) => row.sale), rows.map((row) => row.onHand), rows.map((row) => row.threshold), rows.map((row) => row.mediaId), rows.map((row) => row.isActive)]
+  const saved = [...updates]
+  if (saved.length) {
+    await db.query(
+      `UPDATE product_variants variant
+       SET combination_key = item.combination_key, sku = item.sku, price_cents = item.price_cents, sale_price_cents = item.sale_price_cents,
+           stock = item.stock, low_stock_threshold = item.low_stock_threshold, media_id = item.media_id, is_active = item.is_active
+       FROM unnest($2::bigint[], $3::text[], $4::text[], $5::int[], $6::int[], $7::int[], $8::int[], $9::bigint[], $10::boolean[])
+         AS item(id, combination_key, sku, price_cents, sale_price_cents, stock, low_stock_threshold, media_id, is_active)
+       WHERE variant.product_id = $1 AND variant.id = item.id`,
+      [productId, saved.map(([id]) => id), ...columns(saved.map(([, row]) => row))],
+    )
+  }
+  const variantIds = new Map(saved.map(([id, row]) => [row, id]))
+  if (inserts.length) {
+    const created = (await db.query(
+      `INSERT INTO product_variants (product_id,combination_key,sku,price_cents,sale_price_cents,stock,low_stock_threshold,media_id,is_active)
+       SELECT $1, item.* FROM unnest($2::text[], $3::text[], $4::int[], $5::int[], $6::int[], $7::int[], $8::bigint[], $9::boolean[])
+         AS item(combination_key, sku, price_cents, sale_price_cents, stock, low_stock_threshold, media_id, is_active)
+       RETURNING id, combination_key`,
+      [productId, ...columns(inserts)],
+    )).rows
+    const byKey = new Map(created.map((row) => [row.combination_key, String(row.id)]))
+    for (const row of inserts) variantIds.set(row, byKey.get(row.combination))
+  }
+  // Stock history: a saved Variant's changed stock, and a new Variant's entered stock (the same editor correction, from nothing).
+  const movements = [
+    ...saved.filter(([, row]) => row.onHand != null && row.onHand - (row.before ?? 0) !== 0).map(([id, row]) => ({ variantId: id, ...editorMovement(row.before, row.onHand) })),
+    ...inserts.filter((row) => row.onHand > 0).map((row) => ({ variantId: variantIds.get(row), ...editorMovement(null, row.onHand) })),
+  ]
+  if (movements.length) {
+    await db.query(
+      `INSERT INTO stock_movements (variant_id, quantity_change, stock_after, reason, source, admin_id)
+       SELECT item.variant_id, item.quantity_change, item.stock_after, 'correction', 'product_editor', $4 FROM unnest($1::bigint[], $2::int[], $3::int[]) AS item(variant_id, quantity_change, stock_after)`,
+      [movements.map(({ variantId }) => variantId), movements.map(({ change }) => change), movements.map(({ after }) => after), adminId ?? null],
+    )
+  }
+  const written = [...variantIds]
+  const kept = written.map(([, id]) => id)
+  const mappings = written.flatMap(([row, id]) => row.selected.map((value) => [id, value.optionId, value.id]))
+  await db.query('DELETE FROM variant_option_values WHERE variant_id = ANY($1::bigint[])', [kept])
+  if (mappings.length) {
+    await db.query(
+      'INSERT INTO variant_option_values (product_id,variant_id,option_id,option_value_id) SELECT $1, item.* FROM unnest($2::bigint[], $3::bigint[], $4::bigint[]) AS item(variant_id, option_id, option_value_id)',
+      [productId, mappings.map(([id]) => id), mappings.map(([, optionId]) => optionId), mappings.map(([, , valueId]) => valueId)],
+    )
   }
   await db.query('UPDATE product_variants SET is_active=false WHERE product_id=$1 AND NOT (id = ANY($2::bigint[]))', [productId, kept])
 }

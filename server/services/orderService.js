@@ -90,10 +90,9 @@ function orderSummaryDto(row) {
 }
 
 async function aggregate(db, row, baseUrl, { publicOnly = false, confirmation = false, tracking = false } = {}) {
-  const items = await findOrderItems(db, row.id)
+  const [items, history] = await Promise.all([findOrderItems(db, row.id), publicOnly ? null : findOrderHistory(db, row.id)])
   const dto = { ...orderBase(row), lines: items.map((item) => lineDto(item, baseUrl)) }
   if (!publicOnly) {
-    const history = await findOrderHistory(db, row.id)
     Object.assign(dto, {
       paymentStatus: row.payment_status, paymentMethod: row.payment_method,
       whishPublicId: row.whish_public_id ?? null, paidAt: iso(row.paid_at), reversedAt: iso(row.reversed_at),
@@ -276,8 +275,8 @@ export function createOrderService({ db, baseUrl = '/media', onEmailsEnqueued, o
     },
 
     async emails(id) {
-      if (!await findOrderById(db, id)) throw notFound()
-      const rows = await findOrderEmailStates(db, id)
+      const [order, rows] = await Promise.all([findOrderById(db, id), findOrderEmailStates(db, id)])
+      if (!order) throw notFound()
       return rows.map((row) => ({
         type: row.message_type,
         recipientMasked: maskedEmail(row.recipient_email),

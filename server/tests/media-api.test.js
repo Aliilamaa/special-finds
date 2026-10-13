@@ -284,6 +284,20 @@ test('re-encoding removes appended source payloads', async () => {
   assert.equal((await sharp(stored).metadata()).format, 'jpeg')
 })
 
+test('large photos are stored at most 1600 px on the long edge, after orientation; small ones are never enlarged', async () => {
+  const wide = await upload(await fixture('jpeg', { width: 2400, height: 1200 }), { fileName: 'wide.jpg' })
+  const tall = await upload(await fixture('jpeg', { width: 1200, height: 2000, orientation: 6 }), { fileName: 'rotated.jpg' })
+  for (const [response, width, height] of [[wide, 1600, 800], [tall, 1600, 960]]) {
+    assert.equal(response.status, 201)
+    const { media } = await response.json()
+    const stored = await sharp(await readFile(path.join(mediaDir, media.url.split('/').at(-1)))).metadata()
+    assert.deepEqual([stored.width, stored.height], [width, height])
+  }
+  const small = await (await upload(await fixture('png', { width: 40, height: 30 }), { fileName: 'small.png' })).json()
+  const stored = await sharp(await readFile(path.join(mediaDir, small.media.url.split('/').at(-1)))).metadata()
+  assert.deepEqual([stored.width, stored.height], [40, 30])
+})
+
 test('orientation is applied before EXIF and XMP metadata are stripped', async () => {
   const source = await fixture('jpeg', { width: 2, height: 3, orientation: 6, exif: true, xmp: true })
   const sourceMetadata = await sharp(source).metadata()
