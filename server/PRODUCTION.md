@@ -135,18 +135,27 @@ The last command is documentation only and was not executed while preparing this
 - [ ] Create the owner Admin with `npm run admin:create`; there is no default account.
 - [ ] Check both health endpoints through the Worker and confirm one Admin realtime socket.
 - [ ] Exercise login and Track Order rate-limit spoof cases through the Worker.
+- [ ] Stop the staging Worker/Container or point it at an isolated Neon branch. Staging shares `special-finds-media`, and if it shares the production database, its email dispatcher can send production Order emails with workers.dev links, and its in-process login limit adds a second attempt budget.
 - [ ] Only then attach apex/`www` routes and make the approved DNS changes.
 
 ## Runbooks
 
 ### Database restore
 
-1. Take the app out of rotation so nothing writes.
-2. Restore Neon to the chosen point in time.
-3. Run `npm run db:migrate` and expect zero new migrations.
-4. Confirm `/api/v1/health` returns 200.
-5. Spot-check recent Orders, Inventory, and Revenue in Admin.
-6. Put the app back in rotation.
+Neon keeps change history for the project's history window (Settings → Postgres; plan-dependent). Always inspect on a new branch first; never restore `production` in place until the target time is confirmed.
+
+- **Inspect a past state (always first):** Branches → New branch → parent `production` → past point in time (timestamp before the incident). Connect that branch with the SQL Editor or a throwaway local `DATABASE_URL`; production is untouched. Delete the branch afterwards.
+- **A. Accidental row deletion:** inspect as above, export only the affected rows from the branch, and re-insert them into `production` inside a transaction. Rolling the whole database back would also discard every later Order.
+- **B. Bad migration:** stop writes, then confirm the pre-migration timestamp on an inspection branch. If a forward-fix migration is safe, prefer it; `schema_migrations` checksums forbid editing an applied file. Otherwise use the full restore below.
+- **C. Corruption/loss:** full restore. Rolling `production` back to an earlier time discards every later write.
+  1. Take the app out of rotation so nothing writes.
+  2. `production` → Backup & Restore → Restore from history → timestamp. Neon keeps the pre-restore state as `production_old_<timestamp>`, and the connection string is unchanged.
+  3. Run `npm run db:migrate` and expect zero new migrations.
+  4. Confirm `/api/v1/health` returns 200.
+  5. Spot-check recent Orders, Inventory, and Revenue in Admin.
+  6. Put the app back in rotation.
+
+Media is not covered: R2 has no versioning or soft delete, and `special-finds-media` has no lock rules. A deleted object is gone. Keep originals of product photos outside R2.
 
 ### Email
 
