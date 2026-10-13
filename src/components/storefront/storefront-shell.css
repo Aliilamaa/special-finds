@@ -665,7 +665,7 @@ html:has(.sf-drawer[open]) {
     display: none;
   }
 
-  /* Row 1: logo + cart + menu. Row 2: the full-width search. */
+  /* Row 1: menu + logo + cart. Row 2: the full-width search. */
   .sf-header__bar {
     flex-wrap: wrap;
   }

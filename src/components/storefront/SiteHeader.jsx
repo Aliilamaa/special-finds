@@ -235,6 +235,15 @@ function SiteHeader() {
   return (
     <header className="sf-header">
       <div className="container sf-header__bar">
+        <button
+          className="sf-icon-button sf-menu-button"
+          type="button"
+          aria-label="Open menu"
+          onClick={() => setMenuOpen(true)}
+        >
+          <MenuIcon />
+        </button>
+
         {/* The alt text is the link's accessible name; no aria-label here, or
             it would be announced twice. */}
         <Link className="sf-brand" to="/">
@@ -271,14 +280,6 @@ function SiteHeader() {
             )}
           </button>
 
-          <button
-            className="sf-icon-button sf-menu-button"
-            type="button"
-            aria-label="Open menu"
-            onClick={() => setMenuOpen(true)}
-          >
-            <MenuIcon />
-          </button>
         </div>
       </div>
 
