@@ -12,8 +12,9 @@ export async function findProduct(db, id, { lock = false } = {}) {
   )).rows[0] ?? null
 }
 
-export async function findProductParts(db, id) {
-  const media = await db.query(
+export async function findProductParts(db, id, { parallel = false } = {}) {
+  const queries = [
+    () => db.query(
       `SELECT association.id, association.media_file_id, association.alt_text, association.position,
               association.archived_at, media.storage_key, media.original_filename,
               media.content_type, media.byte_size
@@ -22,28 +23,36 @@ export async function findProductParts(db, id) {
        WHERE association.product_id = $1
        ORDER BY association.archived_at NULLS FIRST, association.position, association.id`,
       [id],
-    )
-  const options = await db.query('SELECT * FROM product_options WHERE product_id = $1 ORDER BY position, id', [id])
-  const values = await db.query(
+    ),
+    () => db.query('SELECT * FROM product_options WHERE product_id = $1 ORDER BY position, id', [id]),
+    () => db.query(
       `SELECT value.* FROM product_option_values AS value
        JOIN product_options AS option ON option.id = value.option_id
        WHERE option.product_id = $1 ORDER BY option.position, value.position, value.id`,
       [id],
-    )
-  const variants = await db.query(
+    ),
+    () => db.query(
       `SELECT variant.*, stock.reserved, stock.available
        FROM product_variants AS variant
        JOIN variant_stock AS stock ON stock.variant_id = variant.id
        WHERE variant.product_id = $1 ORDER BY variant.id`,
       [id],
-    )
-  const mappings = await db.query(
+    ),
+    () => db.query(
       `SELECT mapping.variant_id, mapping.option_id, mapping.option_value_id
        FROM variant_option_values AS mapping
        JOIN product_variants AS variant ON variant.id = mapping.variant_id
        WHERE variant.product_id = $1 ORDER BY mapping.variant_id, mapping.option_id`,
       [id],
-    )
+    ),
+  ]
+  const results = []
+  if (parallel) {
+    results.push(...await Promise.all(queries.map((query) => query())))
+  } else {
+    for (const query of queries) results.push(await query())
+  }
+  const [media, options, values, variants, mappings] = results
   return {
     media: media.rows,
     options: options.rows,
@@ -65,16 +74,19 @@ export async function findProducts(db, filters) {
   if (filters.category) where.push(`category.slug = ${add(filters.category)}`)
   if (filters.brand) where.push(`brand.slug = ${add(filters.brand)}`)
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : ''
-  const count = await db.query(`SELECT count(*)::int AS count FROM products AS product LEFT JOIN brands AS brand ON brand.id = product.brand_id LEFT JOIN categories AS category ON category.id = product.category_id ${clause}`, values)
+  const filterValues = [...values]
   const limit = add(filters.pageSize)
   const offset = add((filters.page - 1) * filters.pageSize)
-  const result = await db.query(
-    `${PRODUCT_SELECT}
-     ${clause}
-     ORDER BY product.created_at DESC, product.id DESC
-     LIMIT ${limit} OFFSET ${offset}`,
-    values,
-  )
+  const [count, result] = await Promise.all([
+    db.query(`SELECT count(*)::int AS count FROM products AS product LEFT JOIN brands AS brand ON brand.id = product.brand_id LEFT JOIN categories AS category ON category.id = product.category_id ${clause}`, filterValues),
+    db.query(
+      `${PRODUCT_SELECT}
+       ${clause}
+       ORDER BY product.created_at DESC, product.id DESC
+       LIMIT ${limit} OFFSET ${offset}`,
+      values,
+    ),
+  ])
   return { rows: result.rows, total: count.rows[0].count }
 }
 

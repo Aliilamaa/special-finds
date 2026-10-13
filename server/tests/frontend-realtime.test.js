@@ -220,6 +220,8 @@ test('Admin shell wiring: one owner effect, HTTP stays the truth, Vite proxies t
   assert.match(layout, /sync\.change\([^\n]*markAllNotificationsRead\)/)
   assert.doesNotMatch(layout, /\.catch\(loadNotifications\)/)
   assert.match(layout, /const unread = notifications\.filter\(\(notification\) => notification\.unread\)\.length/)
+  assert.match(layout, /useEffect\(\(\) => \{ sync\.refresh\(\) \}, \[sync\]\)/)
+  assert.doesNotMatch(layout, /sync\.refresh\(\) \}, \[location\.key/)
   assert.doesNotMatch(layout, /unread\w*\s*\+\s*1|\+\+unread|setUnread/i)
   assert.doesNotMatch(layout, /localStorage|sessionStorage|BroadcastChannel|document\.cookie|token=|\?session/)
   // AdminLayout only renders inside RequireAdmin; no public or login surface imports the client.

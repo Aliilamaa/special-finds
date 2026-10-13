@@ -161,17 +161,26 @@ export async function findOrders(db, filters) {
   else if (filters.payment) where.push(`customer_order.payment_status='paid' AND customer_order.payment_method=${add(filters.payment)}`)
   if (filters.period !== 'all') where.push(`customer_order.placed_at >= current_date - (${add(Number(filters.period))}::int - 1) * interval '1 day'`)
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : ''
-  const total = (await db.query(`SELECT count(*)::int AS count FROM orders customer_order ${clause}`, values)).rows[0].count
-  const rows = (await db.query(
-    `SELECT ${ORDER_COLUMNS}, payment.occurred_at AS paid_at, reversal.occurred_at AS reversed_at,
-            (SELECT COALESCE(sum(quantity),0)::int FROM order_items WHERE order_id=customer_order.id) AS item_count
-     FROM orders customer_order
-     LEFT JOIN payment_transactions payment ON payment.order_id=customer_order.id AND payment.kind='payment'
-     LEFT JOIN payment_transactions reversal ON reversal.order_id=customer_order.id AND reversal.kind='reversal'
-     ${clause} ORDER BY customer_order.placed_at DESC,customer_order.id DESC
-     LIMIT ${add(filters.pageSize)} OFFSET ${add((filters.page - 1) * filters.pageSize)}`, values,
-  )).rows
-  const countRows = (await db.query('SELECT status,count(*)::int AS count FROM orders GROUP BY status')).rows
+  const filterValues = [...values]
+  const limit = add(filters.pageSize)
+  const offset = add((filters.page - 1) * filters.pageSize)
+  const [totalResult, rowsResult, countsResult] = await Promise.all([
+    db.query(`SELECT count(*)::int AS count FROM orders customer_order ${clause}`, filterValues),
+    db.query(
+      `SELECT ${ORDER_COLUMNS}, payment.occurred_at AS paid_at, reversal.occurred_at AS reversed_at,
+              (SELECT COALESCE(sum(quantity),0)::int FROM order_items WHERE order_id=customer_order.id) AS item_count
+       FROM orders customer_order
+       LEFT JOIN payment_transactions payment ON payment.order_id=customer_order.id AND payment.kind='payment'
+       LEFT JOIN payment_transactions reversal ON reversal.order_id=customer_order.id AND reversal.kind='reversal'
+       ${clause} ORDER BY customer_order.placed_at DESC,customer_order.id DESC
+       LIMIT ${limit} OFFSET ${offset}`,
+      values,
+    ),
+    db.query('SELECT status,count(*)::int AS count FROM orders GROUP BY status'),
+  ])
+  const total = totalResult.rows[0].count
+  const rows = rowsResult.rows
+  const countRows = countsResult.rows
   const counts = { all: 0, pending_confirmation: 0, confirmed: 0, out_for_delivery: 0, delivery_failed: 0, cancelled: 0 }
   for (const row of countRows) { counts[row.status] = row.count; counts.all += row.count }
   return { rows, total, counts }

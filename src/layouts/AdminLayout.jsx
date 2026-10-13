@@ -191,7 +191,7 @@ function AdminLayout() {
   // The server's list is the only truth; the unread count is always derived from it.
   const [sync] = useState(() => createNotificationSync({ apply: setNotifications }))
   const loadNotifications = sync.refresh
-  useEffect(() => { sync.refresh() }, [location.key, sync])
+  useEffect(() => { sync.refresh() }, [sync])
   // One socket per Admin tab, alive while this protected shell is mounted; it only triggers refetches.
   useEffect(() => {
     const realtime = createAdminRealtime({ url: adminRealtimeUrl(window.location), onInvalidate: sync.refresh })

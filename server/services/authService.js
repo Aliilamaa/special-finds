@@ -1,11 +1,11 @@
 import { withTransaction } from '../db/pool.js'
 import { findAdminByIdForUpdate, findAdminByUsername, updateLastLogin } from '../repositories/adminRepository.js'
 import {
+  authenticateSession,
   createAdminSession,
   deleteExpiredSessions,
   deleteSessionByHash,
   findValidSession,
-  refreshSession,
 } from '../repositories/adminSessionRepository.js'
 import { DUMMY_PASSWORD_HASH, verifyPassword } from '../security/password.js'
 import { createSessionToken, hashSessionToken } from '../security/session.js'
@@ -41,9 +41,8 @@ export function createAuthService(db) {
     },
 
     async authenticate(token) {
-      const session = await findValidSession(db, hashSessionToken(token))
+      const session = await authenticateSession(db, hashSessionToken(token))
       if (!session) throw unauthorized()
-      await refreshSession(db, session.id)
       return safeAdmin(session)
     },
 

@@ -45,6 +45,35 @@ export async function findValidSession(db, tokenHash) {
   return result.rows[0] ?? null
 }
 
+export async function authenticateSession(db, tokenHash) {
+  if (!tokenHash) return null
+  const result = await db.query(
+    `WITH valid AS MATERIALIZED (
+       SELECT session.id, session.last_seen_at,
+              admin.id AS admin_id, admin.username, admin.name, admin.email
+       FROM admin_sessions AS session
+       JOIN admins AS admin ON admin.id = session.admin_id
+       WHERE session.token_hash = $1
+         AND session.expires_at > clock_timestamp()
+         AND session.last_seen_at >= clock_timestamp() - ($2 * interval '1 day')
+         AND admin.is_enabled = true
+     ), refreshed AS (
+       UPDATE admin_sessions AS session
+       SET last_seen_at = clock_timestamp()
+       FROM valid
+       WHERE session.id = valid.id
+         AND valid.last_seen_at < clock_timestamp() - ($3 * interval '1 minute')
+       RETURNING valid.id, valid.last_seen_at, valid.admin_id, valid.username, valid.name, valid.email
+     )
+     SELECT * FROM refreshed
+     UNION ALL
+     SELECT * FROM valid WHERE NOT EXISTS (SELECT 1 FROM refreshed)
+     LIMIT 1`,
+    [tokenHash, SESSION_IDLE_LIFETIME_DAYS, SESSION_REFRESH_MINUTES],
+  )
+  return result.rows[0] ?? null
+}
+
 export async function refreshSession(db, id) {
   await db.query(
     `UPDATE admin_sessions

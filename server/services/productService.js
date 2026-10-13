@@ -101,9 +101,18 @@ function productDto(row, parts, baseUrl) {
 }
 
 async function detail(db, id, baseUrl) {
-  const row = await findProduct(db, id)
+  const parallel = typeof db.connect === 'function'
+  const load = [
+    () => findProduct(db, id),
+    () => findProductParts(db, id, { parallel }),
+    () => productOrderCount(db, id),
+  ]
+  const results = []
+  if (parallel) results.push(...await Promise.all(load.map((query) => query())))
+  else for (const query of load) results.push(await query())
+  const [row, parts, orderCount] = results
   if (!row) throw notFound()
-  return { ...productDto(row, await findProductParts(db, id), baseUrl), hasOrderHistory: Boolean(await productOrderCount(db, id)) }
+  return { ...productDto(row, parts, baseUrl), hasOrderHistory: Boolean(orderCount) }
 }
 
 async function normalizeKd(db, productId, enabled, requested) {
@@ -265,17 +274,17 @@ function structuralErrors(product, { activation = false } = {}) {
   return fields
 }
 
-export function createProductService({ db, baseUrl, adminId }) {
+export function createProductService({ db, baseUrl, adminId, storage, logger = console }) {
   return Object.freeze({
     async list(filters) {
-      const { rows, total } = await findProducts(db, filters)
+      const [{ rows, total }, counts] = await Promise.all([findProducts(db, filters), productCounts(db)])
       const ids = rows.map(({ id }) => String(id)); const facts = await productListFacts(db, ids)
       const media = new Map(facts.media.map((item) => [String(item.product_id), item]))
       const stock = new Map(facts.stock.map((item) => [String(item.product_id), item]))
       return {
         items: rows.map((row) => ({ id: String(row.id), name: row.name ?? '', status: row.status, productSku: row.sku ?? '', brand: row.brand_id == null ? null : { id: String(row.brand_id), name: row.brand_name, slug: row.brand_slug }, category: row.category_id == null ? null : { id: String(row.category_id), name: row.category_name, slug: row.category_slug }, primaryImage: media.has(String(row.id)) ? { url: `${baseUrl}/${media.get(String(row.id)).storage_key}`, alt: media.get(String(row.id)).alt_text ?? '' } : null, basePriceCents: row.base_price_cents, salePriceCents: row.base_sale_price_cents, stock: stock.has(String(row.id)) ? { onHand: Number(stock.get(String(row.id)).on_hand), reserved: Number(stock.get(String(row.id)).reserved), available: Number(stock.get(String(row.id)).available) } : { onHand: 0, reserved: 0, available: 0 }, isBestSeller: row.is_best_seller, isKdRecommendation: row.kd_position != null, kdRecommendationOrder: row.kd_position })),
         pagination: { page: filters.page, pageSize: filters.pageSize, total, pages: Math.max(1, Math.ceil(total / filters.pageSize)) },
-        counts: await productCounts(db),
+        counts,
       }
     },
     get: (id) => detail(db, id, baseUrl),
@@ -323,13 +332,45 @@ export function createProductService({ db, baseUrl, adminId }) {
       return detail(db, id, baseUrl)
     },
     async delete(id) {
+      let deletedMedia = []
       try {
-        await withTransaction(db, async (client) => {
+        deletedMedia = await withTransaction(db, async (client) => {
           if (!await findProduct(client, id, { lock: true })) throw notFound()
           if (await productOrderCount(client, id)) throw conflict('product_has_orders', 'Product cannot be deleted because it appears in order history.')
+          const candidates = (await client.query(
+            `SELECT media.id, media.storage_key
+               FROM product_media association
+               JOIN media_files media ON media.id = association.media_file_id
+              WHERE association.product_id = $1
+              FOR UPDATE OF media`,
+            [id],
+          )).rows
           await client.query('DELETE FROM products WHERE id=$1', [id])
+          const removable = []
+          for (const media of candidates) {
+            const deleted = await client.query(
+              `DELETE FROM media_files
+                WHERE id = $1
+                  AND NOT EXISTS (SELECT 1 FROM product_media WHERE media_file_id = $1)
+                  AND NOT EXISTS (SELECT 1 FROM categories WHERE image_file_id = $1)
+                  AND NOT EXISTS (SELECT 1 FROM brands WHERE logo_file_id = $1)
+                  AND NOT EXISTS (SELECT 1 FROM order_items WHERE image_file_id = $1)
+              RETURNING storage_key`,
+              [media.id],
+            )
+            if (deleted.rowCount) removable.push(deleted.rows[0].storage_key)
+          }
+          return removable
         })
       } catch (error) { throw translate(error) }
+      for (const storageKey of deletedMedia) {
+        try {
+          await storage.delete(storageKey)
+        } catch (error) {
+          logger.error?.({ event: 'product_media_cleanup_failed', code: error?.code ?? 'unknown' })
+          throw error
+        }
+      }
     },
   })
 }

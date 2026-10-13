@@ -18,12 +18,20 @@ const files = Object.fromEntries(await Promise.all(Object.entries({
   stepper: 'components/storefront/QuantityStepper.jsx',
   feedback: 'components/common/Feedback.jsx',
   api: 'api/products.js',
+  layout: 'layouts/StorefrontLayout.jsx',
   baseCss: 'components/common/base-components.css',
   cardCss: 'components/storefront/product-card.css',
   homeCss: 'pages/storefront/home.css',
   shopCss: 'pages/storefront/shop.css',
   pdpCss: 'pages/storefront/product.css',
 }).map(async ([name, path]) => [name, await source(path)])))
+
+test('storefront route changes reuse shared data while focus still refreshes cross-tab changes', () => {
+  assert.match(files.layout, /loadPublicStorefront\(\)\.catch/)
+  assert.match(files.layout, /loadPublicProducts\(\)\.catch/)
+  assert.match(files.layout, /addEventListener\('focus', refreshPublicData\)/)
+  assert.doesNotMatch(files.layout, /useEffect\(refreshPublicData, \[pathname\]\)/)
+})
 
 test('Home loading shows card-shaped placeholders only until the first list, never product stand-ins', () => {
   assert.match(files.home, /!productList\.data && productList\.status !== 'error'[\s\S]*aria-busy="true"/)

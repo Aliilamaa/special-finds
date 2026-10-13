@@ -65,7 +65,7 @@ export function createApp({
   const authService = createAuthService(db)
   const mediaBaseUrl = activeMediaStorage.publicBaseUrl ?? config.mediaBaseUrl ?? '/media'
   const mediaService = createMediaService({ db, storage: activeMediaStorage, baseUrl: mediaBaseUrl, logger })
-  const productService = createProductService({ db, baseUrl: mediaBaseUrl })
+  const productService = createProductService({ db, baseUrl: mediaBaseUrl, storage: activeMediaStorage, logger })
   const inventoryService = createInventoryService({ db, baseUrl: mediaBaseUrl })
   const orderService = createOrderService({
     db,

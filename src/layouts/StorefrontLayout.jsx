@@ -6,7 +6,8 @@ import CartProvider from '../cart/CartProvider.jsx'
 import { loadPublicProducts } from '../api/products.js'
 import { loadPublicStorefront, usePublicStorefront } from '../api/store-content.js'
 
-// Public data stays fresh the same way: on every page change and when the tab regains focus.
+// Public data is shared across routes; Admin mutations invalidate it, and focus refreshes
+// changes made in another tab without putting two database reads on every navigation.
 function refreshPublicData() {
   loadPublicStorefront({ force: true }).catch(() => {})
   loadPublicProducts({ force: true }).catch(() => {})
@@ -25,7 +26,10 @@ function StorefrontLayout() {
     if (navigationType !== 'POP') window.scrollTo(0, 0)
   }, [pathname]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(refreshPublicData, [pathname])
+  useEffect(() => {
+    loadPublicStorefront().catch(() => {})
+    loadPublicProducts().catch(() => {})
+  }, [])
 
   useEffect(() => {
     window.addEventListener('focus', refreshPublicData)

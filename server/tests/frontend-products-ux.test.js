@@ -19,6 +19,8 @@ test('new Product creation survives effect replay and replaces /new with the ret
   assert.match(source, /const createRequest = useRef\(null\)/)
   assert.match(source, /createAdminProductOnce\(createRequest\)/)
   assert.match(source, /navigate\(`\/admin\/products\/\$\{created\.id\}`,[\s\S]*replace: true/)
+  assert.match(source, /createdProduct: created/)
+  assert.match(source, /created\?\.id === id \? Promise\.resolve\(created\) : getAdminProduct\(id\)/)
   assert.match(source, /getAdminProduct\(id\)[\s\S]*setLoadState\('ready'\)/)
   assert.match(source, /catch\(\(\) => active && setLoadState\('error'\)\)/)
   assert.match(source, /Product couldn/)

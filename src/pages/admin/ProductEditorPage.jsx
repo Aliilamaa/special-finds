@@ -500,8 +500,6 @@ function ProductEditor({ id }) {
   const navigate = useNavigate()
   const location = useLocation()
   const referenceCatalog = useCatalog()
-  const referenceCategories = referenceCatalog.categories
-  const referenceBrands = referenceCatalog.brands
   const [product, setProduct] = useState(null)
   const catalog = { ...referenceCatalog, products: product ? [product] : [] }
   const [initial, setInitial] = useState(null)
@@ -531,23 +529,28 @@ function ProductEditor({ id }) {
     let active = true
     if (!id) {
       createAdminProductOnce(createRequest)
-        .then((created) => active && navigate(`/admin/products/${created.id}`, { replace: true, state: location.state }))
+        .then((created) => active && navigate(`/admin/products/${created.id}`, {
+          replace: true,
+          state: { ...location.state, createdProduct: created },
+        }))
         .catch(() => active && setLoadState('error'))
       return () => { active = false }
     }
-    getAdminProduct(id)
+    const created = location.state?.createdProduct
+    const request = created?.id === id ? Promise.resolve(created) : getAdminProduct(id)
+    request
       .then((value) => {
         if (!active) return
         const adapted = productForEditor(value)
         setProduct(adapted)
-        const next = formFor(adapted, { categories: referenceCategories, brands: referenceBrands, products: [adapted] })
+        const next = formFor(adapted, { products: [adapted] })
         setInitial(next)
         setForm(next)
         setLoadState('ready')
       })
       .catch((error) => active && setLoadState(error instanceof ApiError && error.status === 404 ? 'not_found' : 'error'))
     return () => { active = false }
-  }, [id, navigate, location.state, referenceCategories, referenceBrands])
+  }, [id, navigate, location.state])
 
   // A field takes focus once its dialog has opened (it focuses Close first) or a new row has rendered.
   useEffect(() => {

@@ -236,7 +236,7 @@ async function stocked(sku) {
   return { product, file, variantIds: [product.variants[0].id] }
 }
 
-test('a never-ordered Product with stock history hard-deletes in every lifecycle state, keeping Media files and other Products', async () => {
+test('a never-ordered Product with stock history hard-deletes in every lifecycle state, cleaning its unreferenced Media and preserving other Products', async () => {
   const other = await stocked('KEEP-1')
   for (const status of ['draft', 'active', 'archived']) {
     const sku = `DEL-${status.toUpperCase()}`
@@ -250,8 +250,8 @@ test('a never-ordered Product with stock history hard-deletes in every lifecycle
     assert.equal(await movementsOf(variantIds), 0)
     assert.equal(await rows('sku_registry', 'sku_key', sku.toLowerCase()), 0)
     assert.equal(await rows('product_media', 'product_id', product.id), 0)
-    assert.equal(await rows('media_files', 'id', file.id), 1)
-    assert.ok(existsSync(path.join(mediaDir, path.basename(file.url))))
+    assert.equal(await rows('media_files', 'id', file.id), 0)
+    assert.equal(existsSync(path.join(mediaDir, path.basename(file.url))), false)
     assert.equal((await request('GET', `/api/v1/admin/products/${product.id}`)).status, 404)
   }
   assert.equal(await movementsOf(other.variantIds), 1)
@@ -278,7 +278,7 @@ test('an option Product with several Variants and stock history deletes as one a
   assert.equal(await count('SELECT count(*)::int AS count FROM sku_registry WHERE sku_key = ANY($1::text[])', [['multi-1', 'multi-b', 'multi-w']]), 0)
   assert.equal(await rows('product_options', 'product_id', product.id), 0)
   assert.equal(await rows('variant_option_values', 'product_id', product.id), 0)
-  assert.equal(await rows('media_files', 'id', file.id), 1)
+  assert.equal(await rows('media_files', 'id', file.id), 0)
 })
 
 test('order history still blocks hard delete before any cleanup, including against a concurrent order', async () => {
