@@ -5,6 +5,7 @@ import {
   findOrderEmailSnapshot,
   markEmailFailed,
   markEmailSent,
+  nextEmailDueInMs,
   renewEmailLease,
 } from '../repositories/emailOutboxRepository.js'
 import { renderOrderEmail } from './templates.js'
@@ -39,7 +40,7 @@ export function createEmailDispatcher({
   transport,
   appOrigin,
   logger = console,
-  pollIntervalMs = 5_000,
+  failureRetryMs = 30_000,
   leaseSeconds = 30,
   maxAttempts = 5,
   batchSize = 10,
@@ -48,7 +49,8 @@ export function createEmailDispatcher({
   if (!db || typeof transport?.send !== 'function') throw new TypeError('Email dispatcher requires a database and transport.')
   if (!appOrigin) throw new TypeError('Email dispatcher requires the application origin.')
 
-  let interval = null
+  let started = false
+  let timer = null
   let active = null
 
   async function processMessage(message, claimToken) {
@@ -116,23 +118,33 @@ export function createEmailDispatcher({
     return active
   }
 
+  function schedule(delayMs) {
+    clearTimeout(timer)
+    timer = null
+    if (!started || delayMs == null) return
+    timer = setTimeout(wake, Math.min(delayMs, 2_147_483_647))
+    timer.unref?.()
+  }
+
+  // No fixed polling: the database is touched at start, when an Order enqueues email (wake), and
+  // when a retry or an expired lease is next due. An idle store lets Neon scale to zero.
   function wake() {
-    if (!interval) return
-    void runOnce().catch(() => logger.error?.('Order email dispatcher cycle failed.', {
-      event: 'order_email_dispatcher_failed',
-    }))
+    if (!started) return
+    void runOnce().then(() => (started ? nextEmailDueInMs(db) : null)).then(schedule, () => {
+      logger.error?.('Order email dispatcher cycle failed.', { event: 'order_email_dispatcher_failed' })
+      schedule(failureRetryMs)
+    })
   }
 
   function start() {
-    if (interval) return
-    interval = setInterval(wake, pollIntervalMs)
-    interval.unref?.()
+    if (started) return
+    started = true
     wake()
   }
 
   async function stop() {
-    if (interval) clearInterval(interval)
-    interval = null
+    started = false
+    schedule(null)
     await active
   }
 

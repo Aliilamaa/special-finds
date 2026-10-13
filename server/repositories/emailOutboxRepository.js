@@ -56,6 +56,18 @@ export async function claimDueEmails(db, { limit, leaseSeconds, claimToken }) {
   )).rows
 }
 
+// Milliseconds until the next message is claimable (a pending retry or an expired lease), or null if none.
+export async function nextEmailDueInMs(db) {
+  const delay = (await db.query(
+    `SELECT EXTRACT(EPOCH FROM min(
+       CASE WHEN status='pending' THEN next_attempt_at ELSE lease_expires_at END
+     ) - clock_timestamp()) * 1000 AS delay_ms
+     FROM email_outbox WHERE status IN ('pending','processing')`,
+  )).rows[0].delay_ms
+  // GREATEST(0, NULL) is 0 in SQL, so the "nothing pending" NULL is kept apart here.
+  return delay == null ? null : Math.max(0, Math.ceil(Number(delay)))
+}
+
 export async function findOrderEmailSnapshot(db, orderId) {
   const order = (await db.query(
     `SELECT number,tracking_id,status,payment_method,customer_name,customer_email,customer_phone,

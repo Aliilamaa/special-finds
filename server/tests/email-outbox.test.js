@@ -359,7 +359,6 @@ test('initial emails are not duplicated by Order transitions and worker lifecycl
     transport: { async send() { return { providerMessageId: randomUUID() } } },
     appOrigin: config.appOrigin,
     logger: silent,
-    pollIntervalMs: 60_000,
   })
   dispatcher.start()
   await dispatcher.stop()
@@ -379,7 +378,7 @@ test('delivery starts only after Checkout commits, outside its transaction and l
     await gate
     return { providerMessageId: 'after-commit' }
   } }
-  const dispatcher = createEmailDispatcher({ db: pool, transport, appOrigin: config.appOrigin, logger: silent, pollIntervalMs: 60_000 })
+  const dispatcher = createEmailDispatcher({ db: pool, transport, appOrigin: config.appOrigin, logger: silent })
   try {
     dispatcher.start()
     await dispatcher.runOnce()
@@ -520,7 +519,7 @@ test('a new dispatcher instance finds pending rows after a restart, and sent row
   await place({ adminEmail: null })
   let sends = 0
   const transport = { async send() { sends += 1; return { providerMessageId: 'restart' } } }
-  const stopped = createEmailDispatcher({ db: pool, transport, appOrigin: config.appOrigin, logger: silent, pollIntervalMs: 60_000 })
+  const stopped = createEmailDispatcher({ db: pool, transport, appOrigin: config.appOrigin, logger: silent })
   await stopped.stop()
   assert.equal((await outbox())[0].status, 'pending', 'a stopped instance left the row untouched')
   const restarted = createEmailDispatcher({ db: pool, transport, appOrigin: config.appOrigin, logger: silent })
@@ -548,7 +547,6 @@ test('a hung transport times out, and shutdown waits for an in-flight send then 
     transport: { async send() { entered(); await gate; return { providerMessageId: 'in-flight' } } },
     appOrigin: config.appOrigin,
     logger: silent,
-    pollIntervalMs: 60_000,
   })
   dispatcher.start()
   await started
@@ -679,5 +677,31 @@ test('templates neutralise hostile markup, entities, control characters and unus
     assert.doesNotMatch(text, /\nBcc:/, 'injected line breaks never start a new line')
     assert.match(text, /Delivery: Free/)
     assert.match(text, /Total: \$40\.00/)
+  }
+})
+
+test('an idle dispatcher never polls PostgreSQL, and a retry runs on its own timer once due', async () => {
+  let queries = 0
+  const counted = { query: (...args) => { queries += 1; return pool.query(...args) } }
+  const sent = []
+  const dispatcher = createEmailDispatcher({
+    db: counted,
+    transport: { async send(message) { sent.push(message.idempotencyKey); return { providerMessageId: 'scheduled' } } },
+    appOrigin: config.appOrigin,
+    logger: silent,
+  })
+  try {
+    dispatcher.start()
+    await sleep(200)
+    const idle = queries
+    await sleep(600)
+    assert.equal(queries, idle, 'with nothing pending, no query runs until a wake')
+    await place({ adminEmail: null })
+    await pool.query("UPDATE email_outbox SET next_attempt_at=clock_timestamp()+interval '300 milliseconds'")
+    dispatcher.wake()
+    for (let tries = 0; tries < 100 && sent.length === 0; tries += 1) await sleep(20)
+    assert.equal(sent.length, 1, 'the not-yet-due row was sent when its time came, without another wake')
+  } finally {
+    await dispatcher.stop()
   }
 })
