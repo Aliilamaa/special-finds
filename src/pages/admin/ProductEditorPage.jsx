@@ -333,13 +333,10 @@ function formFor(product, catalog) {
  * Completeness is Activate's (readiness); a product already live or archived
  * keeps a description on every photo.
  */
-function productErrors(form, { product, catalog }) {
+function productErrors(form) {
   const errors = {}
   const sku = form.sku.trim()
   if (sku && !SKU.test(sku)) errors['product-sku'] = 'Use letters, numbers and dashes only.'
-  else if (sku && catalog.products.some((item) => item.id !== product?.id && productSku(item).toLowerCase() === sku.toLowerCase())) {
-    errors['product-sku'] = 'Another product already uses this SKU.'
-  }
   const price = form.basePrice.trim()
   if (price && !MONEY.test(price)) errors['product-price'] = 'Enter the price in US dollars, like 68 or 68.50.'
   const sale = form.salePrice.trim()
@@ -529,16 +526,13 @@ function ProductEditor({ id }) {
     let active = true
     if (!id) {
       createAdminProductOnce(createRequest)
-        .then((created) => active && navigate(`/admin/products/${created.id}`, {
-          replace: true,
-          state: { ...location.state, createdProduct: created },
-        }))
+        .then((created) => active && navigate(`/admin/products/${created.id}`, { replace: true, state: location.state }))
         .catch(() => active && setLoadState('error'))
       return () => { active = false }
     }
-    const created = location.state?.createdProduct
-    const request = created?.id === id ? Promise.resolve(created) : getAdminProduct(id)
-    request
+    // Always the saved Product: history state survives a reload, so a copy kept there would show a
+    // new Product as it was created (empty) after it was saved, and a second Save would overwrite it.
+    getAdminProduct(id)
       .then((value) => {
         if (!active) return
         const adapted = productForEditor(value)
@@ -611,13 +605,18 @@ function ProductEditor({ id }) {
   const live = form
   const ready = check === 'activate' ? readiness(live) : NOT_CHECKED
   // A malformed value's own message wins over what Activate asks of the same field.
-  const errors = { ...(check ? { ...ready.errors, ...productErrors(live, context) } : {}), ...serverErrors }
+  const errors = { ...(check ? { ...ready.errors, ...productErrors(live) } : {}), ...serverErrors }
   const update = (changes) => setForm({ ...form, ...changes })
+  // A server message (like a taken SKU) is about the value that was sent: editing the field retires it.
+  const clearServer = (id) => serverErrors[id] && setServerErrors((current) => Object.fromEntries(Object.entries(current).filter(([key]) => key !== id)))
   const field = (name, key) => ({
     id: `product-${name}`,
     value: form[key],
     error: errors[`product-${name}`],
-    onChange: (event) => update({ [key]: event.target.value }),
+    onChange: (event) => {
+      update({ [key]: event.target.value })
+      clearServer(`product-${name}`)
+    },
   })
   const setVariant = (key, name, value) =>
     update({ variants: { ...form.variants, [key]: { ...(form.variants[key] ?? EMPTY_ROW), [name]: value } } })
@@ -664,6 +663,18 @@ function ProductEditor({ id }) {
     } catch (error) {
       if (error instanceof ApiError && error.code === 'stock_below_reserved') {
         setStockWarning(true)
+      } else if (error instanceof ApiError && error.code === 'sku_taken') {
+        // Named on the exact input: the Product SKU, or a Variant's (payload index = its row; else its card).
+        const rows = variantRows(live.groups)
+        const found = Object.fromEntries(Object.entries(error.fields ?? { productSku: error.message }).map(([key, message]) => {
+          const index = /^variants\.(\d+)\.sku$/.exec(key)?.[1]
+          return [index == null ? API_FIELDS[key] ?? 'product-sku' : rows[index] ? `variant-${rows[index].key}-sku` : 'product-variants', message]
+        }))
+        setServerErrors(found)
+        const variant = Object.keys(found).find((key) => /^variant-.+-sku$/.test(key))
+        if (!found['product-sku'] && variant) setPanel('variants')
+        setFocusId(found['product-sku'] ? 'product-sku' : variant ?? 'pe-manage-variants')
+        showToast(status === 'active' ? 'Product can’t be activated. Fix the highlighted fields.' : 'Couldn’t save the product. Fix the highlighted fields.', 'error')
       } else {
         const mapped = error instanceof ApiError && error.fields
           ? Object.fromEntries(Object.entries(error.fields).map(([key, message]) => [API_FIELDS[key] ?? key, message]))
@@ -688,7 +699,7 @@ function ProductEditor({ id }) {
   /** Save refuses only malformed values (an unfinished Draft saves): an error toast, and each one marked where it is. */
   async function save(event) {
     event.preventDefault()
-    const found = productErrors(live, context)
+    const found = productErrors(live)
     if (Object.keys(found).length === 0) {
       await store()
       return
@@ -706,7 +717,7 @@ function ProductEditor({ id }) {
    * included: they are what was checked).
    */
   async function activate() {
-    const found = { ...readiness(live).errors, ...productErrors(live, context) }
+    const found = { ...readiness(live).errors, ...productErrors(live) }
     if (Object.keys(found).length === 0) {
       await store('active')
       return
@@ -1498,7 +1509,10 @@ function ProductEditor({ id }) {
               id: `variant-${key}-${name}`,
               value: row[name],
               error: errors[`variant-${key}-${name}`],
-              onChange: (event) => setVariant(key, name, event.target.value),
+              onChange: (event) => {
+                setVariant(key, name, event.target.value)
+                clearServer(`variant-${key}-${name}`)
+              },
             })
             const own = row.price.trim() !== ''
             const stock = WHOLE.test(row.stock.trim()) ? Number(row.stock) : null

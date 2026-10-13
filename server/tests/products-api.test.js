@@ -14,6 +14,7 @@ import { createLocalMediaStorage } from '../storage/localMediaStorage.js'
 import { resetTestDatabase } from './database.js'
 
 const silent = { error() {} }
+const SKU_TAKEN = 'This SKU is already in use. Enter a unique SKU.'
 let adminId, baseUrl, config, cookie, mediaDir, pool, server, storage
 
 const simple = (changes = {}) => ({
@@ -176,10 +177,13 @@ test('SKU registry is one case-insensitive Product and Variant namespace with ro
   const first = await createDraft(); const second = await createDraft()
   assert.equal((await save(first.id, simple({ productSku: 'Shared-1' }))).status, 200)
   const collision = await save(second.id, simple({ productSku: 'shared-1', description: 'must roll back' }))
-  assert.equal(collision.status, 409); assert.equal((await collision.json()).error.code, 'sku_conflict')
+  assert.equal(collision.status, 409)
+  assert.deepEqual((await collision.json()).error, { code: 'sku_taken', message: SKU_TAKEN, fields: { productSku: SKU_TAKEN } })
   assert.equal((await pool.query('SELECT description FROM products WHERE id=$1', [second.id])).rows[0].description, null)
   const simultaneous = await Promise.all([save(second.id, simple({ productSku: 'RACE-1' })), (async () => { const third = await createDraft(); return save(third.id, simple({ productSku: 'race-1' })) })()])
   assert.deepEqual(simultaneous.map(({ status }) => status).sort(), [200,409])
+  const lost = simultaneous.find(({ status }) => status === 409)
+  assert.deepEqual((await lost.json()).error.fields, { productSku: SKU_TAKEN })
 })
 
 test('Product Media is persistent, ordered, bounded, and arbitrary references fail safely', async () => {
@@ -404,7 +408,8 @@ test('a late Variant SKU failure rolls back the entire Product aggregate', async
     variants:[{ id:null,key:'blue',valueKeys:['blue'],sku:'taken-late',priceOverrideCents:null,salePriceOverrideCents:null,onHand:7,threshold:2,mediaKey:'m',isActive:true }],
   })
   const response = await save(target.id, payload)
-  assert.equal(response.status, 409); assert.equal((await response.json()).error.code, 'sku_conflict')
+  assert.equal(response.status, 409)
+  assert.deepEqual((await response.json()).error.fields, { 'variants.0.sku': SKU_TAKEN }, 'the conflict is named on the exact Variant SKU')
   const aggregate = (await request('GET', `/api/v1/admin/products/${target.id}`).then((value) => value.json())).product
   assert.equal(aggregate.name, ''); assert.equal(aggregate.productSku, '')
   assert.equal(aggregate.media.length, 0); assert.equal(aggregate.options.length, 0)
@@ -478,4 +483,54 @@ test('a Product save costs the same number of queries for 4 or 16 Variants (no p
   assert.ok(large.editing <= 35, `edit queries: ${large.editing}`)
   // Creating inserts each new Option Value row by row (ids are needed); Variants, mappings and stock history are one statement each.
   assert.equal(large.creating - small.creating, 4, `create: ${small.creating} vs ${large.creating} queries`)
+})
+
+test('SKU conflicts name the exact field on create and edit: other Products, other Variants, and repeats in one save', async () => {
+  const owner = await createDraft(); const files = [await upload(), await upload()]
+  const media = (file) => [{ id: null, key: 'm', mediaId: file.id, position: 1, isActive: true, description: 'Photo' }]
+  const option = { id: null, key: 'size', name: 'Size', position: 1, isActive: true, values: ['S', 'M', 'L'].map((label, i) => ({ id: null, key: label, label, position: i + 1, isActive: true, priceAdjustmentCents: 0 })) }
+  const variants = (skus) => ['S', 'M', 'L'].map((label, i) => ({ id: null, key: label, valueKeys: [label], sku: skus[i], priceOverrideCents: null, salePriceOverrideCents: null, onHand: 1, threshold: null, mediaKey: 'm', isActive: true }))
+  assert.equal((await save(owner.id, simple({ productSku: 'OWNER', basePriceCents: 1000, media: media(files[0]), options: [option], variants: variants(['OWN-S', 'OWN-M', 'OWN-L']) }))).status, 200)
+  const target = await createDraft()
+  const attempt = async (body) => { const response = await save(target.id, body); return { status: response.status, error: (await response.json()).error } }
+  const base = { basePriceCents: 1000, media: media(files[1]), options: [option] }
+  // Another Product's Variant SKU on the second Variant (any case): only that input is named.
+  let result = await attempt(simple({ ...base, productSku: 'TARGET', variants: variants(['T-S', 'own-m', 'T-L']) }))
+  assert.deepEqual([result.status, result.error.code, result.error.fields], [409, 'sku_taken', { 'variants.1.sku': SKU_TAKEN }])
+  // The other Product's own SKU on this Product.
+  result = await attempt(simple({ ...base, productSku: 'Owner', variants: variants(['T-S', 'T-M', 'T-L']) }))
+  assert.deepEqual(result.error.fields, { productSku: SKU_TAKEN })
+  // Repeats inside one save: a Variant reusing the Product SKU, and a Variant reusing another Variant's.
+  result = await attempt(simple({ ...base, productSku: 'SAME', variants: variants(['same', 'T-M', 'T-M']) }))
+  assert.deepEqual(result.error.fields, { 'variants.0.sku': SKU_TAKEN, 'variants.2.sku': SKU_TAKEN })
+  // Nothing was written by the refused saves; a clean save then succeeds.
+  assert.equal((await pool.query('SELECT sku FROM products WHERE id=$1', [target.id])).rows[0].sku, null)
+  assert.equal((await save(target.id, simple({ ...base, productSku: 'TARGET', variants: variants(['T-S', 'T-M', 'T-L']) }))).status, 200)
+  // Editing a saved Product onto a taken SKU is refused and keeps what was saved.
+  const saved = (await (await request('GET', `/api/v1/admin/products/${target.id}`)).json()).product
+  const edit = simple({ ...base, productSku: 'TARGET', media: saved.media.map((m) => ({ id: m.id, key: m.key, mediaId: m.mediaId, position: m.position, isActive: m.isActive, description: m.description })),
+    options: saved.options.map((o) => ({ id: o.id, key: o.key, name: o.name, position: o.position, isActive: o.isActive, values: o.values.map((v) => ({ id: v.id, key: v.key, label: v.label, position: v.position, isActive: v.isActive, priceAdjustmentCents: v.priceAdjustmentCents })) })),
+    variants: saved.variants.filter(({ isActive }) => isActive).map((v) => ({ id: v.id, key: v.key, valueKeys: v.valueIds.map((x) => `value:${x}`), sku: v.sku === 'T-L' ? 'OWN-L' : v.sku, priceOverrideCents: null, salePriceOverrideCents: null, onHand: v.onHand, expectedOnHand: v.onHand, mediaKey: v.media?.key ?? null, isActive: true })).concat(saved.variants.filter(({ isActive }) => !isActive).map((v) => ({ id: v.id, key: v.key, valueKeys: [], sku: v.sku, priceOverrideCents: null, salePriceOverrideCents: null, onHand: v.onHand, mediaKey: null, isActive: false }))) })
+  result = await attempt(edit)
+  const index = edit.variants.findIndex(({ sku }) => sku === 'OWN-L')
+  assert.deepEqual([result.status, result.error.fields], [409, { [`variants.${index}.sku`]: SKU_TAKEN }])
+  assert.deepEqual((await pool.query('SELECT sku FROM product_variants WHERE product_id=$1 AND is_active ORDER BY sku', [target.id])).rows.map(({ sku }) => sku), ['T-L', 'T-M', 'T-S'])
+})
+
+test('a SKU taken between the check and the write still names the exact field (constraint fallback)', async () => {
+  const { createProductService } = await import('../services/productService.js')
+  const { validateProduct } = await import('../validation/products.js')
+  const owner = await createDraft(); const target = await createDraft()
+  assert.equal((await save(owner.id, simple({ productSku: 'RACED' }))).status, 200)
+  // The pre-check sees nothing (as if the other save committed just after it ran).
+  const blind = (target_) => new Proxy(target_, { get(inner, key) {
+    if (key === 'query') return (sql, ...rest) => (typeof sql === 'string' && sql.includes('FROM sku_registry registry') ? Promise.resolve({ rows: [] }) : inner.query(sql, ...rest))
+    if (key === 'connect') return async () => blind(await inner.connect())
+    const value = inner[key]; return typeof value === 'function' ? value.bind(inner) : value
+  } })
+  const service = createProductService({ db: blind(pool), baseUrl: '/media', storage })
+  await assert.rejects(service.update(target.id, validateProduct(simple({ productSku: 'raced' })), adminId), (error) => {
+    assert.deepEqual([error.status, error.code, error.details?.fields ?? error.fields], [409, 'sku_taken', { productSku: SKU_TAKEN }])
+    return true
+  })
 })

@@ -26,19 +26,43 @@ function useDesktop() {
   )
 }
 
+/** Monday 00:00 of this week, local time: the line between "This week" and "Earlier". */
+function weekStart() {
+  const date = new Date()
+  date.setHours(0, 0, 0, 0)
+  date.setDate(date.getDate() - ((date.getDay() + 6) % 7))
+  return date.getTime()
+}
+
 /**
- * Order events (new orders), newest first. An entry with a place to go opens
- * it (and counts as read); its three-dot menu marks it read or unread, or
- * removes it, after which focus moves to a neighbour.
+ * Order events (new orders), newest first, in the Cosmic Beauty pattern: grouped into This week and
+ * Earlier, each a row with its icon (a dot while unread), title, the related Order and how long ago.
+ * The row opens the Order (and counts as read); its three-dot menu opens it, marks it read or
+ * unread, or dismisses it, after which focus moves to a neighbour.
  */
-function NotificationList({ items, onRead, onRemove }) {
+function NotificationList({ items, filter, onRead, onRemove }) {
   const navigate = useNavigate()
   const listRef = useRef(null)
-  if (items.length === 0) return <p className="text-muted">No notifications.</p>
+  if (items == null) return <p className="admin-notes__empty" role="status">Loading notifications…</p>
+  const shown = filter === 'unread' ? items.filter((note) => note.unread) : items
+  if (shown.length === 0) {
+    return <p className="admin-notes__empty">{filter === 'unread' ? 'You have no unread notifications.' : 'You have no notifications yet.'}</p>
+  }
+  const since = weekStart()
+  const groups = [
+    ['This week', shown.filter((note) => Date.parse(note.at) >= since)],
+    ['Earlier', shown.filter((note) => !(Date.parse(note.at) >= since))],
+  ].filter(([, notes]) => notes.length > 0)
 
-  function remove(index) {
-    const next = items[index + 1] ?? items[index - 1]
-    onRemove(items[index].id)
+  function open(note) {
+    onRead(note.id, true)
+    if (note.to) navigate(note.to)
+  }
+
+  function dismiss(note) {
+    const index = shown.indexOf(note)
+    const next = shown[index + 1] ?? shown[index - 1]
+    onRemove(note.id)
     requestAnimationFrame(() => {
       const target = next && listRef.current?.querySelector(`[data-note="${next.id}"]`)
       ;(target ?? listRef.current?.closest('dialog')?.querySelector('.dialog__close'))?.focus()
@@ -46,58 +70,42 @@ function NotificationList({ items, onRead, onRemove }) {
   }
 
   return (
-    <ul className="admin-notes" ref={listRef}>
-      {items.map((note, index) => {
-        const body = (
-          <>
-            <span className="admin-note__icon">
-              <Icon name={note.icon} />
-            </span>
-            <span className="admin-note__body">
-              <span className="admin-note__title">
-                {note.title}
-                {note.unread && <span className="visually-hidden"> (unread)</span>}
-              </span>
-              <span className="admin-note__detail">{note.detail}</span>
-              <time className="admin-note__meta" dateTime={note.at} title={formatWhen(note.at)}>
-                {formatAgo(note.at)}
-              </time>
-            </span>
-          </>
-        )
-        const className = `admin-note${note.unread ? ' is-unread' : ''}`
-        return (
-          <li className="admin-notes__item" key={note.id}>
-            {note.to ? (
-              <button
-                className={className}
-                type="button"
-                data-note={note.id}
-                onClick={() => {
-                  onRead(note.id, true)
-                  navigate(note.to)
-                }}
-              >
-                {body}
-              </button>
-            ) : (
-              <div className={className} data-note={note.id} tabIndex={-1}>
-                {body}
-              </div>
-            )}
-            <RowMenu
-              label={`Options for ${note.title}`}
-              items={[
-                note.unread
-                  ? { label: 'Mark as read', icon: 'view', onSelect: () => onRead(note.id, true) }
-                  : { label: 'Mark as unread', icon: 'bell', onSelect: () => onRead(note.id, false) },
-                { label: 'Remove', icon: 'close', onSelect: () => remove(index) },
-              ]}
-            />
-          </li>
-        )
-      })}
-    </ul>
+    <div ref={listRef}>
+      {groups.map(([label, notes]) => (
+        <section className="admin-notes__group" key={label} aria-labelledby={`admin-notes-${label === 'Earlier' ? 'earlier' : 'week'}`}>
+          <h3 className="admin-notes__group-label" id={`admin-notes-${label === 'Earlier' ? 'earlier' : 'week'}`}>{label}</h3>
+          <ul className="admin-notes">
+            {notes.map((note) => (
+              <li className={`admin-note${note.unread ? ' is-unread' : ''}`} key={note.id}>
+                <span className="admin-note__icon" aria-hidden="true">
+                  <Icon name={note.icon} />
+                </span>
+                <button className="admin-note__main" type="button" data-note={note.id} onClick={() => open(note)}>
+                  <span className="admin-note__title">
+                    {note.title}
+                    {note.unread && <span className="visually-hidden"> (unread)</span>}
+                  </span>
+                  <span className="admin-note__detail">{note.detail}</span>
+                  <time className="admin-note__time" dateTime={note.at} title={formatWhen(note.at)}>
+                    {formatAgo(note.at)}
+                  </time>
+                </button>
+                <RowMenu
+                  label={`Options for ${note.title}`}
+                  items={[
+                    ...(note.to ? [{ label: 'View order', icon: 'orders', onSelect: () => open(note) }] : []),
+                    note.unread
+                      ? { label: 'Mark as read', icon: 'check', onSelect: () => onRead(note.id, true) }
+                      : { label: 'Mark as unread', icon: 'bell', onSelect: () => onRead(note.id, false) },
+                    { label: 'Dismiss', icon: 'close', onSelect: () => dismiss(note) },
+                  ]}
+                />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
   )
 }
 
@@ -186,7 +194,9 @@ function AdminLayout() {
   const [collapsed, setCollapsed] = useState(false)
   const [navOpen, setNavOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
-  const [notifications, setNotifications] = useState([])
+  const [noteFilter, setNoteFilter] = useState('all')
+  // null until the first read lands: the drawer says Loading, never "no notifications", meanwhile.
+  const [notifications, setNotifications] = useState(null)
   const location = useLocation()
   // The server's list is the only truth; the unread count is always derived from it.
   const [sync] = useState(() => createNotificationSync({ apply: setNotifications }))
@@ -215,7 +225,7 @@ function AdminLayout() {
     setNotificationsOpen(false)
   }
 
-  const unread = notifications.filter((notification) => notification.unread).length
+  const unread = (notifications ?? []).filter((notification) => notification.unread).length
 
   return (
     <div className={`app-shell admin-shell${collapsed ? ' is-collapsed' : ''}`} data-layout="admin">
@@ -256,24 +266,35 @@ function AdminLayout() {
       </Drawer>
 
       <Drawer
-        className="sf-drawer"
+        className="sf-drawer admin-notes-drawer"
         closeOnBackdrop
         open={notificationsOpen}
         onClose={() => setNotificationsOpen(false)}
         title="Notifications"
       >
-        <div className="admin-notes__bar">
-          <p className="admin-notes__summary">{unread > 0 ? `${unread} unread` : 'No unread notifications.'}</p>
-          <button
-            className="admin-notes__mark"
-            type="button"
-            disabled={unread === 0}
-            onClick={() => sync.change((items) => items.map((item) => ({ ...item, unread: false })), markAllNotificationsRead)}
-          >
-            Mark all as read
-          </button>
+        <div className="admin-notes__toolbar" role="group" aria-label="Notification filters">
+          {[['all', 'All'], ['unread', 'Unread']].map(([value, label]) => (
+            <button key={value} className="admin-notes__tab" type="button" aria-pressed={noteFilter === value} onClick={() => setNoteFilter(value)}>
+              {label}
+            </button>
+          ))}
+          {unread > 0 && (
+            <button
+              className="admin-notes__mark"
+              type="button"
+              onClick={(event) => {
+                // The button leaves with the last unread entry: focus stays in the toolbar.
+                event.currentTarget.parentElement.querySelector('[aria-pressed="true"]')?.focus()
+                sync.change((items) => items.map((item) => ({ ...item, unread: false })), markAllNotificationsRead)
+              }}
+            >
+              Mark all read
+            </button>
+          )}
         </div>
-        <NotificationList items={notifications} onRead={readNotification} onRemove={removeNotification} />
+        <div className="admin-notes__scroll">
+          <NotificationList items={notifications} filter={noteFilter} onRead={readNotification} onRemove={removeNotification} />
+        </div>
       </Drawer>
 
       <AdminToast />

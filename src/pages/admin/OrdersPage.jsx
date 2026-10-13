@@ -35,7 +35,7 @@ function nextStep(order) {
 
 const EMAIL_TYPES = {
   customer_order_acknowledgment: 'Customer acknowledgment',
-  admin_new_order: 'Admin new-order email',
+  customer_order_cancelled: 'Customer cancellation',
 }
 
 function EmailDelivery({ state, onRetry }) {
@@ -44,20 +44,20 @@ function EmailDelivery({ state, onRetry }) {
   const value = (type) => {
     if (state.status !== 'ready') return <span className="text-muted">Loading…</span>
     const email = byType.get(type)
-    if (!email) return <span className="text-muted">{type === 'admin_new_order' ? 'Not configured' : 'Status unavailable'}</span>
-    return <><StatusBadge status={email.status} /><span>{email.recipientMasked}</span>{email.attempts > 0 && <span>Attempts: {email.attempts}</span>}{email.sentAt && <span>Sent {formatDateTime(email.sentAt)}</span>}{email.lastFailure && <span>{email.lastFailure}</span>}</>
+    if (!email) return <span className="text-muted">Status unavailable</span>
+    return <><StatusBadge status={email.status} /><a href={`mailto:${email.recipientEmail}`}>{email.recipientEmail}</a>{email.attempts > 0 && <span>Attempts: {email.attempts}</span>}{email.sentAt && <span>Sent {formatDateTime(email.sentAt)}</span>}{email.lastFailure && <span>{email.lastFailure}</span>}</>
   }
   return <section className="order-panel order-email" aria-labelledby="order-email-title" aria-busy={state.status === 'loading'}><h2 className="type-title" id="order-email-title">Email delivery</h2>{state.status === 'error'
     ? <div className="order-email__error"><p className="text-muted" role="status">Email status unavailable</p><Button className="button--compact" variant="secondary" onClick={onRetry}>Try again</Button></div>
-    : <dl className="order-facts">{Object.keys(EMAIL_TYPES).map((type) => <div key={type}><dt>{EMAIL_TYPES[type]}</dt><dd className="order-email__state">{value(type)}</dd></div>)}</dl>}</section>
+    : <dl className="order-facts">{Object.keys(EMAIL_TYPES).filter((type) => type !== 'customer_order_cancelled' || byType.has(type)).map((type) => <div key={type}><dt>{EMAIL_TYPES[type]}</dt><dd className="order-email__state">{value(type)}</dd></div>)}</dl>}</section>
 }
 
 function OrderDetails({ order, emailState, onEmailRetry }) {
   return <div className="admin-details">
     <p className="admin-details__status" id="order-status" tabIndex={-1}><StatusBadge status={order.status} /><span className="text-muted">Placed {formatDateTime(order.placedAt)}</span></p><p className="admin-details__next">{nextStep(order)}</p>
     <dl className="order-facts"><div><dt>Tracking ID</dt><dd>{order.reference}</dd></div><div><dt>Customer</dt><dd>{order.contact.name}</dd></div><div><dt>Phone</dt><dd><a href={`tel:${order.contact.phone}`}>{formatPhone(order.contact.phone)}</a></dd></div><div><dt>Email</dt><dd><a href={`mailto:${order.contact.email}`}>{order.contact.email}</a></dd></div><div><dt>Delivery zone</dt><dd>{zoneLabel(order.delivery.zone)}</dd></div><div><dt>Delivery area</dt><dd>{order.delivery.area}</dd></div><div><dt>Address</dt><dd>{[order.delivery.address, order.delivery.building].filter(Boolean).join(', ')}</dd></div>{order.delivery.notes && <div><dt>Notes</dt><dd>{order.delivery.notes}</dd></div>}</dl>
-    <section className="order-panel" aria-labelledby="order-payment-title"><h2 className="type-title" id="order-payment-title">Payment</h2><dl className="order-facts"><div><dt>Status</dt><dd>{order.paymentStatus === 'paid' ? 'Paid' : 'Unpaid'}</dd></div><div><dt>Method</dt><dd>{PAYMENT_METHODS[order.paymentMethod]}</dd></div>{order.whishPublicId && <div><dt>Whish Public ID</dt><dd>{order.whishPublicId}</dd></div>}{order.paidAt && <div><dt>Paid</dt><dd>{formatDateTime(order.paidAt)}</dd></div>}{order.reversedAt && <div><dt>Reversed</dt><dd>{formatDateTime(order.reversedAt)}</dd></div>}</dl></section>
-    <section className="order-panel" aria-labelledby="order-history-title"><h2 className="type-title" id="order-history-title">Status history</h2><ol className="admin-history">{order.history.map((entry) => <li key={entry.id}><StatusBadge status={entry.toStatus} /><time dateTime={entry.at}>{formatDateTime(entry.at)}</time>{entry.by && <span className="text-muted"> by {entry.by}</span>}</li>)}</ol></section>
+    <section className="order-panel" aria-labelledby="order-payment-title"><h2 className="type-title" id="order-payment-title">Payment</h2><dl className="order-facts order-payment-grid"><div><dt>Status</dt><dd><StatusBadge status={order.paymentStatus === 'paid' ? 'paid' : 'pending'} /></dd></div><div><dt>Method</dt><dd>{PAYMENT_METHODS[order.paymentMethod]}</dd></div>{order.whishPublicId && <div><dt>Whish Public ID</dt><dd>{order.whishPublicId}</dd></div>}{order.paidAt && <div><dt>Paid</dt><dd>{formatDateTime(order.paidAt)}</dd></div>}{order.reversedAt && <div><dt>Reversed</dt><dd>{formatDateTime(order.reversedAt)}</dd></div>}</dl></section>
+    <section className="order-panel" aria-labelledby="order-history-title"><h2 className="type-title" id="order-history-title">Status history</h2><ol className="admin-history order-history">{order.history.map((entry) => <li key={entry.id}><StatusBadge status={entry.toStatus} /><div><time dateTime={entry.at}>{formatDateTime(entry.at)}</time>{entry.by && <span className="text-muted">Changed by {entry.by}</span>}</div></li>)}</ol></section>
     <EmailDelivery state={emailState} onRetry={onEmailRetry} />
     <OrderSummary order={order} />
   </div>
@@ -92,7 +92,7 @@ function OrdersPage() {
     if (!detail.order || busyAction) return; setBusyAction(action)
     try {
       const order = action === 'mark_whish_paid' ? await markWhishPaid(detail.order.id, publicId) : await runOrderAction(detail.order.id, ACTIONS[action].route)
-      setDetail({ status: 'ready', id: selectedId, order }); setAsking(null); setWhish({ open: false, value: '', error: '' }); load(); showToast(action === 'mark_whish_paid' ? 'Whish payment recorded.' : 'Order updated.'); requestAnimationFrame(() => document.getElementById('order-status')?.focus())
+      setDetail({ status: 'ready', id: selectedId, order }); setAsking(null); setWhish({ open: false, value: '', error: '' }); load(); setEmailAttempt((n) => n + 1); showToast(action === 'mark_whish_paid' ? 'Whish payment recorded.' : 'Order updated.'); requestAnimationFrame(() => document.getElementById('order-status')?.focus())
     } catch (error) {
       if (action === 'mark_whish_paid' && error instanceof ApiError && (error.fields?.publicId || error.code === 'whish_public_id_used')) setWhish((current) => ({ ...current, error: error.fields?.publicId ?? 'This Whish Public ID is already recorded.' }))
       else {

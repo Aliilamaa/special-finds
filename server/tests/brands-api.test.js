@@ -323,6 +323,21 @@ test('archive and reactivate control public eligibility without changing Product
   assert.equal((await pool.query('SELECT logo_file_id FROM brands WHERE id = $1', [brand.id])).rows[0].logo_file_id, logo.id)
 })
 
+test('Brand archive is blocked only by active Products and allowed for Draft or Archived Products', async () => {
+  const blocked = await create('Active Products')
+  await pool.query("INSERT INTO products (status,name,slug,sku,base_price_cents,brand_id) VALUES ('active','Live','live-brand-block','LIVE-BRAND',100,$1)", [blocked.id])
+  let response = await request('PATCH', `/api/v1/admin/brands/${blocked.id}/status`, { body: { status: 'archived' } })
+  assert.equal(response.status, 409)
+  assert.deepEqual(await response.json(), { error: { code: 'brand_has_active_products', message: 'This brand canâ€™t be archived while active products use it.' } })
+  assert.equal((await pool.query('SELECT is_active FROM brands WHERE id=$1', [blocked.id])).rows[0].is_active, true)
+
+  const allowed = await create('Inactive Products')
+  await pool.query("INSERT INTO products (status,brand_id) VALUES ('draft',$1),('archived',$1)", [allowed.id])
+  response = await request('PATCH', `/api/v1/admin/brands/${allowed.id}/status`, { body: { status: 'archived' } })
+  assert.equal(response.status, 200)
+  assert.equal((await response.json()).brand.isActive, false)
+})
+
 test('Brand delete requires archive, blocks Product dependencies, and preserves Media', async () => {
   const logo = await uploadLogo('delete-safe.png')
   const empty = await create('Empty', { logoMediaId: logo.id })
@@ -391,7 +406,7 @@ test('public Brand DTO is active-only, ordered, allowlisted, and preserves exist
     'businessPhone', 'deliveryFeeInsideCents', 'deliveryFeeOutsideCents',
     'freeDelivery', 'instagramUrl', 'supportEmail',
   ])
-  assert.deepEqual(Object.keys(dto.content).sort(), ['announcementBar', 'policies', 'textBar'])
+  assert.deepEqual(Object.keys(dto.content).sort(), ['announcementBar', 'policies'])
   assert.doesNotMatch(
     JSON.stringify(dto),
     /Private|logo_file_id|productCount|isActive|createdAt|updatedAt|storage_key|special-finds-brands-test/i,

@@ -7,7 +7,9 @@ const PRODUCT_SELECT = `
 
 export async function findProduct(db, id, { lock = false } = {}) {
   return (await db.query(
-    `${PRODUCT_SELECT} WHERE product.id = $1${lock ? ' FOR UPDATE OF product' : ''}`,
+    `${lock ? "WITH catalog_lock AS (SELECT pg_advisory_xact_lock(hashtext('special-finds-catalog-status'))) " : ''}
+     ${PRODUCT_SELECT}${lock ? ' CROSS JOIN catalog_lock' : ''}
+     WHERE product.id = $1${lock ? ' FOR UPDATE OF product' : ''}`,
     [id],
   )).rows[0] ?? null
 }

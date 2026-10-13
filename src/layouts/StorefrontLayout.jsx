@@ -47,10 +47,12 @@ function StorefrontLayout() {
           Skip to content
         </a>
         {/* Not sticky: it scrolls away and the header sticks on its own. */}
-        {/* It announces the free-delivery promotion, so it ends with it. */}
         {announcement?.visible && (
           <div className="sf-announcement">
-            <p className="container">{announcement.text}</p>
+            <div className="sf-announcement__track" aria-label={announcement.text}>
+              <span aria-hidden="true">{announcement.text}</span>
+              <span aria-hidden="true">{announcement.text}</span>
+            </div>
           </div>
         )}
         <SiteHeader />

@@ -11,7 +11,7 @@ import { MigrationError, runMigrations } from '../db/migrate.js'
 const { Pool } = pg
 const silent = { info() {}, error() {} }
 
-test('all migrations build a clean schema including the Order email outbox', async () => {
+test('all migrations build a clean schema including email outbox and Admin password resets', async () => {
   const config = loadConfig(process.env)
   const control = new Pool({ connectionString: config.databaseUrl })
   const schema = `migration_clean_${process.pid}`
@@ -20,12 +20,13 @@ test('all migrations build a clean schema including the Order email outbox', asy
   await control.query(`CREATE SCHEMA ${schema}`)
   const isolated = new Pool({ connectionString: config.databaseUrl, options: `-c search_path=${schema}` })
   try {
-    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 13)
+    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 15)
     const state = (await isolated.query(
-      "SELECT to_regclass('email_outbox') AS outbox,(SELECT count(*)::int FROM schema_migrations) AS migrations,(SELECT count(*)::int FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='order_items' AND column_name='image_url') AS image_url",
+      "SELECT to_regclass('email_outbox') AS outbox,to_regclass('admin_password_resets') AS resets,(SELECT count(*)::int FROM schema_migrations) AS migrations,(SELECT count(*)::int FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='order_items' AND column_name='image_url') AS image_url",
     )).rows[0]
     assert.equal(state.outbox, 'email_outbox')
-    assert.equal(state.migrations, 13)
+    assert.equal(state.resets, 'admin_password_resets')
+    assert.equal(state.migrations, 15)
     assert.equal(state.image_url, 1)
     assert.equal(await runMigrations({ pool: isolated, logger: silent }), 0)
   } finally {
@@ -35,7 +36,7 @@ test('all migrations build a clean schema including the Order email outbox', asy
   }
 })
 
-test('migrations 012 and 013 upgrade a schema already at 011 and then apply nothing more', async () => {
+test('migrations 012 to 015 upgrade a schema already at 011 and then apply nothing more', async () => {
   const config = loadConfig(process.env)
   const control = new Pool({ connectionString: config.databaseUrl })
   const schema = `migration_upgrade_${process.pid}`
@@ -49,9 +50,14 @@ test('migrations 012 and 013 upgrade a schema already at 011 and then apply noth
     for (const name of (await readdir(source)).filter((file) => file < '012')) await copyFile(new URL(name, source), path.join(upTo011, name))
     assert.equal(await runMigrations({ pool: isolated, directory: upTo011, logger: silent }), 11)
     assert.equal((await isolated.query("SELECT to_regclass('email_outbox') AS outbox")).rows[0].outbox, null)
-    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 2)
+    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 4)
     assert.equal((await isolated.query("SELECT to_regclass('email_outbox') AS outbox")).rows[0].outbox, 'email_outbox')
+    assert.equal((await isolated.query("SELECT to_regclass('admin_password_resets') AS resets")).rows[0].resets, 'admin_password_resets')
     assert.equal((await isolated.query("SELECT count(*)::int AS count FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='order_items' AND column_name='image_url'")).rows[0].count, 1)
+    // 014: the cancellation email is an allowed message type, paired with its own template version only.
+    const checks = (await isolated.query("SELECT conname, pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conrelid = to_regclass('email_outbox') AND conname IN ('email_outbox_message_type_check','email_outbox_template_check') ORDER BY conname")).rows
+    assert.match(checks[0].definition, /customer_order_cancelled/)
+    assert.match(checks[1].definition, /'customer_order_cancelled'::text\) AND \(template_version = 'customer-order-cancelled:v1'/)
     assert.equal(await runMigrations({ pool: isolated, logger: silent }), 0)
   } finally {
     await isolated.end()

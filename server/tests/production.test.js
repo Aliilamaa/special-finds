@@ -38,7 +38,7 @@ function fakeResend(...answers) {
   }
   return { calls, fetchImpl }
 }
-const message = { idempotencyKey: 'order:7:customer-order-ack:v1', to: 'maya@example.com', subject: 'Special Finds order #007 received', text: 'Hi Maya', html: '<p>Hi Maya</p>' }
+const message = { idempotencyKey: 'order:7:customer-order-ack:v1', to: 'maya@gmail.com', subject: 'Special Finds order #007 received', text: 'Hi Maya', html: '<p>Hi Maya</p>' }
 
 async function product() {
   sequence += 1
@@ -48,7 +48,7 @@ async function product() {
 }
 const checkoutBody = (item) => ({
   checkoutKey: crypto.randomUUID(),
-  customer: { name: 'Maya Saad', email: 'maya@example.com', phone: '70 123 456' },
+  customer: { name: 'Maya Saad', email: 'maya@gmail.com', phone: '70 123 456' },
   delivery: { zone: 'inside_beirut', area: 'Hamra', address: 'Main Street', building: '', notes: '' },
   lines: [{ productId: item.productId, variantId: item.variantId, quantity: 1, expectedRegularCents: 5000, expectedUnitCents: 4000 }],
   expected: { subtotalCents: 4000, deliveryFeeCents: 500, totalCents: 4500 },
@@ -78,7 +78,7 @@ test('Resend transport sends one recipient with the configured sender, the stabl
   assert.equal(call.signal, signal, 'the dispatcher timeout aborts the HTTP request')
   assert.equal(call.redirect, 'error', 'the key never follows a redirect')
   assert.deepEqual(call.headers, { Authorization: `Bearer ${KEY}`, 'Content-Type': 'application/json', 'Idempotency-Key': message.idempotencyKey })
-  assert.deepEqual(call.body, { from: 'Special Finds <orders@shop.example>', to: 'maya@example.com', subject: message.subject, text: message.text, html: message.html })
+  assert.deepEqual(call.body, { from: 'Special Finds <orders@shop.example>', to: 'maya@gmail.com', subject: message.subject, text: message.text, html: message.html })
   assert.equal(typeof call.body.to, 'string', 'exactly one recipient, never cc/bcc')
   for (const odd of [{}, { id: 12345 }, { id: null }, { id: { nested: true } }, []]) {
     assert.deepEqual(await createResendTransport({ apiKey: KEY, from: 'x <a@b.example>', fetchImpl: fakeResend({ body: odd }).fetchImpl }).send(message), { providerMessageId: null }, JSON.stringify(odd))
@@ -93,7 +93,7 @@ test('Resend failures map to safe retryable or permanent codes and never carry p
     [{ status: 503, body: { name: 'service_unavailable' } }, 'resend_unavailable', true],
     [{ status: 409, body: { name: 'concurrent_idempotent_requests' } }, 'resend_busy', true],
     [{ status: 409, body: { name: 'invalid_idempotent_request' } }, 'resend_idempotency_conflict', false],
-    [{ status: 422, body: { name: 'missing_required_field', message: 'maya@example.com bad' } }, 'resend_invalid_request', false],
+    [{ status: 422, body: { name: 'missing_required_field', message: 'maya@gmail.com bad' } }, 'resend_invalid_request', false],
     [{ status: 400, body: { name: 'validation_error' } }, 'resend_invalid_request', false],
     [{ status: 401, body: { name: 'missing_api_key' } }, 'resend_unauthorized', false],
     [{ status: 403, body: { name: 'validation_error', message: 'domain not verified' } }, 'resend_sender_rejected', false],
@@ -327,7 +327,7 @@ test('production config path: Resend transport, one dispatcher, HTTPS links, sen
       assert.equal(call.body.from, 'Special Finds <orders@shop.example>')
       assert.doesNotMatch(`${call.body.text}${call.body.html}`, /http:\/\/|ws:\/\//, 'no mixed-content links')
     }
-    const customer = resend.calls.find((call) => call.body.to === 'maya@example.com')
+    const customer = resend.calls.find((call) => call.body.to === 'maya@gmail.com')
     assert.match(customer.body.text, /https:\/\/shop\.example\/track-order/)
     assert.deepEqual((await pool.query('SELECT provider_message_id FROM email_outbox ORDER BY id')).rows.map((row) => row.provider_message_id).sort(), ['resend-1', 'resend-2'])
   } finally { await runtime.close() }

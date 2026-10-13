@@ -1,4 +1,4 @@
-import { normalizeEmailAddress } from '../../shared/email.js'
+import { checkCustomerEmail } from '../../shared/customer-email.js'
 import { normalizeLebaneseMobile } from '../../shared/phone.js'
 import { HttpError } from '../utils/http-error.js'
 
@@ -43,8 +43,10 @@ export function validateCheckout(body) {
 
   const customer = only(body.customer, ['name', 'email', 'phone'], fields, 'customer.') ? body.customer : {}
   const name = text(customer.name, 'customer.name', fields, 120)
-  const email = normalizeEmailAddress(customer.email)
-  if (!email) fields['customer.email'] = 'Enter a valid email address.'
+  // Approved mainstream providers only (shared/customer-email.js), enforced here whatever the client did.
+  const checked = checkCustomerEmail(customer.email)
+  if (checked.error) fields['customer.email'] = checked.error
+  const email = checked.email ?? null
   const phone = normalizeLebaneseMobile(customer.phone)
   if (!phone) fields['customer.phone'] = 'Enter a valid Lebanese mobile number.'
 

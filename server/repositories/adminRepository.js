@@ -50,6 +50,23 @@ export async function updateAdmin(db, id, { username, email, name, passwordHash 
   return result.rows[0]
 }
 
+export async function updateAdminAccount(db, id, { username, email }) {
+  return (await db.query(
+    `UPDATE admins
+     SET username = $2, email = $3
+     WHERE id = $1 AND is_enabled = true
+     RETURNING id, username, email, name`,
+    [id, username, email],
+  )).rows[0] ?? null
+}
+
+export async function updateAdminPassword(db, id, passwordHash) {
+  return (await db.query(
+    `UPDATE admins SET password_hash = $2 WHERE id = $1 AND is_enabled = true RETURNING id`,
+    [id, passwordHash],
+  )).rows[0] ?? null
+}
+
 export async function updateLastLogin(db, id) {
   await db.query('UPDATE admins SET last_login_at = clock_timestamp() WHERE id = $1', [id])
 }

@@ -60,6 +60,13 @@ const facts = () => `<table role="presentation" width="100%" cellspacing="0" cel
 const button = (href, label) => `<table role="presentation" cellspacing="0" cellpadding="0" style="margin-top:16px"><tr><td bgcolor="${COLORS.pink}" style="border-radius:12px"><a href="${escapeHtml(href)}" style="display:inline-block;padding:14px 24px;${font};color:${COLORS.ink};font-size:16px;font-weight:700;text-decoration:none">${label}</a></td></tr></table>`
 const shell = (body) => `<!doctype html><html><body style="margin:0;padding:0;background:${COLORS.page}"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="${COLORS.page}"><tr><td align="center" style="padding:24px 12px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="${COLORS.panel}" style="max-width:600px;border:1px solid ${COLORS.line};border-radius:18px;border-collapse:separate;overflow:hidden"><tr><td style="${cell};padding-top:22px;padding-bottom:22px;${font};color:${COLORS.pink};font-size:19px;font-weight:700">Special Finds</td></tr>${body}<tr><td style="${cell};padding-top:18px;padding-bottom:18px;border-top:1px solid ${COLORS.line};${font};color:${COLORS.muted};font-size:13px">Special Finds</td></tr></table></td></tr></table></body></html>`
 
+export function renderPasswordResetEmail({ resetUrl }) {
+  const subject = 'Reset your Special Finds Admin password'
+  const text = `A password reset was requested for the Special Finds Admin account.\n\nChoose a new password: ${resetUrl}\n\nThis link expires in 30 minutes and can be used once. If you did not request it, you can ignore this email.`
+  const html = shell(`<tr><td style="${cell};padding-top:30px;padding-bottom:30px;border-top:1px solid ${COLORS.line}"><h1 style="margin:0 0 16px;${font};color:${COLORS.text};font-size:32px;line-height:1.15">Reset your Admin password</h1><p style="margin:0;${font};color:${COLORS.muted};font-size:16px;line-height:1.55">A password reset was requested for your Special Finds Admin account.</p>${button(resetUrl, 'Choose a new password')}</td></tr>${section(`<p style="margin:0;${font};color:${COLORS.muted};font-size:14px;line-height:1.55">This secure link expires in 30 minutes and can be used once. If you did not request it, you can ignore this email.</p>`)}`)
+  return { subject, text, html }
+}
+
 function customerTemplate(snapshot, appOrigin) {
   const { order, items } = snapshot
   const trackUrl = `${appOrigin}/track-order`
@@ -107,9 +114,39 @@ Review orders: ${ordersUrl}`
   return { subject, text, html }
 }
 
+// Cancellation is allowed only before confirmation, when nothing has been paid (COD is paid at dispatch,
+// Whish only after confirmation). The wording follows the stored payment state and promises no refund.
+function paymentNote(order) {
+  return order.payment_status === 'unpaid' ? 'No payment was taken, so nothing is due.' : 'Contact Special Finds about this order’s payment.'
+}
+
+function cancellationTemplate(snapshot, appOrigin) {
+  const { order, items } = snapshot
+  const trackUrl = `${appOrigin}/track-order`
+  const subject = `Special Finds order ${orderNumber(order.number)} cancelled`
+  const text = `Hi ${clean(order.customer_name)},
+
+Your order has been cancelled.
+Order ${orderNumber(order.number)}
+Tracking reference: ${clean(order.tracking_id)}
+Status: Cancelled
+
+${textItems(items)}
+
+${totalsText(order)}
+
+Payment: Cash on delivery. ${paymentNote(order)}
+
+You can see this order's status at ${trackUrl} with your tracking reference and phone number.`
+  const status = `<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td style="padding:5px 0;${font};color:${COLORS.muted};font-size:14px">Status</td><td align="right" style="padding:5px 0;${font};color:${COLORS.text};font-size:14px">Cancelled</td></tr><tr><td style="padding:5px 0;${font};color:${COLORS.muted};font-size:14px">Payment method</td><td align="right" style="padding:5px 0;${font};color:${COLORS.text};font-size:14px">Cash on delivery</td></tr></table><p style="margin:12px 0 0;${font};color:${COLORS.muted};font-size:14px;line-height:1.5">${escapeHtml(paymentNote(order))}</p>`
+  const html = shell(`<tr><td style="${cell};padding-top:30px;padding-bottom:26px;border-top:1px solid ${COLORS.line}"><h1 style="margin:0 0 16px;${font};color:${COLORS.text};font-size:32px;line-height:1.15">Your order has been cancelled</h1><p style="margin:0 0 6px;${font};color:${COLORS.text};font-size:17px;line-height:1.55">Hello ${escapeHtml(order.customer_name)},</p><p style="margin:0 0 20px;${font};color:${COLORS.muted};font-size:16px;line-height:1.55">Your order has been cancelled and won&rsquo;t be delivered.</p>${meta(order)}</td></tr>${section(`${heading('Order summary')}<table role="presentation" width="100%" cellspacing="0" cellpadding="0">${htmlItems(items)}</table>`)}${section(`${heading('Order totals')}${totalsHtml(order)}<div style="height:14px"></div>${status}`)}${section(`${heading('Order status')}<p style="margin:0;${font};color:${COLORS.muted};font-size:15px;line-height:1.5">Use the reference above and your checkout phone number to see this order&rsquo;s status.</p>${button(trackUrl, 'View order status')}`)}`)
+  return { subject, text, html }
+}
+
 export function renderOrderEmail({ messageType, snapshot, appOrigin }) {
   if (!snapshot?.order || !Array.isArray(snapshot.items)) throw new TypeError('An Order email snapshot is required.')
   if (messageType === EMAIL_MESSAGE.CUSTOMER_ACKNOWLEDGMENT) return customerTemplate(snapshot, appOrigin)
   if (messageType === EMAIL_MESSAGE.ADMIN_NEW_ORDER) return adminTemplate(snapshot, appOrigin)
+  if (messageType === EMAIL_MESSAGE.CUSTOMER_CANCELLATION) return cancellationTemplate(snapshot, appOrigin)
   throw new TypeError('Unsupported Order email message type.')
 }

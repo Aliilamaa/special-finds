@@ -71,7 +71,7 @@ async function product() {
 }
 const checkoutBody = (item) => ({
   checkoutKey: crypto.randomUUID(),
-  customer: { name: 'Maya Saad', email: 'maya@example.com', phone: '70 123 456' },
+  customer: { name: 'Maya Saad', email: 'maya@gmail.com', phone: '70 123 456' },
   delivery: { zone: 'inside_beirut', area: 'Hamra', address: 'Main Street', building: '', notes: '' },
   lines: [{ productId: item.productId, variantId: item.variantId, quantity: 1, expectedRegularCents: 5000, expectedUnitCents: 4000 }],
   expected: { subtotalCents: 4000, deliveryFeeCents: 500, totalCents: 4500 },

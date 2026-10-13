@@ -548,7 +548,7 @@ function categoryActions(node, parent, { onEdit, onStatus, onDelete }) {
     ? [
         edit,
         { label: 'Add subcategory', icon: 'plus', onSelect: () => onEdit({ node: null, parentId: node.id }) },
-        { label: 'Archive', icon: 'archive', tone: 'warning', onSelect: () => onStatus(node, false) },
+        { label: 'Archive', icon: 'archive', tone: 'warning', disabled: node.activeProductCount > 0, disabledReason: 'This category canâ€™t be archived while active products use it.', onSelect: () => onStatus(node, false) },
       ]
     : [
         edit,
@@ -732,6 +732,7 @@ function ArchiveCategoryDialog({ category, busy, error, onConfirm, onClose }) {
         This hides the category{descendants ? ' and its subcategories' : ''} from the storefront.
         {descendants ? ' Subcategory statuses will not change.' : ''}
       </p>
+      {category?.activeProductCount > 0 && <p className="field__message field__message--error">This category canâ€™t be archived while active products use it.</p>}
       {error && <p className="field__message field__message--error" role="alert">{error}</p>}
     </Modal>
   )
@@ -816,15 +817,15 @@ export function CategoriesPage() {
   const target = editing && (entry ? { node: entry.node, parentId: entry.parent?.id ?? null } : { node: null, parentId: editing.parentId })
 
   async function confirmArchive() {
-    if (archiveBusy) return
+    if (archiveBusy || archiving?.activeProductCount > 0) return
     setArchiveBusy(true)
     setArchiveError('')
     try {
       await setAdminCategoryStatus(archiving.id, 'archived')
       setArchiving(null)
       showToast('Category archived.')
-    } catch {
-      setArchiveError('Category was not archived. Nothing changed; try again.')
+    } catch (error) {
+      setArchiveError(error instanceof ApiError ? error.message : 'Category was not archived. Nothing changed; try again.')
     } finally {
       setArchiveBusy(false)
     }
@@ -1214,6 +1215,7 @@ function ArchiveBrandDialog({ brand, busy, error, onConfirm, onClose }) {
       }
     >
       <p>This hides the brand from the storefront. Products and the logo will not be changed.</p>
+      {brand?.activeProductCount > 0 && <p className="field__message field__message--error">This brand canâ€™t be archived while active products use it.</p>}
       {error && <p className="field__message field__message--error" role="alert">{error}</p>}
     </Modal>
   )
@@ -1263,15 +1265,15 @@ export function BrandsPage() {
   }
 
   async function confirmArchive() {
-    if (archiveBusy) return
+    if (archiveBusy || archiving?.activeProductCount > 0) return
     setArchiveBusy(true)
     setArchiveError('')
     try {
       await setAdminBrandStatus(archiving.id, 'archived')
       setArchiving(null)
       showToast('Brand archived.')
-    } catch {
-      setArchiveError('Brand was not archived. Nothing changed; try again.')
+    } catch (error) {
+      setArchiveError(error instanceof ApiError ? error.message : 'Brand was not archived. Nothing changed; try again.')
     } finally {
       setArchiveBusy(false)
     }
@@ -1380,7 +1382,7 @@ export function BrandsPage() {
                     items={[
                       { label: 'Edit', icon: 'edit', onSelect: () => open(brand.id) },
                       ...(isActive(brand)
-                        ? [{ label: 'Archive', icon: 'archive', tone: 'warning', onSelect: () => setStatus(brand, false) }]
+                        ? [{ label: 'Archive', icon: 'archive', tone: 'warning', disabled: brand.activeProductCount > 0, disabledReason: 'This brand canâ€™t be archived while active products use it.', onSelect: () => setStatus(brand, false) }]
                         : [
                             { label: 'Reactivate', icon: 'check', tone: 'success', onSelect: () => setStatus(brand, true) },
                             { label: 'Delete', icon: 'trash', tone: 'danger', onSelect: () => {

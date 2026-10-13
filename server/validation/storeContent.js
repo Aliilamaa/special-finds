@@ -4,14 +4,13 @@ import { validateEmail } from './auth.js'
 
 export const CONTENT_SECTIONS = Object.freeze([
   'announcement_bar',
-  'text_bar',
   'delivery_policy',
   'cancellation_refund_policy',
   'privacy_policy',
   'terms_and_conditions',
 ])
 
-const BAR_LIMITS = Object.freeze({ announcement_bar: 80, text_bar: 120 })
+const BAR_LIMITS = Object.freeze({ announcement_bar: 80 })
 const STORE_FIELDS = Object.freeze([
   'supportEmail',
   'businessPhone',

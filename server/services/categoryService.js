@@ -1,6 +1,7 @@
 import { withTransaction } from '../db/pool.js'
 import {
   categoryDeleteBlockers,
+  categoryActiveProductCount,
   deleteCategory,
   findCategories,
   findCategoryById,
@@ -86,6 +87,7 @@ export function adminCategoryTree(rows, baseUrl) {
     isActive: row.is_active,
     image: imageDto(row, baseUrl),
     directProductCount: row.direct_product_count,
+    directActiveProductCount: row.direct_active_product_count,
     childCount: row.child_count,
     children: [],
   }]))
@@ -97,6 +99,7 @@ export function adminCategoryTree(rows, baseUrl) {
   function total(node) {
     ordered(node.children)
     node.productCount = node.directProductCount + node.children.reduce((sum, child) => sum + total(child), 0)
+    node.activeProductCount = node.directActiveProductCount + node.children.reduce((sum, child) => sum + child.activeProductCount, 0)
     return node.productCount
   }
   ordered(roots).forEach(total)
@@ -223,7 +226,11 @@ export function createCategoryService({ db, storage, baseUrl }) {
     async setStatus(id, isActive) {
       try {
         await withTransaction(db, async (client) => {
+          await client.query("SELECT pg_advisory_xact_lock(hashtext('special-finds-catalog-status'))")
           if (!await findCategoryById(client, id, { lock: true })) throw notFound()
+          if (!isActive && await categoryActiveProductCount(client, id)) {
+            throw new HttpError(409, 'category_has_active_products', 'This category canâ€™t be archived while active products use it.')
+          }
           await updateCategoryStatus(client, id, isActive)
         })
       } catch (error) {

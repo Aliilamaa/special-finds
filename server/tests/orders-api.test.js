@@ -34,7 +34,7 @@ async function product({ name = 'Rose Bag', sku = `BAG-${++sequence}`, price = 5
 
 const checkoutBody = (item, overrides = {}) => ({
   checkoutKey: crypto.randomUUID(),
-  customer: { name: 'Maya Saad', email: 'maya@example.com', phone: '70 123 456' },
+  customer: { name: 'Maya Saad', email: 'maya@gmail.com', phone: '70 123 456' },
   delivery: { zone: 'inside_beirut', area: 'Hamra', address: 'Main Street', building: '', notes: '' },
   lines: [{ productId: item.productId, variantId: item.variantId, quantity: 1, expectedRegularCents: item.regularCents, expectedUnitCents: item.unitCents }],
   expected: { subtotalCents: item.unitCents, deliveryFeeCents: 500, totalCents: item.unitCents + 500 },
@@ -81,20 +81,29 @@ test('checkout creates one immutable pending COD snapshot, reservation, history 
   assert.equal((await one('SELECT count(*)::int AS count FROM payment_transactions')).count, 0)
 })
 
-test('checkout accepts practical email domains and Lebanese mobiles, while malformed contact data writes nothing', async () => {
+test('checkout accepts approved email providers and Lebanese mobiles, while malformed or unsupported contact data writes nothing', async () => {
   const item = await product({ stock: 30 })
-  const validEmails = ['customer@GMAIL.COM', 'person@company.com', 'person@domain.co.uk']
+  const validEmails = ['customer@GMAIL.COM', '  Person.Name@Outlook.com  ', 'someone@yahoo.co.uk']
   const validPhones = ['03 123 456', '70 123 456', '71 123 456', '76 123 456', '78 123 456', '79 123 456', '81 123 456', '+961 3 123 456', '+961 70 123 456', '+961 71 123 456', '+961 76 123 456', '+961 78 123 456', '+961 79 123 456', '+961 81 123 456']
   for (const email of validEmails) {
     const response = await publicPost('/orders', checkoutBody(item, { customer: { name: 'Maya Saad', email, phone: '70 123 456' } }))
     assert.equal(response.status, 201, email)
   }
   for (const phone of validPhones) {
-    const response = await publicPost('/orders', checkoutBody(item, { customer: { name: 'Maya Saad', email: 'maya@example.com', phone } }))
+    const response = await publicPost('/orders', checkoutBody(item, { customer: { name: 'Maya Saad', email: 'maya@gmail.com', phone } }))
     assert.equal(response.status, 201, phone)
   }
   const accepted = validEmails.length + validPhones.length
   assert.equal((await one('SELECT count(*)::int AS count FROM orders')).count, accepted)
+  // Domain lowercased, local part as typed, whitespace trimmed.
+  assert.deepEqual((await pool.query("SELECT DISTINCT customer_email FROM orders WHERE customer_email <> 'maya@gmail.com'")).rows.map(({ customer_email: email }) => email).sort(), ['Person.Name@outlook.com', 'customer@gmail.com', 'someone@yahoo.co.uk'])
+
+  // A direct API call cannot bypass the provider allowlist.
+  for (const email of ['person@company.com', 'person@domain.co.uk', 'someone@asdad.com', 'user@gmial.com', 'user@mail.gmail.com', 'user@gmail.com.lb', 'owner@specialfindslb.com']) {
+    const response = await publicPost('/orders', checkoutBody(item, { customer: { name: 'Maya Saad', email, phone: '70 123 456' } }))
+    assert.equal(response.status, 422, email)
+    assert.deepEqual((await response.json()).error.fields, { 'customer.email': 'Please use a supported email provider.' }, email)
+  }
 
   const invalidEmails = ['dasdw@', 'abc', 'a@b', '@gmail.com', 'user@', 'user@.com', 'user@example.', 'user..name@example.com', 'user@example..com', 'user@-example.com', 'user@example-.com', 'user@@example.com', 'first@example.com,second@example.com', 'user @example.com', `user@example.com\n`, 'a'.repeat(255), ['user@example.com'], { value: 'user@example.com' }]
   for (const email of invalidEmails) {
@@ -104,7 +113,7 @@ test('checkout accepts practical email domains and Lebanese mobiles, while malfo
   }
   const invalidPhones = ['08 123 456', '01 123 456', '04 123 456', '05 123 456', '06 123 456', '09 123 456', '72 123 456', '77 123 456', '70 123', '70 123 4567', '70 ABC 456', '+962 70 123 456', '70 123 456 / 71 123 456', `70 123 456\n`, ['70 123 456'], { value: '70 123 456' }]
   for (const phone of invalidPhones) {
-    const response = await publicPost('/orders', checkoutBody(item, { customer: { name: 'Maya Saad', email: 'maya@example.com', phone } }))
+    const response = await publicPost('/orders', checkoutBody(item, { customer: { name: 'Maya Saad', email: 'maya@gmail.com', phone } }))
     assert.equal(response.status, 422, String(phone))
   }
   for (const table of ['orders', 'order_items', 'order_status_history', 'admin_notifications']) {
@@ -182,6 +191,13 @@ test('confirm preserves reservation; cancel releases it without moving On hand',
   assert.equal((await response.json()).order.status, 'cancelled')
   assert.equal((await one('SELECT stock FROM product_variants WHERE id=$1', [item.variantId])).stock, 3)
   assert.equal((await one('SELECT reserved FROM variant_stock WHERE variant_id=$1', [item.variantId])).reserved, '1')
+  // The customer's cancellation email is queued with it, once; the confirmed Order has none.
+  const cancellations = async () => (await pool.query("SELECT order_id,recipient_email FROM email_outbox WHERE message_type='customer_order_cancelled'")).rows
+  assert.deepEqual((await cancellations()).map((row) => [String(row.order_id), row.recipient_email]), [[orderId, 'maya@gmail.com']])
+  assert.equal((await admin('POST', `/orders/${orderId}/cancel`, {})).status, 409)
+  assert.equal((await cancellations()).length, 1)
+  const emails = (await (await admin('GET', `/orders/${orderId}/emails`)).json()).emails
+  assert.deepEqual(emails.map(({ type, status }) => [type, status]).find(([type]) => type === 'customer_order_cancelled'), ['customer_order_cancelled', 'pending'])
 })
 
 test('COD dispatch and failure atomically move stock and append one payment plus reversal', async () => {
@@ -257,7 +273,7 @@ test('Track Order is phone-normalized, privacy-neutral and excludes payment/Admi
   for (const body of failures) { response = await publicPost('/track-order', body); bodies.push([response.status, await response.json()]) }
   assert.deepEqual(bodies[0], bodies[1])
 
-  const local03 = checkoutBody(item, { customer: { name: 'Maya Saad', email: 'maya@example.com', phone: '03 654 321' } })
+  const local03 = checkoutBody(item, { customer: { name: 'Maya Saad', email: 'maya@gmail.com', phone: '03 654 321' } })
   const order03 = (await (await publicPost('/orders', local03)).json()).order
   response = await publicPost('/track-order', { trackingId: order03.reference, phone: '+961 3 654 321' })
   assert.equal(response.status, 200)
@@ -290,7 +306,7 @@ test('protected Admin email state is safe for pending, processing, sent, failed 
   await pool.query("UPDATE store_settings SET order_notification_email='admin@example.com'")
   const create = async () => {
     const payload = await (await publicPost('/orders', checkoutBody(await product()))).json()
-    assert.doesNotMatch(JSON.stringify(payload), /admin@example|recipientMasked|lastFailure|providerMessageId|email_outbox|attempts/i)
+    assert.doesNotMatch(JSON.stringify(payload), /admin@example|recipientEmail|lastFailure|providerMessageId|email_outbox|attempts/i)
     const placed = payload.order
     return orderIdFor(placed)
   }
@@ -298,12 +314,12 @@ test('protected Admin email state is safe for pending, processing, sent, failed 
   let response = await admin('GET', `/orders/${pendingId}/emails`)
   assert.equal(response.status, 200)
   let emails = (await response.json()).emails
-  assert.deepEqual(emails.map(({ type, recipientMasked, status, attempts, sentAt, lastFailure }) => ({ type, recipientMasked, status, attempts, sentAt, lastFailure })), [
-    { type: 'customer_order_acknowledgment', recipientMasked: 'm***@example.com', status: 'pending', attempts: 0, sentAt: null, lastFailure: null },
-    { type: 'admin_new_order', recipientMasked: 'a***@example.com', status: 'pending', attempts: 0, sentAt: null, lastFailure: null },
+  assert.deepEqual(emails.map(({ type, recipientEmail, status, attempts, sentAt, lastFailure }) => ({ type, recipientEmail, status, attempts, sentAt, lastFailure })), [
+    { type: 'customer_order_acknowledgment', recipientEmail: 'maya@gmail.com', status: 'pending', attempts: 0, sentAt: null, lastFailure: null },
+    { type: 'admin_new_order', recipientEmail: 'admin@example.com', status: 'pending', attempts: 0, sentAt: null, lastFailure: null },
   ])
-  assert.doesNotMatch(JSON.stringify(emails), /claim|lease|provider|maya@example|admin@example|last_error|outbox/i)
-  for (const email of emails) assert.deepEqual(Object.keys(email).sort(), ['attempts', 'lastFailure', 'recipientMasked', 'sentAt', 'status', 'type'])
+  assert.doesNotMatch(JSON.stringify(emails), /claim|lease|provider|last_error|outbox/i)
+  for (const email of emails) assert.deepEqual(Object.keys(email).sort(), ['attempts', 'lastFailure', 'recipientEmail', 'sentAt', 'status', 'type'])
   // Email state is backend-owned: no write verb exists on the email resource.
   for (const [method, path] of [['POST', 'emails'], ['PATCH', 'emails'], ['PUT', 'emails'], ['DELETE', 'emails'], ['POST', 'emails/send'], ['PATCH', 'emails/1']]) {
     const body = method === 'DELETE' ? undefined : { status: 'sent', attempts: 0, recipient: 'x@example.com', claimToken: 'x', providerMessageId: 'x' }
@@ -312,7 +328,7 @@ test('protected Admin email state is safe for pending, processing, sent, failed 
   }
   assert.equal((await one("SELECT count(*)::int AS count FROM email_outbox WHERE order_id=$1 AND status='pending' AND attempt_count=0", [pendingId])).count, 2)
   const storefront = await (await request('GET', '/storefront/products')).text()
-  assert.doesNotMatch(storefront, /recipientMasked|lastFailure|providerMessageId|email_outbox|attempt_count|template_version|admin@example/i)
+  assert.doesNotMatch(storefront, /recipientEmail|lastFailure|providerMessageId|email_outbox|attempt_count|template_version|admin@example/i)
 
   const processingId = await create()
   await pool.query("UPDATE email_outbox SET status='processing',attempt_count=1,claim_token=$2,lease_expires_at=clock_timestamp()+interval '1 minute' WHERE order_id=$1", [processingId, crypto.randomUUID()])
@@ -369,7 +385,7 @@ test('checkout allowlists reject mass assignment, pollution shapes and non-JSON 
 test('hostile text is parameterized and remains plain snapshot data; public responses keep Admin payment data private', async () => {
   const item = await product({ name: '<img src=x onerror=alert(1)>' })
   const body = checkoutBody(item, {
-    customer: { name: "Robert'); DROP TABLE orders;-- <script>alert(1)</script>", email: 'safe@example.com', phone: '70 123 456' },
+    customer: { name: "Robert'); DROP TABLE orders;-- <script>alert(1)</script>", email: 'safe@gmail.com', phone: '70 123 456' },
     delivery: { zone: 'inside_beirut', area: '<b>Hamra</b>', address: "1'); SELECT pg_sleep(1);--", building: '', notes: '<svg onload=alert(1)>' },
   })
   const response = await publicPost('/orders', body)

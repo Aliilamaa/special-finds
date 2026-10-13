@@ -1,5 +1,5 @@
 import { sessionStore, subtotalCents } from '../cart/cart.js'
-import { normalizeEmailAddress } from '../../shared/email.js'
+import { checkCustomerEmail } from '../../shared/customer-email.js'
 import { normalizeLebaneseMobile } from '../../shared/phone.js'
 
 export { normalizeLebaneseMobile, normalizeLebanesePhone } from '../../shared/phone.js'
@@ -115,9 +115,10 @@ const PHONE_ERROR = 'Enter a valid Lebanese mobile number.'
 export function checkoutErrors(values) {
   const errors = {}
   if (!values.name.trim()) errors.name = 'Enter your full name.'
+  const emailProblem = typeof values.email === 'string' && values.email.trim() ? checkCustomerEmail(values.email).error : null
   if (typeof values.email !== 'string') errors.email = 'Enter a valid email address.'
   else if (!values.email.trim()) errors.email = 'Enter your email address.'
-  else if (!normalizeEmailAddress(values.email)) errors.email = 'Enter a valid email address.'
+  else if (emailProblem) errors.email = emailProblem
   if (typeof values.phone !== 'string') errors.phone = PHONE_ERROR
   else if (!values.phone.trim()) errors.phone = 'Enter your phone number.'
   else if (!normalizeLebaneseMobile(values.phone)) errors.phone = PHONE_ERROR

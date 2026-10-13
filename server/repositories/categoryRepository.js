@@ -4,6 +4,7 @@ const CATEGORY_SELECT = `
          media.storage_key AS image_storage_key, media.original_filename AS image_filename,
          media.content_type AS image_content_type, media.byte_size AS image_byte_size,
          COALESCE(products.count, 0)::int AS direct_product_count,
+         COALESCE(active_products.count, 0)::int AS direct_active_product_count,
          COALESCE(children.count, 0)::int AS child_count
   FROM categories AS category
   LEFT JOIN media_files AS media ON media.id = category.image_file_id
@@ -13,6 +14,12 @@ const CATEGORY_SELECT = `
     WHERE category_id IS NOT NULL
     GROUP BY category_id
   ) AS products ON products.category_id = category.id
+  LEFT JOIN (
+    SELECT category_id, count(*) AS count
+    FROM products
+    WHERE category_id IS NOT NULL AND status = 'active'
+    GROUP BY category_id
+  ) AS active_products ON active_products.category_id = category.id
   LEFT JOIN (
     SELECT parent_id, count(*) AS count
     FROM categories
@@ -124,6 +131,20 @@ export async function categoryDeleteBlockers(db, id) {
     [id],
   )
   return result.rows[0]
+}
+
+export async function categoryActiveProductCount(db, id) {
+  return Number((await db.query(
+    `WITH RECURSIVE category_scope AS (
+       SELECT id FROM categories WHERE id = $1
+       UNION ALL
+       SELECT category.id FROM categories AS category JOIN category_scope ON category.parent_id = category_scope.id
+     )
+     SELECT count(*)::int AS count
+     FROM products
+     WHERE status = 'active' AND category_id IN (SELECT id FROM category_scope)`,
+    [id],
+  )).rows[0].count)
 }
 
 export async function deleteCategory(db, id) {

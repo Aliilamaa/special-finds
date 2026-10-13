@@ -294,6 +294,22 @@ test('archive preserves descendant status and public effective visibility; react
   assert.equal(publicDto.categories[0].children[0].id, child.id)
 })
 
+test('Category archive blocks active Products in its subtree but allows Draft and Archived Products', async () => {
+  const parent = await create('Parent blocker')
+  const child = await create('Child blocker', { parentId: parent.id })
+  await pool.query("INSERT INTO products (status,name,slug,sku,base_price_cents,category_id) VALUES ('active','Live','live-category-block','LIVE-CAT',100,$1)", [child.id])
+  let response = await request('PATCH', `/api/v1/admin/categories/${parent.id}/status`, { body: { status: 'archived' } })
+  assert.equal(response.status, 409)
+  assert.deepEqual(await response.json(), { error: { code: 'category_has_active_products', message: 'This category canâ€™t be archived while active products use it.' } })
+  assert.equal((await pool.query('SELECT is_active FROM categories WHERE id=$1', [parent.id])).rows[0].is_active, true)
+
+  const allowed = await create('Inactive only')
+  await pool.query("INSERT INTO products (status,category_id) VALUES ('draft',$1),('archived',$1)", [allowed.id])
+  response = await request('PATCH', `/api/v1/admin/categories/${allowed.id}/status`, { body: { status: 'archived' } })
+  assert.equal(response.status, 200)
+  assert.equal((await response.json()).category.isActive, false)
+})
+
 test('delete requires archive, refuses child/product dependencies, and never deletes referenced media', async () => {
   const media = await uploadImage('delete-safe.png')
   const empty = await create('Empty', { imageMediaId: media.id })
@@ -460,7 +476,7 @@ test('public storefront exposes only effectively active Category fields and surv
   })
   assert.ok(dto.settings)
   assert.ok(dto.content.announcementBar)
-  assert.ok(dto.content.textBar)
+  assert.equal('textBar' in dto.content, false)
   assert.ok(dto.content.policies)
   assert.doesNotMatch(
     JSON.stringify(dto.categories),

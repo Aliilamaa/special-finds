@@ -24,6 +24,7 @@ let pool
 let server
 let baseUrl
 let rateLimiter
+let sentEmails
 
 async function createTestAdmin({
   username = 'khadija',
@@ -91,7 +92,14 @@ before(async () => {
   pool = createPool(config, silent)
   await assertTestDatabase(pool)
   rateLimiter = createLoginRateLimiter()
-  const app = createApp({ db: pool, config, logger: silent, authRateLimiter: rateLimiter })
+  sentEmails = []
+  const app = createApp({
+    db: pool,
+    config,
+    logger: silent,
+    authRateLimiter: rateLimiter,
+    emailTransport: { async send(message) { sentEmails.push(message); return { providerMessageId: 'test-reset' } } },
+  })
   server = await new Promise((resolve, reject) => {
     const listening = app.listen(0, '127.0.0.1', () => resolve(listening))
     listening.once('error', reject)
@@ -101,8 +109,24 @@ before(async () => {
 
 beforeEach(async () => {
   rateLimiter.resetAll()
+  sentEmails.length = 0
   await resetTestDatabase(pool)
 })
+
+async function post(path, body, { cookie, origin = config.appOrigin } = {}) {
+  const headers = { 'Content-Type': 'application/json' }
+  if (cookie) headers.Cookie = cookie
+  if (origin !== null) headers.Origin = origin
+  return fetch(`${baseUrl}/api/v1${path}`, { method: 'POST', headers, body: JSON.stringify(body) })
+}
+
+async function put(path, body, cookie) {
+  return fetch(`${baseUrl}/api/v1${path}`, {
+    method: 'PUT',
+    headers: { Origin: config.appOrigin, Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
 
 after(async () => {
   if (server) await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
@@ -369,4 +393,73 @@ test('login rate limiting treats known and unknown accounts alike and returns Re
   assert.deepEqual(await limited.json(), {
     error: { code: 'rate_limited', message: 'Too many login attempts. Try again later.' },
   })
+})
+
+test('current Admin can update username and email without changing identity, role data, password, or row count', async () => {
+  const admin = await createTestAdmin()
+  const cookie = cookieFrom(await login()).header
+  assert.equal((await put('/admin/account', { username: 'owner_admin', email: 'owner@specialfinds.test' })).status, 401)
+  const response = await put('/admin/account', { username: ' Owner_Admin ', email: 'OWNER@specialfinds.test' }, cookie)
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { admin: { id: String(admin.id), username: 'owner_admin', name: 'Khadija Eldor', email: 'owner@specialfinds.test' } })
+  const stored = (await pool.query('SELECT id,username,email,name,password_hash,is_enabled FROM admins')).rows
+  assert.equal(stored.length, 1)
+  assert.equal(String(stored[0].id), String(admin.id))
+  assert.equal(stored[0].name, 'Khadija Eldor')
+  assert.equal(stored[0].is_enabled, true)
+  assert.equal(await login({ username: 'owner_admin', password: 'test passphrase 123' }).then((item) => item.status), 200)
+})
+
+test('Account & Security validates exact fields and preserves case-insensitive uniqueness', async () => {
+  await createTestAdmin()
+  await createTestAdmin({ username: 'other', email: 'other@example.com' })
+  const cookie = cookieFrom(await login()).header
+  let response = await put('/admin/account', { username: 'other', email: 'khadija@example.com' }, cookie)
+  assert.equal(response.status, 409)
+  assert.deepEqual((await response.json()).error.fields, { username: 'Choose a different username.' })
+  response = await put('/admin/account', { username: 'valid-owner', email: 'OTHER@example.com' }, cookie)
+  assert.equal(response.status, 409)
+  assert.deepEqual((await response.json()).error.fields, { email: 'Choose a different email address.' })
+  assert.equal((await put('/admin/account', { username: 'valid-owner', email: 'valid@example.com', password: 'forbidden' }, cookie)).status, 422)
+})
+
+test('password reset request is enumeration-safe, stores only a hash, and sends the branded expiring link only for the Admin', async () => {
+  await createTestAdmin()
+  const unknown = await post('/auth/forgot-password', { email: 'unknown@example.com' })
+  const known = await post('/auth/forgot-password', { email: 'KHADIJA@example.com' })
+  assert.equal(unknown.status, 200)
+  assert.equal(known.status, 200)
+  assert.deepEqual(await unknown.json(), await known.json())
+  assert.equal(sentEmails.length, 1)
+  assert.equal(sentEmails[0].to, 'khadija@example.com')
+  assert.match(sentEmails[0].subject, /Special Finds Admin password/i)
+  assert.match(sentEmails[0].html, /expires in 30 minutes/i)
+  const token = /token=([A-Za-z0-9_-]{43})/.exec(sentEmails[0].text)?.[1]
+  assert.ok(token)
+  const row = (await pool.query('SELECT token_hash,expires_at,created_at FROM admin_password_resets')).rows[0]
+  assert.equal(row.token_hash.length, 32)
+  assert.equal(row.token_hash.includes(Buffer.from(token)), false)
+  assert.ok(row.expires_at > row.created_at)
+  assert.equal((await post('/auth/forgot-password', { email: 'not-an-email' })).status, 422)
+})
+
+test('password reset tokens expire, are single-use, replace the password, and revoke every Admin session', async () => {
+  await createTestAdmin()
+  const firstCookie = cookieFrom(await login()).header
+  const secondCookie = cookieFrom(await login()).header
+  await post('/auth/forgot-password', { email: 'khadija@example.com' })
+  let token = /token=([A-Za-z0-9_-]{43})/.exec(sentEmails.at(-1).text)?.[1]
+  await pool.query("UPDATE admin_password_resets SET created_at=clock_timestamp()-interval '31 minutes',expires_at=clock_timestamp()-interval '1 minute'")
+  assert.equal((await post('/auth/reset-password', { token, password: 'replacement passphrase 456' })).status, 400)
+
+  await post('/auth/forgot-password', { email: 'khadija@example.com' })
+  token = /token=([A-Za-z0-9_-]{43})/.exec(sentEmails.at(-1).text)?.[1]
+  const response = await post('/auth/reset-password', { token, password: 'replacement passphrase 456' })
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('set-cookie'), /Max-Age=0/)
+  assert.equal((await post('/auth/reset-password', { token, password: 'another passphrase 789' })).status, 400)
+  assert.equal((await getWithCookie('/api/v1/auth/me', firstCookie)).status, 401)
+  assert.equal((await getWithCookie('/api/v1/auth/me', secondCookie)).status, 401)
+  assert.equal((await login()).status, 401)
+  assert.equal((await login({ password: 'replacement passphrase 456' })).status, 200)
 })

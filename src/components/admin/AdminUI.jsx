@@ -318,11 +318,11 @@ export function RowMenu({ label, items }) {
   }, [open])
   useDismiss(open, setOpen, triggerRef, menuRef)
   useEffect(() => {
-    if (open) menuRef.current?.querySelector('[role="menuitem"]')?.focus({ preventScroll: true })
+    if (open) menuRef.current?.querySelector('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true })
   }, [open])
 
   function onKeyDown(event) {
-    const entries = [...menuRef.current.querySelectorAll('[role="menuitem"]')]
+    const entries = [...menuRef.current.querySelectorAll('[role="menuitem"]:not(:disabled)')]
     const index = entries.indexOf(document.activeElement)
     const move = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: entries.length - 1 }[event.key]
     if (move !== undefined) {
@@ -367,6 +367,8 @@ export function RowMenu({ label, items }) {
                 className={`admin-menu__item${item.tone ? ` is-${item.tone}` : ''}`}
                 role="menuitem"
                 type="button"
+                disabled={item.disabled}
+                title={item.disabled ? item.disabledReason : undefined}
                 onClick={() => choose(item)}
               >
                 <Icon name={item.icon} size={18} />

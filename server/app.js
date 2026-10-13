@@ -46,6 +46,7 @@ export function createApp({
   trackRateLimiter = createLoginRateLimiter({ limit: 30 }),
   mediaStorage,
   emailDispatcher,
+  emailTransport,
   realtime,
 }) {
   if (!db) throw new TypeError('createApp requires a database client.')
@@ -62,7 +63,7 @@ export function createApp({
   app.use(API_PREFIX, (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next() })
   app.use(requireSameOrigin(config))
 
-  const authService = createAuthService(db)
+  const authService = createAuthService(db, { passwordResetTransport: emailTransport, appOrigin: config.appOrigin, logger })
   const mediaBaseUrl = activeMediaStorage.publicBaseUrl ?? config.mediaBaseUrl ?? '/media'
   const mediaService = createMediaService({ db, storage: activeMediaStorage, baseUrl: mediaBaseUrl, logger })
   const productService = createProductService({ db, baseUrl: mediaBaseUrl, storage: activeMediaStorage, logger })
@@ -83,7 +84,7 @@ export function createApp({
   const requireAdmin = createRequireAdmin({ authService, cookie })
   app.use(`${API_PREFIX}/health`, createHealthRouter({ db }))
   app.use(`${API_PREFIX}/auth`, jsonBody(), createAuthRouter({ authService, cookie, rateLimiter: authRateLimiter }))
-  app.use(`${API_PREFIX}/admin`, createAdminRouter({ requireAdmin, brandService, categoryService, inventoryService, mediaService, orderService, productService, storeDetailsService, websiteContentService }))
+  app.use(`${API_PREFIX}/admin`, createAdminRouter({ requireAdmin, authService, brandService, categoryService, inventoryService, mediaService, orderService, productService, storeDetailsService, websiteContentService }))
   app.use(`${API_PREFIX}/storefront`, createStorefrontRouter({ service: storefrontService, productService: storefrontProductService, orderService, trackRateLimiter }))
   if (config.mediaStorage !== 'r2') {
     app.use(config.mediaBaseUrl ?? '/media', createPublicMediaRouter({ service: mediaService, storage: activeMediaStorage }))

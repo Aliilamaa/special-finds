@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { withTransaction } from '../db/pool.js'
 import { variantPrice } from '../domain/product.js'
-import { enqueueOrderEmails, findOrderEmailStates } from '../repositories/emailOutboxRepository.js'
+import { enqueueCancellationEmail, enqueueOrderEmails, findOrderEmailStates } from '../repositories/emailOutboxRepository.js'
 import {
   changeVariantStock,
   deleteNotification,
@@ -39,11 +39,6 @@ const notFound = () => new HttpError(404, 'order_not_found', 'Order not found.')
 const trackedNotFound = () => new HttpError(404, 'order_not_found', 'We could not find an Order matching those details.')
 const number = (value) => Number(value)
 const iso = (value) => value?.toISOString?.() ?? value ?? null
-const maskedEmail = (email) => {
-  const separator = email.lastIndexOf('@')
-  return separator > 0 ? `${email[0]}***@${email.slice(separator + 1)}` : '***'
-}
-
 function trackingId() {
   const bytes = randomBytes(6)
   return `SF-${[...bytes].map((byte) => TRACKING_CHARS[byte % TRACKING_CHARS.length]).join('')}`
@@ -279,7 +274,7 @@ export function createOrderService({ db, baseUrl = '/media', onEmailsEnqueued, o
       if (!order) throw notFound()
       return rows.map((row) => ({
         type: row.message_type,
-        recipientMasked: maskedEmail(row.recipient_email),
+        recipientEmail: row.recipient_email,
         status: row.status,
         attempts: row.attempt_count,
         sentAt: iso(row.sent_at),
@@ -290,8 +285,9 @@ export function createOrderService({ db, baseUrl = '/media', onEmailsEnqueued, o
     },
 
     async transition(id, action, adminId) {
+      let queued = 0
       try {
-        await withTransaction(db, async (client) => {
+        queued = await withTransaction(db, async (client) => {
           const order = await findOrderById(client, id, { lock: true })
           if (!order) throw notFound()
           const target = {
@@ -300,8 +296,14 @@ export function createOrderService({ db, baseUrl = '/media', onEmailsEnqueued, o
           if (!target || order.status !== target[0]) throw transition()
           await updateOrderStatus(client, id, target[1])
           await insertStatusHistory(client, id, target[0], target[1], adminId)
+          // The customer's cancellation email commits with the cancellation, to their checkout email snapshot.
+          return action === 'cancel'
+            ? enqueueCancellationEmail(client, { orderId: id, reference: order.tracking_id, customerEmail: order.customer_email })
+            : 0
         })
       } catch (error) { throw translate(error) }
+      // Post-commit and best-effort, as at Checkout: the wake never fails or delays the action.
+      if (queued) { try { Promise.resolve(onEmailsEnqueued?.()).catch(() => {}) } catch { /* ignored */ } }
       return this.get(id)
     },
 

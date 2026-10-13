@@ -32,6 +32,7 @@ export const ADMIN_NAV = [
     links: [
       { label: 'Store Details', to: '/admin/store-details', icon: 'store' },
       { label: 'Website Content', to: '/admin/website-content', icon: 'content' },
+      { label: 'Account & Security', to: '/admin/account-security', icon: 'security' },
     ],
   },
 ]

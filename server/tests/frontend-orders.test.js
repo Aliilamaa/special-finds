@@ -73,7 +73,7 @@ test('Order API helpers use the public and protected contracts with exact mutati
 
 test('checkout helpers keep COD-only totals, mandatory fields, real zones, and safe confirmation storage', () => {
   assert.deepEqual(CASH_ON_DELIVERY, { id: 'cod', label: 'Cash on Delivery' })
-  const valid = { name: 'Maya Saad', email: 'maya@example.com', phone: '70 123 456', area: 'Hamra', zone: 'inside_beirut', address: 'Main Street' }
+  const valid = { name: 'Maya Saad', email: 'maya@gmail.com', phone: '70 123 456', area: 'Hamra', zone: 'inside_beirut', address: 'Main Street' }
   assert.deepEqual(checkoutErrors(valid), {})
   assert.ok(checkoutErrors({ ...valid, email: '' }).email)
   assert.ok(checkoutErrors({ ...valid, phone: '123' }).phone)
@@ -88,12 +88,18 @@ test('checkout helpers keep COD-only totals, mandatory fields, real zones, and s
 })
 
 test('checkout shares strict practical email and Lebanese mobile validation with tracking', () => {
-  const base = { name: 'Maya Saad', email: 'maya@example.com', phone: '70 123 456', area: 'Hamra', zone: 'inside_beirut', address: 'Main Street' }
-  const validEmails = ['customer@gmail.com', 'customer@hotmail.com', 'customer@outlook.com', 'customer@yahoo.com', 'customer@icloud.com', 'person@company.com', 'person@business.org', 'person@university.edu', 'person@domain.co.uk', ' Customer@MyShop.co.uk ']
+  const base = { name: 'Maya Saad', email: 'maya@gmail.com', phone: '70 123 456', area: 'Hamra', zone: 'inside_beirut', address: 'Main Street' }
+  const validEmails = ['customer@gmail.com', 'customer@hotmail.com', 'customer@outlook.com', 'customer@yahoo.com', 'customer@icloud.com', ' Customer@GMAIL.com ']
+  // Well-formed, but checkout takes mainstream providers only (shared/customer-email.js).
+  const unsupportedEmails = ['person@company.com', 'person@business.org', 'person@university.edu', 'person@domain.co.uk', ' Customer@MyShop.co.uk ', 'someone@asdad.com']
   const invalidEmails = ['dasdw@', 'abc', 'a@b', '@gmail.com', 'user@', 'user@.com', 'user@example.', 'user..name@example.com', 'user@example..com', 'user@-example.com', 'user@example-.com', 'user@@example.com', 'first@example.com,second@example.com', 'user @example.com', `user@example.com\n`, 'a'.repeat(255), ['user@example.com'], { value: 'user@example.com' }]
   for (const email of validEmails) {
     assert.ok(normalizeEmailAddress(email), String(email))
     assert.equal(checkoutErrors({ ...base, email }).email, undefined, String(email))
+  }
+  for (const email of unsupportedEmails) {
+    assert.ok(normalizeEmailAddress(email), String(email))
+    assert.equal(checkoutErrors({ ...base, email }).email, 'Please use a supported email provider.', String(email))
   }
   for (const email of invalidEmails) {
     assert.equal(normalizeEmailAddress(email), null, String(email))
@@ -166,8 +172,8 @@ test('Admin Orders, finance and bell are server-backed with guarded actions and 
   assert.match(orders, /ConfirmDialog[\s\S]*Cancel order[\s\S]*delivery as failed/)
   assert.match(orders, /getOrderEmails/)
   assert.match(orders, /Customer acknowledgment/)
-  assert.match(orders, /Admin new-order email/)
-  assert.match(orders, /Not configured/)
+  assert.doesNotMatch(orders, /Admin new-order email/)
+  assert.match(orders, /recipientEmail/)
   assert.match(orders, /Email status unavailable/)
   assert.match(orders, /StatusBadge status=\{email\.status\}/)
   assert.match(orders, /email\.sentAt[\s\S]*formatDateTime\(email\.sentAt\)/)
@@ -191,13 +197,14 @@ test('Admin Order email delivery loads on its own, drops stale responses and kee
   assert.match(orders, /getOrder\(selectedId, \{ signal: controller\.signal \}\)\.then\(\(order\) => !controller\.signal\.aborted && setDetail/)
   assert.match(orders, /return \(\) => \{ controller\.abort\(\); setEmailDetail\(\{ status: 'idle', emails: \[\] \}\) \}\s*\}, \[selectedId, emailAttempt\]\)/)
   assert.match(orders, /emailDetail\.id === selectedId \? emailDetail : \{ status: 'loading', emails: \[\] \}/)
-  // Loading keeps both labelled rows; failure shows only the unavailable notice and a status-only retry.
+  // Loading keeps labelled customer rows; failure shows only the unavailable notice and a status-only retry.
   assert.match(orders, /aria-busy=\{state\.status === 'loading'\}/)
   assert.match(orders, /state\.status !== 'ready'\) return <span className="text-muted">Loading…<\/span>/)
   assert.match(orders, /role="status">Email status unavailable<\/p><Button className="button--compact" variant="secondary" onClick=\{onRetry\}>Try again<\/Button>/)
   assert.match(orders, /onEmailRetry=\{\(\) => setEmailAttempt\(\(n\) => n \+ 1\)\}/)
-  // Missing rows: Admin is a neutral configuration state, a missing customer row is never faked as Pending.
-  assert.match(orders, /<span className="text-muted">\{type === 'admin_new_order' \? 'Not configured' : 'Status unavailable'\}<\/span>/)
+  // Missing customer rows are never faked as Pending, and Admin delivery is omitted from this UI.
+  assert.match(orders, /return <span className="text-muted">Status unavailable<\/span>/)
+  assert.doesNotMatch(orders, /admin_new_order/)
   assert.match(orders, /if \(!byType\.has\(email\.type\)\) byType\.set\(email\.type, email\)/)
   // Optional fields only when they carry information.
   assert.match(orders, /\{email\.attempts > 0 && <span>Attempts: \{email\.attempts\}<\/span>\}\{email\.sentAt && <span>Sent \{formatDateTime\(email\.sentAt\)\}<\/span>\}\{email\.lastFailure && <span>\{email\.lastFailure\}<\/span>\}/)
@@ -210,9 +217,49 @@ test('Admin Order email delivery loads on its own, drops stale responses and kee
 })
 
 test('a refused Order action re-reads the Order, and a lost-answer checkout explains itself', async () => {
+  // A successful action re-reads the email state too: a cancellation queues the customer's email.
+  assert.ok((await (await import('node:fs/promises')).readFile(new URL('../../src/pages/admin/OrdersPage.jsx', import.meta.url), 'utf8')).includes('load(); setEmailAttempt((n) => n + 1);'))
   const { readFile } = await import('node:fs/promises')
   const read = (file) => readFile(new URL(`../../${file}`, import.meta.url), 'utf8')
   const [orders, checkout] = await Promise.all([read('src/pages/admin/OrdersPage.jsx'), read('src/pages/storefront/CheckoutPage.jsx')])
   assert.match(orders, /const id = detail\.order\.id; load\(\); getOrder\(id\)\.then\(\(order\) => setDetail\(\(current\) => current\.id === id \? \{ status: 'ready', id, order \} : current\)/)
   assert.match(checkout, /error\.code === 'checkout_already_processed'[\s\S]*This Order was already placed/)
+})
+
+test('notification drawer follows the Cosmic Beauty pattern on the same sync wiring', async () => {
+  const { formatAgo } = await import('../../src/components/admin/admin-helpers.js')
+  const now = Date.parse('2026-10-14T12:00:00Z')
+  const ago = (ms) => formatAgo(new Date(now - ms).toISOString(), now)
+  assert.deepEqual([ago(20_000), ago(5 * 60_000), ago(3 * 3_600_000), ago(2 * 86_400_000), ago(40 * 86_400_000), formatAgo('not a date', now)],
+    ['just now', '5 min ago', '3 hr ago', '2 d ago', '40 d ago', ''])
+  const { readFile } = await import('node:fs/promises')
+  const [layout, topbar, css] = await Promise.all(['src/layouts/AdminLayout.jsx', 'src/components/admin/AdminTopbar.jsx', 'src/components/admin/admin.css'].map((file) => readFile(new URL(`../../${file}`, import.meta.url), 'utf8')))
+  assert.match(topbar, /unreadCount > 99 \? '99\+' : unreadCount/)
+  assert.match(layout, /className="sf-drawer admin-notes-drawer"/)
+  assert.match(layout, /\[\['all', 'All'\], \['unread', 'Unread'\]\][\s\S]*aria-pressed=\{noteFilter === value\}/)
+  assert.match(layout, /\{unread > 0 && \([\s\S]*Mark all read/)
+  assert.match(layout, /\['This week',[\s\S]*\['Earlier',/)
+  assert.match(layout, /You have no unread notifications\.[\s\S]*You have no notifications yet\./)
+  // Before the first read lands: Loading, never a false "no notifications".
+  assert.match(layout, /useState\(null\)/)
+  assert.ok(layout.includes('if (items == null) return <p className="admin-notes__empty" role="status">Loading notifications…</p>'))
+  assert.match(layout, /label: 'View order'[\s\S]*label: 'Mark as read'[\s\S]*label: 'Mark as unread'[\s\S]*label: 'Dismiss'/)
+  assert.match(layout, /<time className="admin-note__time" dateTime=\{note\.at\} title=\{formatWhen\(note\.at\)\}>/)
+  assert.match(css, /\.dialog--drawer\.admin-notes-drawer \{\s*width: min\(92vw, 23\.5rem\);/)
+  assert.match(css, /\.admin-notes__scroll \{[\s\S]*overflow-y: auto;/)
+  assert.match(css, /\.admin-note\.is-unread \{\s*background: var\(--color-brand-soft\);/)
+})
+
+test('a taken SKU is shown on its own input: the Product SKU, or the exact Variant (its dialog opened)', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const editor = await readFile(new URL('../../src/pages/admin/ProductEditorPage.jsx', import.meta.url), 'utf8')
+  assert.match(editor, /error\.code === 'sku_taken'/)
+  assert.ok(editor.includes(String.raw`/^variants\.(\d+)\.sku$/`), 'the server field variants.<index>.sku maps to that row')
+  assert.match(editor, /`variant-\$\{rows\[index\]\.key\}-sku`/)
+  assert.match(editor, /if \(!found\['product-sku'\] && variant\) setPanel\('variants'\)/)
+  assert.match(editor, /setFocusId\(found\['product-sku'\] \? 'product-sku' : variant \?\? 'pe-manage-variants'\)/)
+  // The generic banner stays for unexpected failures only.
+  const skuBranch = editor.slice(editor.indexOf("error.code === 'sku_taken'"), editor.indexOf('} else {', editor.indexOf("error.code === 'sku_taken'")))
+  assert.doesNotMatch(skuBranch, /Product could not be saved/)
+  assert.doesNotMatch(editor, /Another product already uses this SKU/)
 })

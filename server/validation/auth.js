@@ -45,6 +45,43 @@ export function validateLogin(body) {
   return { username, password }
 }
 
+function objectBody(body) {
+  return body && typeof body === 'object' && !Array.isArray(body)
+}
+
+export function validatePasswordResetRequest(body) {
+  const fields = {}
+  const email = objectBody(body) ? validateEmail(body.email) : null
+  if (!email) fields.email = 'Enter a valid email address.'
+  if (!objectBody(body) || Object.keys(body).some((key) => key !== 'email')) fields.request = 'Send only the Admin email.'
+  if (Object.keys(fields).length) throw new HttpError(422, 'validation_error', 'The request contains invalid fields.', { fields })
+  return { email }
+}
+
+export function validatePasswordReset(body) {
+  const fields = {}
+  const token = objectBody(body) && typeof body.token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(body.token) ? body.token : null
+  const password = objectBody(body) && typeof body.password === 'string' ? body.password : ''
+  if (!token) fields.token = 'This reset link is invalid or has expired.'
+  if (password.length < PASSWORD_MIN_LENGTH || password.length > PASSWORD_MAX_LENGTH) {
+    fields.password = `Use ${PASSWORD_MIN_LENGTH} to ${PASSWORD_MAX_LENGTH} characters.`
+  }
+  if (!objectBody(body) || Object.keys(body).some((key) => !['token', 'password'].includes(key))) fields.request = 'Send only the reset token and new password.'
+  if (Object.keys(fields).length) throw new HttpError(422, 'validation_error', 'The request contains invalid fields.', { fields })
+  return { token, password }
+}
+
+export function validateAccountUpdate(body) {
+  const fields = {}
+  const username = objectBody(body) ? validateUsername(body.username) : null
+  const email = objectBody(body) ? validateEmail(body.email) : null
+  if (!username) fields.username = 'Use 3 to 32 letters, numbers, underscores, or hyphens.'
+  if (!email) fields.email = 'Enter a valid email address.'
+  if (!objectBody(body) || Object.keys(body).some((key) => !['username', 'email'].includes(key))) fields.request = 'Send only username and email.'
+  if (Object.keys(fields).length) throw new HttpError(422, 'validation_error', 'The request contains invalid fields.', { fields })
+  return { username, email }
+}
+
 export function validateAdminInput({ username, email, name, password }) {
   const normalizedUsername = validateUsername(username)
   const normalizedEmail = validateEmail(email)

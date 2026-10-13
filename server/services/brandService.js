@@ -1,6 +1,7 @@
 import { withTransaction } from '../db/pool.js'
 import {
   brandProductCount,
+  brandActiveProductCount,
   deleteBrand,
   findBrandById,
   findBrandByName,
@@ -71,6 +72,7 @@ function adminBrandDto(row, baseUrl) {
     isActive: row.is_active,
     logo: logoDto(row, baseUrl),
     productCount: row.product_count,
+    activeProductCount: row.active_product_count,
   }
 }
 
@@ -169,6 +171,7 @@ export function createBrandService({ db, storage, baseUrl }) {
     async setStatus(id, isActive) {
       try {
         await withTransaction(db, async (client) => {
+          await client.query("SELECT pg_advisory_xact_lock(hashtext('special-finds-catalog-status'))")
           const brand = await findBrandById(client, id, { lock: true })
           if (!brand) throw notFound()
           if (brand.is_active === isActive) {
@@ -177,6 +180,9 @@ export function createBrandService({ db, storage, baseUrl }) {
               'brand_status_unchanged',
               `Brand is already ${isActive ? 'active' : 'archived'}.`,
             )
+          }
+          if (!isActive && await brandActiveProductCount(client, id)) {
+            throw new HttpError(409, 'brand_has_active_products', 'This brand canâ€™t be archived while active products use it.')
           }
           await updateBrandStatus(client, id, isActive)
         })

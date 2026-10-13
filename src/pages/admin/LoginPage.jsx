@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import logoUrl from '../../assets/special-finds-logo-dark.png'
 import { ApiError } from '../../api/client.js'
 import { AdminAuthLoading, AdminAuthUnavailable } from '../../auth/AuthProvider.jsx'
@@ -22,6 +22,7 @@ function LoginPage() {
   const navigate = useNavigate()
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const pendingRef = useRef(false)
   const headingRef = useRef(null)
   const errorRef = useRef(null)
@@ -77,15 +78,16 @@ function LoginPage() {
             maxLength={32}
             required
           />
-          <Input
-            id="admin-password"
-            label="Password"
-            name="password"
-            type="password"
-            autoComplete="current-password"
-            maxLength={1024}
-            required
-          />
+          <div className="field">
+            <label className="field__label" htmlFor="admin-password">Password <span aria-hidden="true">*</span></label>
+            <div className="admin-password-field">
+              <input id="admin-password" className="field__control" name="password" type={showPassword ? 'text' : 'password'} autoComplete="current-password" maxLength={1024} required />
+              <button className="admin-password-toggle" type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword((value) => !value)}>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.75"/></svg>
+              </button>
+            </div>
+          </div>
+          <Link className="admin-login__forgot" to="/admin/forgot-password">Forgot password?</Link>
           <div className="admin-login__feedback" id="admin-login-feedback">
             {notice && !error && (
               <p className="admin-login__notice" ref={noticeRef} role="status" tabIndex={-1}>{notice}</p>

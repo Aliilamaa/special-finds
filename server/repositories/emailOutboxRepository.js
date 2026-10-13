@@ -1,16 +1,19 @@
 export const EMAIL_MESSAGE = Object.freeze({
   CUSTOMER_ACKNOWLEDGMENT: 'customer_order_acknowledgment',
   ADMIN_NEW_ORDER: 'admin_new_order',
+  CUSTOMER_CANCELLATION: 'customer_order_cancelled',
 })
 
 export const EMAIL_TEMPLATE_VERSION = Object.freeze({
   [EMAIL_MESSAGE.CUSTOMER_ACKNOWLEDGMENT]: 'customer-order-ack:v1',
   [EMAIL_MESSAGE.ADMIN_NEW_ORDER]: 'admin-new-order:v1',
+  [EMAIL_MESSAGE.CUSTOMER_CANCELLATION]: 'customer-order-cancelled:v1',
 })
 
 const KEY_NAMES = Object.freeze({
   [EMAIL_MESSAGE.CUSTOMER_ACKNOWLEDGMENT]: 'customer-order-ack',
   [EMAIL_MESSAGE.ADMIN_NEW_ORDER]: 'admin-new-order',
+  [EMAIL_MESSAGE.CUSTOMER_CANCELLATION]: 'customer-order-cancelled',
 })
 
 async function enqueue(db, { orderId, reference, messageType, recipient }) {
@@ -35,6 +38,11 @@ export async function enqueueOrderEmails(db, { orderId, reference, customerEmail
     })
   }
   return inserted
+}
+
+/** In the cancellation's own transaction: one per Order (stable key), to the customer email snapshot. */
+export async function enqueueCancellationEmail(db, { orderId, reference, customerEmail }) {
+  return enqueue(db, { orderId, reference, recipient: customerEmail, messageType: EMAIL_MESSAGE.CUSTOMER_CANCELLATION })
 }
 
 export async function claimDueEmails(db, { limit, leaseSeconds, claimToken }) {
@@ -70,7 +78,7 @@ export async function nextEmailDueInMs(db) {
 
 export async function findOrderEmailSnapshot(db, orderId) {
   const order = (await db.query(
-    `SELECT number,tracking_id,status,payment_method,customer_name,customer_email,customer_phone,
+    `SELECT number,tracking_id,status,payment_status,payment_method,customer_name,customer_email,customer_phone,
             delivery_zone,delivery_area,delivery_address,delivery_building,delivery_notes,
             subtotal_cents,delivery_fee_cents,total_cents,placed_at
      FROM orders WHERE id=$1`, [orderId],

@@ -345,7 +345,7 @@ test('Website Content validates sections, bar limits, policy structure, and mass
   })).status, 422)
   assert.equal((await request('POST', '/api/v1/admin/website-content/text_bar', {
     body: { isEnabled: false, text: '' },
-  })).status, 201)
+  })).status, 422)
   assert.equal((await request('POST', '/api/v1/admin/website-content/privacy_policy', {
     body: { title: '', body: '' },
   })).status, 422)
@@ -394,21 +394,21 @@ test('Website Content stores hostile-looking input as bounded plain text', async
   assert.equal(latest.content.policies.privacy.body, payloads.at(-1))
 })
 
-test('simultaneous Website Content saves receive distinct deterministic versions', async () => {
+test('simultaneous Announcement Bar saves receive distinct deterministic versions', async () => {
   const values = Array.from({ length: 8 }, (_, index) => `Concurrent ${index + 1}`)
-  const responses = await Promise.all(values.map((text) => request('POST', '/api/v1/admin/website-content/text_bar', {
+  const responses = await Promise.all(values.map((text) => request('POST', '/api/v1/admin/website-content/announcement_bar', {
     body: { isEnabled: true, text },
   })))
   assert.ok(responses.every((response) => response.status === 201))
   const rows = (
-    await pool.query("SELECT version, body FROM content_versions WHERE section = 'text_bar' ORDER BY version")
+    await pool.query("SELECT version, body FROM content_versions WHERE section = 'announcement_bar' ORDER BY version")
   ).rows
   assert.deepEqual(rows.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8])
   assert.deepEqual(new Set(rows.map((row) => row.body)), new Set(values))
 
   const current = await request('GET', '/api/v1/admin/website-content').then((response) => response.json())
-  assert.equal(current.content.textBar.version, 8)
-  assert.equal(current.content.textBar.text, rows.at(-1).body)
+  assert.equal(current.content.announcementBar.version, 8)
+  assert.equal(current.content.announcementBar.text, rows.at(-1).body)
 })
 
 test('public storefront returns latest eligible content without Admin-only or historical data', async () => {
@@ -437,7 +437,7 @@ test('public storefront returns latest eligible content without Admin-only or hi
     'instagramUrl',
     'supportEmail',
   ])
-  assert.deepEqual(Object.keys(dto.content).sort(), ['announcementBar', 'policies', 'textBar'])
+  assert.deepEqual(Object.keys(dto.content).sort(), ['announcementBar', 'policies'])
   assert.deepEqual(Object.keys(dto.content.announcementBar).sort(), ['enabled', 'publishedAt', 'text', 'visible'])
   const serialized = JSON.stringify(dto)
   assert.doesNotMatch(
@@ -448,7 +448,7 @@ test('public storefront returns latest eligible content without Admin-only or hi
   await request('PUT', '/api/v1/admin/store-details', { body: { ...validDetails, freeDelivery: false } })
   dto = await request('GET', '/api/v1/storefront', { authenticated: false }).then((item) => item.json())
   assert.equal(dto.content.announcementBar.enabled, true)
-  assert.equal(dto.content.announcementBar.visible, false)
+  assert.equal(dto.content.announcementBar.visible, true)
 
   await request('PUT', '/api/v1/admin/store-details', { body: validDetails })
   await request('POST', '/api/v1/admin/website-content/announcement_bar', {

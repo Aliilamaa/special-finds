@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { ApiError } from '../../api/client.js'
+import { getAdminAccount, putAdminAccount } from '../../api/auth.js'
+import { useAuth } from '../../auth/auth-context.js'
 import {
   POLICIES,
   getStoreDetails,
@@ -19,7 +22,7 @@ import { centsToDollarInput, dollarInputToCents } from '../../utils/money-input.
 
 // Settings, after Cosmic Beauty's admin structure: Store
 // Details is one stacked form in titled groups; Website Content is a tabbed
-// editor (announcement bar, text bar, policies) where each section saves as
+// editor (announcement bar and policies) where each section saves as
 // its next version. Both sit in one
 // centred settings surface (admin-page--narrow). PostgreSQL-backed saves
 // a save keeps the page (and tab) where it is, and the shared toast confirms.
@@ -29,6 +32,67 @@ const optional = (label) => (
     {label} <span className="field__optional">(optional)</span>
   </>
 )
+
+const ADMIN_USERNAME = /^[A-Za-z0-9_-]{3,32}$/
+
+export function AccountSecurityPage() {
+  const { updateIdentity } = useAuth()
+  const [state, setState] = useState({ status: 'loading', admin: null })
+  const [values, setValues] = useState({ username: '', email: '' })
+  const [errors, setErrors] = useState({})
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    getAdminAccount({ signal: controller.signal }).then((admin) => {
+      setState({ status: 'ready', admin })
+      setValues({ username: admin.username, email: admin.email })
+    }, (error) => error.name !== 'AbortError' && setState({ status: 'error', admin: null }))
+    return () => controller.abort()
+  }, [])
+
+  async function save(event) {
+    event.preventDefault()
+    const found = {}
+    if (!ADMIN_USERNAME.test(values.username.trim())) found.username = 'Use 3 to 32 letters, numbers, underscores, or hyphens.'
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email.trim())) found.email = 'Enter a valid email address.'
+    setErrors(found)
+    if (Object.keys(found).length) return document.getElementById(`account-${Object.keys(found)[0]}`)?.focus()
+    setSaving(true)
+    try {
+      const admin = await putAdminAccount({ username: values.username.trim(), email: values.email.trim() })
+      setState({ status: 'ready', admin })
+      setValues({ username: admin.username, email: admin.email })
+      updateIdentity(admin)
+      showToast('Account details saved.')
+    } catch (error) {
+      if (error instanceof ApiError && error.fields) setErrors(error.fields)
+      else setErrors({ form: 'Account details could not be saved. Try again.' })
+    } finally { setSaving(false) }
+  }
+
+  if (state.status === 'loading') return <SettingsSkeleton page="Account & Security" description="Manage the one Admin account." />
+  if (state.status === 'error') return <SettingsLoadError page="Account & Security" retry={() => window.location.reload()} />
+  return <div className="admin-page admin-page--narrow">
+    <PageHeading title="Account & Security" description="Manage the username and email for this Admin account." />
+    <Card className="admin-settings">
+      <form className="admin-settings__form" onSubmit={save} noValidate aria-busy={saving || undefined}>
+        <fieldset className="admin-settings__group">
+          <legend>Account details</legend>
+          <Input id="account-username" label="Username" value={values.username} maxLength={32} autoComplete="username" error={errors.username} onChange={(event) => { setValues({ ...values, username: event.target.value }); setErrors({}) }} required />
+          <Input id="account-email" label="Admin email" type="email" value={values.email} maxLength={254} autoComplete="email" error={errors.email} onChange={(event) => { setValues({ ...values, email: event.target.value }); setErrors({}) }} required />
+        </fieldset>
+        {errors.form && <p className="field__message field__message--error" role="alert">{errors.form}</p>}
+        <div className="admin-settings__actions"><Button type="submit" loading={saving} loadingText="Savingâ€¦">Save Changes</Button></div>
+      </form>
+      <section className="admin-security-note" aria-labelledby="admin-password-title">
+        <h2 className="type-title" id="admin-password-title">Password security</h2>
+        <p>Password changes are not made on this page. Use the secure email reset flow; each link expires and works once.</p>
+        <Link to="/admin/forgot-password">Reset password by email</Link>
+      </section>
+    </Card>
+  </div>
+}
 
 /**
  * Form state for a settings form. `check` returns errors keyed by field id,
@@ -338,8 +402,8 @@ function StoreDetailsForm({ initial }) {
 // Website Content ------------------------------------------------------------------------
 
 /**
- * Only what Website Content still edits: the announcement bar, the text bar
- * and the policies. Every other storefront word is fixed (STOREFRONT_COPY),
+ * Only what Website Content still edits: the announcement bar and the policies.
+ * Every other storefront word is fixed (STOREFRONT_COPY),
  * and product picks (Best Seller, KD Recommendation) live in each product.
  */
 const BARS = {
@@ -347,27 +411,16 @@ const BARS = {
     contentKey: 'announcementBar',
     section: 'announcement_bar',
     toggle: 'Show the announcement bar',
-    description: 'Appears on the storefront only when this is enabled and Free Delivery is enabled in Store Details.',
+    description: 'Appears on the storefront whenever this is enabled, independently of delivery fees.',
     label: 'Announcement text',
     max: 80,
-    helper: 'One short line about the free-delivery promotion.',
+    helper: 'One short storefront announcement.',
     missing: 'Enter the announcement text, or turn the bar off.',
-  },
-  textBar: {
-    contentKey: 'textBar',
-    section: 'text_bar',
-    toggle: 'Show the text bar',
-    description: 'A short line of text for the storefront. The storefront has no text bar yet.',
-    label: 'Text bar text',
-    max: 120,
-    helper: 'Keep it to one line.',
-    missing: 'Enter the text, or turn the text bar off.',
   },
 }
 
 const TABS = [
   { key: 'announcement', label: 'Announcement bar' },
-  { key: 'textBar', label: 'Text bar' },
   { key: 'policies', label: 'Policies' },
 ]
 
@@ -427,7 +480,7 @@ function ContentField({ id, label, value, max, helper, required, error, multilin
   )
 }
 
-/** The announcement bar or the text bar: on/off and one line, saved as its next version. */
+/** The announcement bar: on/off and one line, saved as its next version. */
 function BarSection({ name, saved, onSaved }) {
   const bar = BARS[name]
   const textId = `content-${name}-text`
@@ -645,7 +698,7 @@ export function WebsiteContentPage() {
     return (
       <SettingsSkeleton
         page="Website Content"
-        description="The announcement bar, the text bar and the store's policies. Each saves as its next version."
+        description="The announcement bar and the store's policies. Each saves as its next version."
         content
       />
     )
@@ -679,7 +732,7 @@ export function WebsiteContentPage() {
     <div className="admin-page admin-page--narrow admin-page--content">
       <PageHeading
         title="Website Content"
-        description="The announcement bar, the text bar and the store's policies. Each saves as its next version."
+        description="The announcement bar and the store's policies. Each saves as its next version."
       />
 
       <Card className="admin-settings">

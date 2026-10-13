@@ -69,6 +69,13 @@
   width: 100%;
 }
 
+.admin-password-field { position: relative; }
+.admin-password-field .field__control { padding-inline-end: 3.25rem; }
+.admin-password-toggle { position: absolute; inset-block: 0; inset-inline-end: 0; display: grid; width: var(--control-height); border: 0; background: transparent; color: var(--color-muted); padding: 0; place-items: center; cursor: pointer; }
+.admin-password-toggle svg { width: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.admin-password-toggle:hover, .admin-password-toggle[aria-pressed="true"] { color: var(--color-primary-dark); }
+.admin-login__forgot { justify-self: end; margin-block-start: calc(var(--space-sm) * -1); font-size: var(--font-size-sm); }
+
 .admin-auth-loading {
   align-content: center;
   gap: var(--space-sm);

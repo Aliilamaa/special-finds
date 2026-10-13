@@ -32,7 +32,7 @@ function AdminTopbar({ admin, navExpanded, navControls, onToggleNav, unreadCount
           <Icon name="bell" size={22} />
           {unreadCount > 0 && (
             <span className="admin-bell__count" aria-hidden="true">
-              {unreadCount}
+              {unreadCount > 99 ? '99+' : unreadCount}
             </span>
           )}
         </button>

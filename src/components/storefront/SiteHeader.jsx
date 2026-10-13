@@ -340,6 +340,7 @@ function SiteHeader() {
 
       <Drawer
         className="sf-drawer"
+        side="left"
         closeOnBackdrop
         open={menuOpen}
         onClose={() => setMenuOpen(false)}

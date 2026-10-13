@@ -14,6 +14,7 @@ const PATHS = {
   revenue: 'M4 20h16M7 16v-4M12 16V8M17 16V5',
   store: 'M4.5 9.5L6 5h12l1.5 4.5M5 9.5V19h14V9.5M4.5 9.5h15M10 19v-5h4v5',
   content: 'M5 4.5h14v15H5zM5 9h14M10 9v10.5',
+  security: 'M12 3.5l7 3v5.25c0 4.25-2.9 7.3-7 8.75-4.1-1.45-7-4.5-7-8.75V6.5l7-3zM9.25 12l1.75 1.75 3.75-4',
   logout: 'M14 5h5v14h-5M10 8l-4 4 4 4M6 12h10',
   chevron: 'M6 9l6 6 6-6',
   plus: 'M12 5v14M5 12h14',

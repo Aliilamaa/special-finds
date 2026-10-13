@@ -74,6 +74,9 @@ export function AuthProvider({ children }) {
         setStatus('unauthenticated')
       }
     },
+    updateIdentity(identity) {
+      setAdmin(identity)
+    },
   }), [admin, checkSession, notice, status])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

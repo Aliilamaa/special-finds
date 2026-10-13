@@ -8,12 +8,14 @@ import { createAdminOrdersRouter, createFinanceRouter, createNotificationsRouter
 import { createProductsRouter } from './products.js'
 import { createStoreDetailsRouter } from './storeDetails.js'
 import { createWebsiteContentRouter } from './websiteContent.js'
+import { createAccountRouter } from './account.js'
 
-export function createAdminRouter({ requireAdmin, brandService, categoryService, inventoryService, mediaService, orderService, productService, storeDetailsService, websiteContentService }) {
+export function createAdminRouter({ requireAdmin, authService, brandService, categoryService, inventoryService, mediaService, orderService, productService, storeDetailsService, websiteContentService }) {
   const router = Router()
   router.use(requireAdmin)
   router.use('/media', createMediaUploadRouter({ service: mediaService }))
   router.use(jsonBody())
+  router.use('/account', createAccountRouter({ authService }))
   router.use('/brands', createBrandsRouter({ service: brandService }))
   router.use('/products', createProductsRouter({ service: productService }))
   router.use('/inventory', createInventoryRouter({ service: inventoryService }))

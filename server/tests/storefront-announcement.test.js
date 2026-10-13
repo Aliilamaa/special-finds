@@ -33,11 +33,10 @@ function publicDto() {
     content: {
       announcementBar: {
         enabled: announcement.isEnabled,
-        visible: announcement.isEnabled && storeDetails.freeDelivery,
+        visible: announcement.isEnabled,
         text: announcement.text,
         publishedAt: announcement.publishedAt,
       },
-      textBar: { enabled: false, text: '', publishedAt: null },
       policies: {},
     },
   }
@@ -63,7 +62,6 @@ beforeEach(() => {
   }
   content = {
     announcementBar: { section: 'announcement_bar', version: 0, isEnabled: false, text: '', publishedAt: null },
-    textBar: { section: 'text_bar', version: 0, isEnabled: false, text: '', publishedAt: null },
     policies: {},
   }
   globalThis.sessionStorage = {
@@ -163,7 +161,7 @@ test('Website Content loads and each successful save advances from the server re
   assert.equal(second.text, 'SECOND TEST 456')
 })
 
-test('the storefront reads backend content, applies both toggles, and ignores obsolete session data', async () => {
+test('the storefront reads backend content, keeps announcement independent of delivery, and ignores obsolete session data', async () => {
   storeDetails.freeDelivery = true
   content.announcementBar = {
     section: 'announcement_bar',
@@ -179,7 +177,7 @@ test('the storefront reads backend content, applies both toggles, and ignores ob
 
   storeDetails.freeDelivery = false
   publicStorefront = await loadPublicStorefront({ force: true })
-  assert.equal(publicStorefront.content.announcementBar.visible, false)
+  assert.equal(publicStorefront.content.announcementBar.visible, true)
   storeDetails.freeDelivery = true
   content.announcementBar.isEnabled = false
   publicStorefront = await loadPublicStorefront({ force: true })

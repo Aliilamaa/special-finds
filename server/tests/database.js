@@ -5,6 +5,7 @@ export async function resetTestDatabase(pool) {
   await assertTestDatabase(pool)
   await pool.query(`
     TRUNCATE TABLE
+      admin_password_resets,
       admin_sessions,
       stock_movements,
       email_outbox,

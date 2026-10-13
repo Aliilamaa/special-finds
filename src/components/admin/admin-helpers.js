@@ -19,10 +19,10 @@ export const STATUS = {
   out_of_stock: { label: 'Out of stock', tone: 'error' },
   // Orders.
   pending_confirmation: { label: 'Pending confirmation', tone: 'warning' },
-  confirmed: { label: 'Confirmed', tone: 'info' },
-  out_for_delivery: { label: 'Out for delivery', tone: 'success' },
+  confirmed: { label: 'Confirmed', tone: 'success' },
+  out_for_delivery: { label: 'Out for delivery', tone: 'info' },
   delivery_failed: { label: 'Delivery failed', tone: 'error' },
-  cancelled: { label: 'Cancelled', tone: 'neutral' },
+  cancelled: { label: 'Cancelled', tone: 'error' },
   // Order email delivery.
   pending: { label: 'Pending', tone: 'neutral' },
   processing: { label: 'Sending', tone: 'info' },
@@ -52,16 +52,14 @@ export const formatDateTime = (iso) => `${LONG_DAY.format(new Date(iso))}, ${TIM
 /** "2 Oct". */
 export const formatDay = (date) => DAY.format(date)
 
-const RELATIVE = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
-
-/** "Just now", "5 minutes ago", "Yesterday", "3 days ago"; past a week, "2 Oct, 2:43 PM". */
+/** Compact elapsed time (the notification pattern): "just now", "5 min ago", "3 hr ago", "2 d ago". */
 export function formatAgo(iso, now = Date.now()) {
   const minutes = Math.floor((now - Date.parse(iso)) / 60000)
-  if (minutes < 1) return 'Just now'
-  if (minutes >= 7 * 24 * 60) return formatWhen(iso)
-  const [value, unit] = minutes < 60 ? [minutes, 'minute'] : minutes < 24 * 60 ? [Math.floor(minutes / 60), 'hour'] : [Math.floor(minutes / 1440), 'day']
-  const text = RELATIVE.format(-value, unit)
-  return text[0].toUpperCase() + text.slice(1)
+  if (!Number.isFinite(minutes)) return ''
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} hr ago`
+  return `${Math.floor(minutes / 1440)} d ago`
 }
 
 /**

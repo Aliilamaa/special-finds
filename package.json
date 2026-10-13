@@ -27,7 +27,7 @@
     "test:products": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/products-api.test.js",
     "test:inventory": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/inventory-api.test.js",
     "test:inventory-security": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/inventory-security.test.js",
-    "test:orders": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/orders-api.test.js server/tests/email-outbox.test.js",
+    "test:orders": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/orders-api.test.js server/tests/email-outbox.test.js server/tests/customer-email.test.js",
     "test:production": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/production.test.js server/tests/config.test.js",
     "test:realtime": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/realtime.test.js",
     "test:storefront-products": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/storefront-products-api.test.js",

@@ -17,7 +17,7 @@ export function createStorefrontService(db, { mediaBaseUrl = '/media' } = {}) {
       ])
       return {
         settings: storeDetailsDto(settingsRow, { publicOnly: true }),
-        content: publicContentDto(contentRows, settingsRow.free_delivery),
+        content: publicContentDto(contentRows),
         categories: publicCategoryTree(categoryRows, mediaBaseUrl),
         brands: publicBrandList(brandRows, mediaBaseUrl),
       }

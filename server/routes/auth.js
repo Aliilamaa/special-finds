@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { clearSessionCookie, readSessionToken, setSessionCookie } from '../security/session.js'
-import { validateLogin, validateUsername } from '../validation/auth.js'
+import { validateLogin, validatePasswordReset, validatePasswordResetRequest, validateUsername } from '../validation/auth.js'
 
 const rateLimitBody = {
   error: { code: 'rate_limited', message: 'Too many login attempts. Try again later.' },
@@ -35,6 +35,29 @@ export function createAuthRouter({ authService, cookie, rateLimiter }) {
   router.post('/logout', async (req, res, next) => {
     try {
       await authService.logout(readSessionToken(req, cookie))
+      clearSessionCookie(res, cookie)
+      res.json({ success: true })
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  router.post('/forgot-password', async (req, res, next) => {
+    const ipKey = `reset-ip:${req.ip ?? req.socket.remoteAddress ?? 'unknown'}`
+    try {
+      const retryAfter = rateLimiter.consume(ipKey)
+      if (retryAfter) return res.set('Retry-After', String(retryAfter)).status(429).json({ error: { code: 'rate_limited', message: 'Too many reset attempts. Try again later.' } })
+      const { email } = validatePasswordResetRequest(req.body)
+      await authService.requestPasswordReset(email)
+      res.json({ message: 'If this email matches the Admin account, a reset link has been sent.' })
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  router.post('/reset-password', async (req, res, next) => {
+    try {
+      await authService.resetPassword(validatePasswordReset(req.body))
       clearSessionCookie(res, cookie)
       res.json({ success: true })
     } catch (error) {

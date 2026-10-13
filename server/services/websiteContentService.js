@@ -6,7 +6,7 @@ import {
   lockContentSection,
 } from '../repositories/contentRepository.js'
 
-const BAR_SECTIONS = new Set(['announcement_bar', 'text_bar'])
+const BAR_SECTIONS = new Set(['announcement_bar'])
 
 function contentDto(section, row) {
   const base = {
@@ -23,7 +23,6 @@ export function currentContentDto(rows) {
   const latest = new Map(rows.map((row) => [row.section, row]))
   return {
     announcementBar: contentDto('announcement_bar', latest.get('announcement_bar')),
-    textBar: contentDto('text_bar', latest.get('text_bar')),
     policies: {
       delivery: contentDto('delivery_policy', latest.get('delivery_policy')),
       cancellationRefund: contentDto('cancellation_refund_policy', latest.get('cancellation_refund_policy')),
@@ -33,15 +32,14 @@ export function currentContentDto(rows) {
   }
 }
 
-export function publicContentDto(rows, freeDelivery) {
+export function publicContentDto(rows) {
   const current = currentContentDto(rows)
   const publicBar = ({ isEnabled, text, publishedAt }) => ({ enabled: isEnabled, text, publishedAt })
   const publicPolicy = ({ title, body, publishedAt }) => ({ title, body, publishedAt })
   const announcementBar = publicBar(current.announcementBar)
-  announcementBar.visible = announcementBar.enabled && freeDelivery
+  announcementBar.visible = announcementBar.enabled
   return {
     announcementBar,
-    textBar: publicBar(current.textBar),
     policies: Object.fromEntries(
       Object.entries(current.policies).map(([key, value]) => [key, publicPolicy(value)]),
     ),

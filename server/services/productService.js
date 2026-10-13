@@ -14,9 +14,34 @@ const notFound = () => new HttpError(404, 'product_not_found', 'Product not foun
 const conflict = (code, message, fields) => new HttpError(409, code, message, fields ? { fields } : undefined)
 const invalid = (fields) => new HttpError(422, 'validation_error', 'The request contains invalid fields.', { fields })
 
-function translate(error) {
+const SKU_TAKEN = 'This SKU is already in use. Enter a unique SKU.'
+
+/**
+ * The payload fields (productSku, variants.<index>.sku) whose SKU is in `taken` (lowercase keys owned
+ * elsewhere) or repeats an earlier one in the same payload: the registry is one case-insensitive namespace.
+ */
+function skuFields(values, taken) {
+  const fields = {}
+  const seen = new Set()
+  for (const [field, sku] of [['productSku', values.productSku], ...values.variants.map((variant, index) => [`variants.${index}.sku`, variant.sku])]) {
+    if (!sku) continue
+    const key = sku.toLowerCase()
+    if (taken.has(key) || seen.has(key)) fields[field] = SKU_TAKEN
+    seen.add(key)
+  }
+  return fields
+}
+
+const skuTaken = (fields) => new HttpError(409, 'sku_taken', SKU_TAKEN, { fields })
+
+function translate(error, values) {
   if (error instanceof HttpError) return error
-  if (error?.code === '23505' && /sku_registry/.test(error.constraint ?? '')) return conflict('sku_conflict', 'A Product or Variant already uses this SKU.')
+  if (error?.code === '23505' && /sku_registry/.test(error.constraint ?? '')) {
+    // A SKU taken between the pre-check and the write: the constraint names it ("Key (sku_key)=(…)").
+    const key = /\(sku_key\)=\((.*)\)/.exec(error.detail ?? '')?.[1]
+    const fields = values ? skuFields(values, new Set(key ? [key] : [])) : {}
+    return skuTaken(Object.keys(fields).length ? fields : { productSku: SKU_TAKEN })
+  }
   if (error?.code === '23505') return conflict('product_conflict', 'Product data conflicts with an existing record.')
   if (error?.code === '23503') return conflict('product_dependency_conflict', 'A referenced item changed. Refresh and try again.')
   if (error?.code === '23514') return invalid({ product: 'Product values do not satisfy the required rules.' })
@@ -374,6 +399,17 @@ export function createProductService({ db, baseUrl, adminId, storage, logger = c
       try {
         await withTransaction(db, async (client) => {
           const row = await findProduct(client, id, { lock: true }); if (!row) throw notFound()
+          // A SKU owned by another Product or Variant, or repeated in this payload, is named on its own field.
+          const skus = [values.productSku, ...values.variants.map(({ sku }) => sku)].filter(Boolean).map((sku) => sku.toLowerCase())
+          if (skus.length) {
+            const taken = new Set((await client.query(
+              `SELECT registry.sku_key FROM sku_registry registry LEFT JOIN product_variants variant ON variant.id = registry.variant_id
+               WHERE registry.sku_key = ANY($1::text[]) AND COALESCE(registry.product_id, variant.product_id) <> $2`,
+              [skus, id],
+            )).rows.map(({ sku_key: key }) => key))
+            const fields = skuFields(values, taken)
+            if (Object.keys(fields).length) throw skuTaken(fields)
+          }
           const slug = row.slug ?? (values.name ? await allocateSlug(client, values.name) : null)
           await client.query(`UPDATE products SET name=$2,slug=$3,sku=$4,description=$5,brand_id=$6,category_id=$7,base_price_cents=$8,base_sale_price_cents=$9,is_best_seller=$10 WHERE id=$1`, [id, values.name, slug, values.productSku, values.description, values.brandId, values.categoryId, values.basePriceCents, values.salePriceCents, values.isBestSeller])
           await normalizeKd(client, id, values.isKdRecommendation, values.kdRecommendationOrder ?? 1)
@@ -387,7 +423,7 @@ export function createProductService({ db, baseUrl, adminId, storage, logger = c
             if (Object.keys(fields).length) throw invalid(fields)
           }
         })
-      } catch (error) { throw translate(error) }
+      } catch (error) { throw translate(error, values) }
       return detail(db, id, baseUrl)
     },
     async setStatus(id, status) {

@@ -22,7 +22,7 @@ export async function startServer({ config, logger = console, transport = config
   const pool = createPool(config, logger)
   const realtime = createAdminRealtime({ authService: createAuthService(pool), config, logger })
   const emailDispatcher = transport ? createEmailDispatcher({ db: pool, transport, appOrigin: config.appOrigin, logger }) : null
-  const server = createServer(createApp({ db: pool, config, logger, realtime, emailDispatcher }))
+  const server = createServer(createApp({ db: pool, config, logger, realtime, emailDispatcher, emailTransport: transport }))
   realtime.attach(server)
   try {
     await new Promise((resolve, reject) => {

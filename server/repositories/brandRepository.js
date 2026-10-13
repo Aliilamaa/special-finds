@@ -2,7 +2,8 @@ const BRAND_SELECT = `
   SELECT brand.id, brand.name, brand.slug, brand.position, brand.is_active, brand.logo_file_id,
          media.storage_key AS logo_storage_key, media.original_filename AS logo_filename,
          media.content_type AS logo_content_type, media.byte_size AS logo_byte_size,
-         COALESCE(products.count, 0)::int AS product_count
+         COALESCE(products.count, 0)::int AS product_count,
+         COALESCE(active_products.count, 0)::int AS active_product_count
   FROM brands AS brand
   LEFT JOIN media_files AS media ON media.id = brand.logo_file_id
   LEFT JOIN (
@@ -10,7 +11,13 @@ const BRAND_SELECT = `
     FROM products
     WHERE brand_id IS NOT NULL
     GROUP BY brand_id
-  ) AS products ON products.brand_id = brand.id`
+  ) AS products ON products.brand_id = brand.id
+  LEFT JOIN (
+    SELECT brand_id, count(*) AS count
+    FROM products
+    WHERE brand_id IS NOT NULL AND status = 'active'
+    GROUP BY brand_id
+  ) AS active_products ON active_products.brand_id = brand.id`
 
 export async function findBrands(db) {
   return (await db.query(`${BRAND_SELECT} ORDER BY brand.position, brand.id`)).rows
@@ -87,6 +94,10 @@ export async function updateBrandStatus(db, id, isActive) {
 
 export async function brandProductCount(db, id) {
   return Number((await db.query('SELECT count(*)::int AS count FROM products WHERE brand_id = $1', [id])).rows[0].count)
+}
+
+export async function brandActiveProductCount(db, id) {
+  return Number((await db.query("SELECT count(*)::int AS count FROM products WHERE brand_id = $1 AND status = 'active'", [id])).rows[0].count)
 }
 
 export async function deleteBrand(db, id) {
