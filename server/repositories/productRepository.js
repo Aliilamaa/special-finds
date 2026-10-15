@@ -125,7 +125,3 @@ export async function productCounts(db) {
   for (const row of rows) { counts[row.status] = row.count; counts.all += row.count }
   return counts
 }
-
-export async function productOrderCount(db, id) {
-  return (await db.query('SELECT count(*)::int AS count FROM order_items WHERE product_id = $1', [id])).rows[0].count
-}

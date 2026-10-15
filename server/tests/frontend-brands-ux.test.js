@@ -62,3 +62,24 @@ test('Admin and storefront Brand logos use contained sizing and safe failure fal
   assert.match(home, /function StorefrontBrandLogo/)
   assert.match(home, /home-brand__placeholder/)
 })
+
+test('the storefront Brands row is a centred serif label over an open logo-only grid that still links to Shop', async () => {
+  const [home, css, copy] = await Promise.all([
+    readFile(homeUrl, 'utf8'),
+    readFile(new URL('../../src/pages/storefront/home.css', import.meta.url), 'utf8'),
+    readFile(new URL('../../src/data/mock-store.js', import.meta.url), 'utf8'),
+  ])
+  assert.match(copy, /brandsTitle: 'Brands',/)
+  assert.doesNotMatch(copy, /Shop by brand/)
+  assert.match(home, /<h2 className="home-brands__title" id="home-brands-title">/)
+  assert.doesNotMatch(home, /<SignatureHeading id="home-brands-title">/)
+  assert.match(home, /home-brands\$\{brands\.length <= 4 \? ' is-compact-row' : ''\}/)
+  assert.match(home, /<Link className="home-brand" to=\{`\/shop\?brand=\$\{brand\.slug\}`\}>/)
+  const title = /\.home-brands__title \{[^}]*\}/.exec(css)[0]
+  assert.match(title, /font-family: var\(--font-heading\)/); assert.match(title, /text-transform: uppercase/); assert.match(title, /text-align: center/)
+  assert.match(/\.home-brands__title::after \{[^}]*\}/.exec(css)[0], /width: 44px;[\s\S]*height: 3px/)
+  // No cells, borders, plates or hover fills: the marks carry the row.
+  for (const rule of css.match(/\.home-brands?(?![\w-])[^{]*\{[^}]*\}/g)) assert.doesNotMatch(rule, /border(?!-radius)|background|aspect-ratio/, rule)
+  assert.match(/\.home-brand img \{[^}]*\}/.exec(css)[0], /width: auto;[\s\S]*max-width: 100%;[\s\S]*height: 26px;[\s\S]*object-fit: contain;[\s\S]*mix-blend-mode: multiply/)
+  assert.match(css, /grid-template-columns: repeat\(5, minmax\(0, 1fr\)\)/)
+})

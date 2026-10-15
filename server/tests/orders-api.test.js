@@ -3,6 +3,8 @@ import { after, before, beforeEach, test } from 'node:test'
 import { createApp } from '../app.js'
 import { loadConfig } from '../config.js'
 import { createPool } from '../db/pool.js'
+import { renderOrderEmail } from '../email/templates.js'
+import { EMAIL_MESSAGE, findOrderEmailSnapshot } from '../repositories/emailOutboxRepository.js'
 import { assertTestDatabase } from '../db/safety.js'
 import { createSessionToken, hashSessionToken } from '../security/session.js'
 import { resetTestDatabase } from './database.js'
@@ -567,6 +569,87 @@ test('Order snapshots, status history and finance ledger reject direct mutation'
   ]) await assert.rejects(pool.query(...statement), (error) => error.code === '55000')
   assert.equal((await one('SELECT product_name FROM order_items WHERE order_id=$1', [orderId])).product_name, 'Rose Bag')
   assert.equal((await one('SELECT amount_cents FROM payment_transactions WHERE order_id=$1', [orderId])).amount_cents, 4500)
+})
+
+test('a Product in order history hard-deletes while every Order surface keeps its snapshot', async () => {
+  const item = await product({ name: 'Gone Bag', sku: 'GONE-1', stock: 5 })
+  const kept = await product({ name: 'Kept Bag', sku: 'KEPT-1' })
+  const place = async (lines) => {
+    const body = checkoutBody(item)
+    body.lines = lines.map((line) => ({ productId: line.productId, variantId: line.variantId, quantity: 1, expectedRegularCents: line.regularCents, expectedUnitCents: line.unitCents }))
+    const subtotalCents = lines.reduce((sum, line) => sum + line.unitCents, 0)
+    body.expected = { subtotalCents, deliveryFeeCents: 500, totalCents: subtotalCents + 500 }
+    const response = await publicPost('/orders', body)
+    assert.equal(response.status, 201)
+    const order = (await response.json()).order
+    return { order, id: await orderIdFor(order) }
+  }
+  const delivered = await place([item, kept])
+  await admin('POST', `/orders/${delivered.id}/confirm`, {}); await admin('POST', `/orders/${delivered.id}/out-for-delivery`, {})
+  const pending = await place([item]); const toCancel = await place([item])
+
+  const ok = async (response) => { assert.equal(response.status, 200); return response.json() }
+  const withoutLinks = (value) => JSON.parse(JSON.stringify(value, (key, field) => key === 'productId' || key === 'variantId' ? undefined : field))
+  const facts = async () => ({
+    detail: (await ok(await admin('GET', `/orders/${delivered.id}`))).order,
+    tracked: (await ok(await publicPost('/track-order', { trackingId: delivered.order.reference, phone: '70 123 456' }))).order,
+    items: (await pool.query('SELECT * FROM order_items ORDER BY id')).rows,
+    orders: (await pool.query('SELECT * FROM orders ORDER BY id')).rows,
+    history: (await pool.query('SELECT * FROM order_status_history ORDER BY id')).rows,
+    payments: (await pool.query('SELECT * FROM payment_transactions ORDER BY id')).rows,
+    outbox: (await pool.query('SELECT id,message_type,status FROM email_outbox ORDER BY id')).rows,
+    email: await findOrderEmailSnapshot(pool, delivered.id),
+    revenue: await ok(await admin('GET', '/finance/revenue?days=30')),
+    transactions: await ok(await admin('GET', '/finance/transactions?page=1&pageSize=25')),
+    list: await ok(await admin('GET', '/orders?page=1&pageSize=25')),
+  })
+  const before = await facts()
+  assert.equal(before.items.length, 4)
+  const { slug } = await one('SELECT slug FROM products WHERE id=$1', [item.productId])
+  assert.equal((await request('GET', `/storefront/products/${slug}`)).status, 200)
+
+  assert.equal((await admin('DELETE', `/products/${item.productId}`)).status, 204)
+  assert.equal((await one('SELECT count(*)::int AS count FROM products WHERE id=$1', [item.productId])).count, 0)
+  assert.equal((await one('SELECT count(*)::int AS count FROM product_variants WHERE product_id=$1', [item.productId])).count, 0)
+  assert.equal((await one('SELECT count(*)::int AS count FROM stock_movements WHERE variant_id=$1', [item.variantId])).count, 0)
+  assert.equal((await one('SELECT count(*)::int AS count FROM sku_registry WHERE sku_key=$1', ['gone-1'])).count, 0)
+  assert.equal((await one('SELECT count(*)::int AS count FROM products WHERE id=$1', [kept.productId])).count, 1)
+  assert.equal((await request('GET', `/storefront/products/${slug}`)).status, 404)
+
+  const after = await facts()
+  // Only the deleted Product's live links changed: every snapshot column, Order, history, payment and email is identical.
+  const strip = (rows) => rows.map(({ product_id: _p, variant_id: _v, ...rest }) => rest)
+  assert.deepEqual(strip(after.items), strip(before.items))
+  for (const row of after.items) {
+    const gone = before.items.find(({ id: itemId }) => itemId === row.id).product_id === item.productId
+    assert.deepEqual([row.product_id, row.variant_id], gone ? [null, null] : [kept.productId, kept.variantId])
+  }
+  for (const key of ['orders', 'history', 'payments', 'outbox', 'email', 'transactions', 'list']) assert.deepEqual(after[key], before[key], key)
+  assert.deepEqual(withoutLinks(after.detail), withoutLinks(before.detail))
+  assert.deepEqual(withoutLinks(after.tracked), withoutLinks(before.tracked))
+  assert.deepEqual(withoutLinks(after.revenue), withoutLinks(before.revenue))
+  const goneLine = after.detail.lines.find(({ name }) => name === 'Gone Bag')
+  assert.deepEqual([goneLine.productId, goneLine.variantId, goneLine.sku, goneLine.unitCents, goneLine.lineCents], [null, null, 'GONE-1', 4000, 4000])
+  assert.equal(after.detail.lines.find(({ name }) => name === 'Kept Bag').productId, kept.productId)
+  assert.equal(after.revenue.topProducts.find(({ name }) => name === 'Gone Bag').productId, null)
+  assert.match(renderOrderEmail({ messageType: EMAIL_MESSAGE.CUSTOMER_ACKNOWLEDGMENT, snapshot: after.email, appOrigin: config.appOrigin }).html, /Gone Bag/)
+
+  // Open Orders of the deleted Product still finish: no live stock to move, the ledger is exact.
+  let response = await admin('POST', `/orders/${toCancel.id}/cancel`, {})
+  assert.equal(response.status, 200)
+  assert.equal((await one("SELECT count(*)::int AS count FROM email_outbox WHERE order_id=$1 AND message_type='customer_order_cancelled'", [toCancel.id])).count, 1)
+  for (const action of ['confirm', 'out-for-delivery', 'delivery-failed']) {
+    response = await admin('POST', `/orders/${pending.id}/${action}`, {})
+    assert.equal(response.status, 200, action)
+  }
+  assert.deepEqual((await pool.query('SELECT kind,amount_cents FROM payment_transactions WHERE order_id=$1 ORDER BY id', [pending.id])).rows, [{ kind: 'payment', amount_cents: 4500 }, { kind: 'reversal', amount_cents: -4500 }])
+  assert.equal((await one('SELECT count(*)::int AS count FROM stock_movements WHERE order_id=$1', [pending.id])).count, 0)
+
+  // The links are the only thing that may change, and only once the Product is gone.
+  await assert.rejects(pool.query('UPDATE order_items SET product_id=NULL,variant_id=NULL WHERE product_id=$1', [kept.productId]), (error) => error.code === '55000')
+  await assert.rejects(pool.query("UPDATE order_items SET product_name='Changed' WHERE product_id IS NULL"), (error) => error.code === '55000')
+  await assert.rejects(pool.query('DELETE FROM order_items WHERE product_id IS NULL'), (error) => error.code === '55000')
+  await assert.rejects(pool.query('UPDATE order_items SET variant_id=NULL WHERE product_id=$1', [kept.productId]), (error) => error.code === '23514' || error.code === '55000')
 })
 
 test('the notification list keeps every unread entry plus the 50 newest, so it never grows with history', async () => {

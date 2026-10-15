@@ -51,7 +51,7 @@ async function save(id, body) {
   return request('PUT', `/api/v1/admin/products/${id}`, { body })
 }
 
-async function addOrderItem(product, variant, { status = 'pending_confirmation', quantity = 1, sequence = 1 } = {}) {
+async function addOrderItem(product, variant, { status = 'pending_confirmation', quantity = 1, sequence = 1, image = null } = {}) {
   const tracking = `SF-AAAAA${String.fromCharCode(64 + sequence)}`
   const order = (await pool.query(
     `INSERT INTO orders (tracking_id,checkout_key,status,customer_name,customer_email,customer_phone,delivery_zone,delivery_area,delivery_address,subtotal_cents,delivery_fee_cents,total_cents,placed_at)
@@ -59,9 +59,9 @@ async function addOrderItem(product, variant, { status = 'pending_confirmation',
     [tracking, `00000000-0000-4000-8000-${String(sequence).padStart(12, '0')}`, status],
   )).rows[0]
   await pool.query(
-    `INSERT INTO order_items (order_id,line_number,product_id,variant_id,product_name,sku,quantity,unit_price_cents)
-     VALUES ($1,1,$2,$3,'Snapshot','ORDER-SKU',$4,1000)`,
-    [order.id, product.id, variant.id, quantity],
+    `INSERT INTO order_items (order_id,line_number,product_id,variant_id,product_name,sku,options,quantity,unit_price_cents,sale_price_cents,image_file_id,image_url)
+     VALUES ($1,1,$2,$3,'Snapshot','ORDER-SKU','[{"name":"Color","value":"Rose"}]',$4,1000,800,$5,$6)`,
+    [order.id, product.id, variant.id, quantity, image?.id ?? null, image ? `https://media.example${image.url}` : null],
   )
   return order.id
 }
@@ -173,6 +173,47 @@ test('Option Product enforces complete combinations, Variant SKUs, media, and ex
   assert.equal((await request('PATCH', `/api/v1/admin/products/${product.id}/status`, { body: { status: 'active' } })).status, 200)
 })
 
+test('a simple Product needs its own SKU; a configurable one has none and sells under required Variant SKUs', async () => {
+  const product = await createDraft(); const file = await upload()
+  const status = (value) => request('PATCH', `/api/v1/admin/products/${product.id}/status`, { body: { status: value } })
+  const registry = async (key) => (await pool.query('SELECT count(*)::int AS count FROM sku_registry WHERE sku_key=$1', [key])).rows[0].count
+  const put = async (body, expected = 200) => { const response = await save(product.id, simple({ name: 'Shoe', basePriceCents: 5000, ...body })); const json = await response.json(); assert.equal(response.status, expected, JSON.stringify(json)); return json }
+  // What the editor sends back for a saved Product: its media, options and variants by id.
+  const media = (dto) => dto.media.map((m) => ({ id: m.id, key: m.key, mediaId: m.mediaId, position: m.position, isActive: m.isActive, description: null }))
+  const options = (dto) => dto.options.map((o) => ({ id: o.id, key: o.key, name: o.name, position: o.position, isActive: o.isActive, values: o.values.map((v) => ({ id: v.id, key: v.key, label: v.label, position: v.position, isActive: v.isActive, priceAdjustmentCents: v.priceAdjustmentCents })) }))
+  const variant = (v, changes = {}) => ({ id: v.id, key: v.key, valueKeys: v.valueIds.map((x) => `value:${x}`), sku: v.sku, priceOverrideCents: null, salePriceOverrideCents: null, onHand: v.onHand, expectedOnHand: v.onHand, mediaKey: v.media?.key ?? null, isActive: v.isActive, ...changes })
+  const size = [{ id: null, key: 'size', name: 'Size', position: 1, isActive: true, values: [{ id: null, key: '38', label: '38', position: 1, isActive: true, priceAdjustmentCents: 0 }] }]
+
+  // Simple: the Product SKU is required to activate, and unique.
+  let dto = (await put({ media: [{ id: null, key: 'm1', mediaId: file.id, position: 1, isActive: true, description: null }], variants: [{ ...simple().variants[0], id: product.variants[0].id, onHand: 3 }] })).product
+  const missing = await status('active')
+  assert.equal(missing.status, 409); assert.equal((await missing.json()).error.fields.productSku, 'Add a Product SKU.')
+  dto = (await put({ productSku: 'SHOE-1', media: media(dto), variants: dto.variants.map((v) => variant(v)) })).product
+  const other = await createDraft()
+  const duplicate = await save(other.id, simple({ productSku: 'shoe-1' }))
+  assert.deepEqual([duplicate.status, (await duplicate.json()).error.fields], [409, { productSku: SKU_TAKEN }])
+
+  // Simple → configurable: the Product SKU (even if still sent) is dropped and leaves the SKU namespace.
+  const cover = dto.media[0].key
+  dto = (await put({ productSku: 'SHOE-1', media: media(dto), options: size, variants: [{ id: null, key: '38', valueKeys: ['38'], sku: null, priceOverrideCents: null, salePriceOverrideCents: null, onHand: 2, threshold: null, mediaKey: cover, isActive: true }] })).product
+  assert.equal(dto.productSku, '')
+  assert.equal(await registry('shoe-1'), 0)
+  const unready = await status('active') // a Draft may lack a Variant SKU; activation may not
+  assert.equal(unready.status, 409); assert.equal((await unready.json()).error.fields.variants, 'Add a Variant SKU to every active Variant.')
+  dto = (await put({ media: media(dto), options: options(dto), variants: dto.variants.map((v) => variant(v, v.key === 'default' ? {} : { sku: 'SHOE-38' })) })).product
+  assert.equal((await status('active')).status, 200)
+  assert.equal((await save(other.id, simple({ productSku: 'SHOE-1' }))).status, 200) // the old Product SKU is free again
+  const variantDuplicate = await save((await createDraft()).id, simple({ basePriceCents: 5000, media: [{ id: null, key: 'm1', mediaId: (await upload()).id, position: 1, isActive: true, description: null }], options: size, variants: [{ id: null, key: '38', valueKeys: ['38'], sku: 'shoe-38', priceOverrideCents: null, salePriceOverrideCents: null, onHand: 1, threshold: null, mediaKey: 'm1', isActive: true }] }))
+  assert.deepEqual([variantDuplicate.status, (await variantDuplicate.json()).error.fields], [409, { 'variants.0.sku': SKU_TAKEN }])
+
+  // Configurable → simple while Active: the Product SKU is required again, then saves.
+  dto = (await (await request('GET', `/api/v1/admin/products/${product.id}`)).json()).product
+  const back = (productSku) => ({ productSku, media: media(dto), options: [], variants: dto.variants.filter((v) => v.key === 'default').map((v) => variant(v, { isActive: true })) })
+  const refused = await put(back(null), 422); assert.equal(refused.error.fields.productSku, 'Add a Product SKU.', JSON.stringify(refused))
+  assert.equal((await put(back('SHOE-2'))).product.productSku, 'SHOE-2')
+  assert.equal(await registry('shoe-2'), 1)
+})
+
 test('SKU registry is one case-insensitive Product and Variant namespace with rollback', async () => {
   const first = await createDraft(); const second = await createDraft()
   assert.equal((await save(first.id, simple({ productSku: 'Shared-1' }))).status, 200)
@@ -214,15 +255,20 @@ test('reserved and available are derived and below-reserved acknowledgement is n
   assert.equal((await save(product.id, { ...payload, productSku: 'bad sku', acknowledgeStockBelowReserved: true })).status, 422)
 })
 
-test('any historical Order status blocks hard delete and preserves Product and Variant', async () => {
+test('a Product in an Order of any status hard-deletes; the order line keeps its snapshot with null live links', async () => {
   const statuses = ['pending_confirmation','confirmed','out_for_delivery','cancelled','delivery_failed']
+  const snapshot = 'SELECT order_id,line_number,product_name,sku,options,quantity,unit_price_cents,sale_price_cents,line_total_cents,image_file_id,image_url,image_alt FROM order_items WHERE order_id=$1'
   for (const [index, status] of statuses.entries()) {
     const product = await createDraft()
-    await addOrderItem(product, product.variants[0], { status, sequence: index + 1 })
-    const response = await request('DELETE', `/api/v1/admin/products/${product.id}`)
-    assert.equal(response.status, 409); assert.equal((await response.json()).error.code, 'product_has_orders')
-    assert.equal((await pool.query('SELECT count(*)::int AS count FROM products WHERE id=$1', [product.id])).rows[0].count, 1)
-    assert.equal((await pool.query('SELECT count(*)::int AS count FROM product_variants WHERE id=$1', [product.variants[0].id])).rows[0].count, 1)
+    const orderId = await addOrderItem(product, product.variants[0], { status, sequence: index + 1, quantity: 2 })
+    const before = (await pool.query(snapshot, [orderId])).rows
+    assert.equal((await request('DELETE', `/api/v1/admin/products/${product.id}`)).status, 204, status)
+    assert.equal((await pool.query('SELECT count(*)::int AS count FROM products WHERE id=$1', [product.id])).rows[0].count, 0)
+    assert.equal((await pool.query('SELECT count(*)::int AS count FROM product_variants WHERE id=$1', [product.variants[0].id])).rows[0].count, 0)
+    assert.deepEqual((await pool.query(snapshot, [orderId])).rows, before)
+    assert.equal(before[0].line_total_cents, 1600)
+    assert.deepEqual((await pool.query('SELECT product_id,variant_id FROM order_items WHERE order_id=$1', [orderId])).rows, [{ product_id: null, variant_id: null }])
+    assert.deepEqual((await pool.query('SELECT status FROM orders WHERE id=$1', [orderId])).rows, [{ status }])
   }
 })
 
@@ -275,7 +321,8 @@ test('an option Product with several Variants and stock history deletes as one a
   assert.equal(variantIds.length, 3) // Black, White and the now-inactive default Variant
   for (const id of variantIds) await pool.query("INSERT INTO stock_movements (variant_id,quantity_change,stock_after,reason,source,admin_id) VALUES ($1,1,5,'received','inventory',$2)", [id, adminId])
   assert.equal(await count('SELECT count(DISTINCT variant_id)::int AS count FROM stock_movements WHERE variant_id = ANY($1::bigint[])', [variantIds]), 3)
-  assert.equal(await count('SELECT count(*)::int AS count FROM sku_registry WHERE sku_key = ANY($1::text[])', [['multi-1', 'multi-b', 'multi-w']]), 3)
+  // A configurable Product stores no Product SKU: only its Variants' are registered.
+  assert.equal(await count('SELECT count(*)::int AS count FROM sku_registry WHERE sku_key = ANY($1::text[])', [['multi-1', 'multi-b', 'multi-w']]), 2)
   assert.equal((await request('DELETE', `/api/v1/admin/products/${product.id}`)).status, 204)
   assert.equal(await movementsOf(variantIds), 0)
   assert.equal(await count('SELECT count(*)::int AS count FROM product_variants WHERE id = ANY($1::bigint[])', [variantIds]), 0)
@@ -285,29 +332,37 @@ test('an option Product with several Variants and stock history deletes as one a
   assert.equal(await rows('media_files', 'id', file.id), 0)
 })
 
-test('order history still blocks hard delete before any cleanup, including against a concurrent order', async () => {
-  const { product, variantIds } = await stocked('ORDERED-1')
-  await addOrderItem(product, product.variants[0], { status: 'cancelled' })
-  const blocked = await request('DELETE', `/api/v1/admin/products/${product.id}`)
-  assert.equal(blocked.status, 409); assert.equal((await blocked.json()).error.code, 'product_has_orders')
-  assert.equal(await rows('products', 'id', product.id), 1)
-  assert.equal(await movementsOf(variantIds), 1)
-  assert.equal(await rows('sku_registry', 'product_id', product.id), 1)
-  assert.equal(await rows('product_media', 'product_id', product.id), 1)
+test('deleting an ordered Product removes its live catalogue but keeps the Media its order lines snapshot', async () => {
+  const product = await createDraft(); const ordered = await upload(); const unused = await upload()
+  const media = [ordered, unused].map((file, index) => ({ id: null, key: `m${index}`, mediaId: file.id, position: index + 1, isActive: true, description: null }))
+  const variants = [{ ...simple().variants[0], id: product.variants[0].id, onHand: 3 }]
+  assert.equal((await save(product.id, simple({ name: 'Ordered', productSku: 'ORDERED-1', basePriceCents: 5000, media, variants }))).status, 200)
+  const orderId = await addOrderItem(product, product.variants[0], { status: 'out_for_delivery', image: ordered })
+  await pool.query("INSERT INTO stock_movements (variant_id,quantity_change,stock_after,reason,source,order_id,admin_id) VALUES ($1,-1,2,'order_dispatch','order',$2,$3)", [product.variants[0].id, orderId, adminId])
+  assert.equal(await movementsOf([product.variants[0].id]), 2)
 
-  const raced = await stocked('RACE-1')
-  const race = await Promise.allSettled([request('DELETE', `/api/v1/admin/products/${raced.product.id}`), addOrderItem(raced.product, raced.product.variants[0], { sequence: 8 })])
-  const outcome = {
-    status: race[0].status === 'fulfilled' ? race[0].value.status : null,
-    exists: await rows('products', 'id', raced.product.id),
-    orderItems: await rows('order_items', 'product_id', raced.product.id),
-    movements: await movementsOf(raced.variantIds),
-  }
-  assert.ok(
-    JSON.stringify(outcome) === JSON.stringify({ status: 204, exists: 0, orderItems: 0, movements: 0 }) ||
-      JSON.stringify(outcome) === JSON.stringify({ status: 409, exists: 1, orderItems: 1, movements: 1 }),
-    JSON.stringify(outcome),
-  )
+  assert.equal((await request('DELETE', `/api/v1/admin/products/${product.id}`)).status, 204)
+  assert.equal(await rows('products', 'id', product.id), 0)
+  assert.equal(await movementsOf([product.variants[0].id]), 0)
+  assert.equal(await rows('sku_registry', 'sku_key', 'ordered-1'), 0)
+  assert.equal(await rows('product_media', 'product_id', product.id), 0)
+  // The order line's image stays servable; only the Media nothing references is removed, row and file.
+  assert.equal(await rows('media_files', 'id', ordered.id), 1)
+  assert.equal(existsSync(path.join(mediaDir, path.basename(ordered.url))), true)
+  assert.equal((await fetch(`${baseUrl}${ordered.url}`)).status, 200)
+  assert.equal(await rows('media_files', 'id', unused.id), 0)
+  assert.equal(existsSync(path.join(mediaDir, path.basename(unused.url))), false)
+  assert.deepEqual((await pool.query('SELECT image_file_id,image_url FROM order_items WHERE order_id=$1', [orderId])).rows, [{ image_file_id: ordered.id, image_url: `https://media.example${ordered.url}` }])
+  await assert.rejects(pool.query('DELETE FROM media_files WHERE id=$1', [ordered.id]), (error) => error.code === '23001')
+
+  // The Admin Order and Track Order read the snapshot alone.
+  const order = (await request('GET', `/api/v1/admin/orders/${orderId}`).then((response) => response.json())).order
+  assert.deepEqual(order.lines.map(({ productId, variantId, name, sku, options, quantity, unitCents, lineCents, image }) => ({ productId, variantId, name, sku, options, quantity, unitCents, lineCents, image })), [
+    { productId: null, variantId: null, name: 'Snapshot', sku: 'ORDER-SKU', options: [{ name: 'Color', value: 'Rose' }], quantity: 1, unitCents: 800, lineCents: 800, image: { src: `https://media.example${ordered.url}`, alt: '' } },
+  ])
+  const tracked = await request('POST', '/api/v1/storefront/track-order', { authenticated: false, body: { trackingId: 'SF-AAAAAA', phone: '71 234 567' } })
+  assert.equal(tracked.status, 200)
+  assert.equal((await tracked.json()).order.lines[0].name, 'Snapshot')
 })
 
 test('a failure inside the delete transaction rolls back the whole aggregate and leaks no database detail', async () => {
@@ -497,12 +552,13 @@ test('SKU conflicts name the exact field on create and edit: other Products, oth
   // Another Product's Variant SKU on the second Variant (any case): only that input is named.
   let result = await attempt(simple({ ...base, productSku: 'TARGET', variants: variants(['T-S', 'own-m', 'T-L']) }))
   assert.deepEqual([result.status, result.error.code, result.error.fields], [409, 'sku_taken', { 'variants.1.sku': SKU_TAKEN }])
-  // The other Product's own SKU on this Product.
-  result = await attempt(simple({ ...base, productSku: 'Owner', variants: variants(['T-S', 'T-M', 'T-L']) }))
-  assert.deepEqual(result.error.fields, { productSku: SKU_TAKEN })
-  // Repeats inside one save: a Variant reusing the Product SKU, and a Variant reusing another Variant's.
-  result = await attempt(simple({ ...base, productSku: 'SAME', variants: variants(['same', 'T-M', 'T-M']) }))
-  assert.deepEqual(result.error.fields, { 'variants.0.sku': SKU_TAKEN, 'variants.2.sku': SKU_TAKEN })
+  // A simple Product's SKU on a Variant here.
+  assert.equal((await save((await createDraft()).id, simple({ productSku: 'Plain-1' }))).status, 200)
+  result = await attempt(simple({ ...base, productSku: 'TARGET', variants: variants(['plain-1', 'T-M', 'T-L']) }))
+  assert.deepEqual(result.error.fields, { 'variants.0.sku': SKU_TAKEN })
+  // Repeats inside one save: a Variant reusing another Variant's.
+  result = await attempt(simple({ ...base, productSku: 'SAME', variants: variants(['T-S', 'T-M', 'T-M']) }))
+  assert.deepEqual(result.error.fields, { 'variants.2.sku': SKU_TAKEN })
   // Nothing was written by the refused saves; a clean save then succeeds.
   assert.equal((await pool.query('SELECT sku FROM products WHERE id=$1', [target.id])).rows[0].sku, null)
   assert.equal((await save(target.id, simple({ ...base, productSku: 'TARGET', variants: variants(['T-S', 'T-M', 'T-L']) }))).status, 200)

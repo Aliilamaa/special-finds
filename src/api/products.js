@@ -178,7 +178,6 @@ export function productForEditor(product) {
     archivedImages: product.media.filter(({ isActive }) => !isActive).map((item) => media.find(({ associationId }) => associationId === item.id)),
     isBestSeller: product.isBestSeller, isKdRecommendation: product.isKdRecommendation,
     kdRecommendationOrder: product.kdRecommendationOrder, optionSetup: options,
-    hasOrderHistory: product.hasOrderHistory,
     optionGroups: options.filter(({ active }) => active).map((option) => ({ id: option.id, name: option.name, values: option.values.filter(({ active }) => active).map(({ label }) => label) })),
     variants: product.variants.filter(({ isActive }) => isActive).map(variant),
     archivedVariants: product.variants.filter(({ isActive }) => !isActive).map(variant),

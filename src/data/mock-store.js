@@ -129,7 +129,7 @@ export const STOREFRONT_COPY = {
   viewAllLabel: 'View All',
   kdTitle: 'Recommendations',
   categoriesTitle: 'Shop by category',
-  brandsTitle: 'Shop by brand',
+  brandsTitle: 'Brands',
   shopHeading: 'All handpicked by',
   dmLabel: 'DM Us Now',
   cartKdTitle: 'KD would recommend',

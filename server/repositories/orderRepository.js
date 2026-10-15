@@ -297,7 +297,7 @@ export async function revenueFacts(db, days) {
      LEFT JOIN media_files media ON media.id=item.image_file_id
      WHERE payment.occurred_at >= ${dayStart(`${STORE_TODAY}-($1::int-1)`)} AND reversal.id IS NULL
      GROUP BY item.product_id,item.product_name,item.image_alt,media.storage_key
-     ORDER BY revenue DESC,item.product_id LIMIT 6`, [days],
+     ORDER BY revenue DESC,item.product_name,item.product_id LIMIT 6`, [days],
   ).then(({ rows }) => rows)])
   return { current, previous, series, payments: { ...payments, ...orderCounts }, top }
 }

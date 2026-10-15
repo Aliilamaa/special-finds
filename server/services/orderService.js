@@ -56,7 +56,8 @@ function lineDto(row, baseUrl) {
   const regular = row.unit_price_cents
   const current = row.sale_price_cents ?? regular
   return {
-    id: String(row.id), productId: String(row.product_id), variantId: String(row.variant_id),
+    // A deleted Product leaves only the snapshot: its live ids are null.
+    id: String(row.id), productId: row.product_id == null ? null : String(row.product_id), variantId: row.variant_id == null ? null : String(row.variant_id),
     name: row.product_name, sku: row.sku, options: row.options,
     image: row.image_url || row.image_key ? { src: row.image_url ?? `${baseUrl}/${row.image_key}`, alt: row.image_alt ?? '' } : null,
     quantity: row.quantity, priceCents: regular, salePriceCents: row.sale_price_cents,
@@ -117,9 +118,9 @@ async function aggregate(db, row, baseUrl, { publicOnly = false, confirmation = 
 function quoteLine(row, requested, baseUrl) {
   const price = variantPrice(row, row, row.adjustment_cents)
   const valid = row.product_status === 'active' && row.is_active
-    && row.product_name && row.product_sku && price.regularCents > 0
+    && row.product_name && price.regularCents > 0
     && row.option_count === row.valid_value_count && row.valid_value_count === row.mapped_value_count
-    && ((row.option_count === 0 && row.combination_key === '' && row.variant_sku == null)
+    && ((row.option_count === 0 && row.combination_key === '' && row.variant_sku == null && row.product_sku)
       || (row.option_count > 0 && row.combination_key !== '' && row.variant_sku))
   if (!valid || String(row.product_id) !== requested.productId) {
     throw new HttpError(409, 'item_unavailable', 'A cart item is no longer available. Please review your cart.')
@@ -402,7 +403,7 @@ export function createOrderService({ db, baseUrl = '/media', onEmailsEnqueued, o
           reversedCents: number(facts.payments.reversed), unpaidOrders: facts.payments.unpaid, cancelledOrders: facts.payments.cancelled,
         },
         topProducts: facts.top.map((row) => ({
-          productId: String(row.product_id), name: row.product_name, sold: row.sold,
+          productId: row.product_id == null ? null : String(row.product_id), name: row.product_name, sold: row.sold,
           revenueCents: number(row.revenue), image: row.image_key ? { src: `${baseUrl}/${row.image_key}`, alt: row.image_alt ?? '' } : null,
         })),
       }

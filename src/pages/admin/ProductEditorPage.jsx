@@ -134,7 +134,8 @@ const NEEDS = { sku: 'a variant SKU', stock: 'a stock quantity', image: 'a galle
 function readiness(form) {
   const errors = {}
   if (!form.name.trim()) errors['product-name'] = 'Enter the product name.'
-  if (!form.sku.trim()) errors['product-sku'] = 'Enter the product SKU, like SF-017.'
+  // A configurable product (live options) sells under its variants' SKUs only.
+  if (!liveGroups(form.groups).length && !form.sku.trim()) errors['product-sku'] = 'Enter the product SKU, like SF-017.'
   const price = form.basePrice.trim()
   if (!MONEY.test(price) || Number(price) <= 0) errors['product-price'] = 'Enter a base price above 0, like 68 or 68.50.'
   if (form.images.length === 0) errors['product-images'] = 'Add at least one product image.'
@@ -335,7 +336,7 @@ function formFor(product, catalog) {
  */
 function productErrors(form) {
   const errors = {}
-  const sku = form.sku.trim()
+  const sku = liveGroups(form.groups).length ? '' : form.sku.trim()
   if (sku && !SKU.test(sku)) errors['product-sku'] = 'Use letters, numbers and dashes only.'
   const price = form.basePrice.trim()
   if (price && !MONEY.test(price)) errors['product-price'] = 'Enter the price in US dollars, like 68 or 68.50.'
@@ -434,8 +435,8 @@ function buildProduct(form, { product, catalog }, status = product ? productLife
   })
   // Rows whose combination has an archived value or option wait for its return, named by their values.
   const parts = new Map(
-    form.groups.flatMap((group) =>
-      group.values.map((value) => [value.key, { label: value.label.trim(), archived: !group.active || !value.active }]),
+    optionSetup.flatMap((option) =>
+      option.values.map((value) => [value.key, { option: option.id, label: value.label, archived: !option.active || !value.active }]),
     ),
   )
   const live = new Set(rows.map((row) => row.key))
@@ -449,6 +450,8 @@ function buildProduct(form, { product, catalog }, status = product ? productLife
         databaseId: row.databaseId,
         ...loadedStock(product, row.databaseId),
         id: variantId(values.map((value) => value.label)),
+        // Its option values, as live variants carry them: the payload names them by key (productPayload).
+        options: Object.fromEntries(values.map((value) => [value.option, value.label])),
         stock: Number(stock),
         ...(!row.stock.trim() && { stockUnset: true }),
         ...(row.sku.trim() && { sku: row.sku.trim() }),
@@ -474,7 +477,7 @@ function buildProduct(form, { product, catalog }, status = product ? productLife
     slug,
     status,
     name: form.name.trim(),
-    sku: form.sku.trim(),
+    sku: liveGroups(form.groups).length ? '' : form.sku.trim(),
     brand: brand?.name ?? '',
     brandSlug: form.brandSlug,
     category: form.category,
@@ -514,7 +517,6 @@ function ProductEditor({ id }) {
   // An id, or a selector starting with "[" (a media card's menu button).
   const [focusId, setFocusId] = useState(null)
   const [confirming, setConfirming] = useState(false)
-  const [deleteBlocked, setDeleteBlocked] = useState(false)
   // A saved variant's stock as typed while it is not a valid stock yet, by row key; and the Stock field
   // being edited (one history entry per edit).
   const mediaPreviews = useRef(new Set())
@@ -735,9 +737,9 @@ function ProductEditor({ id }) {
       await deleteAdminProduct(product.id)
       navigate(backTo)
       showToast('Product deleted.')
-    } catch (error) {
+    } catch {
       setConfirming(false)
-      setServerErrors({ form: error instanceof ApiError && error.code === 'product_has_orders' ? 'This Product appears in order history and cannot be deleted. Archive it instead.' : 'Product was not deleted. Nothing changed; try again.' })
+      setServerErrors({ form: 'Product was not deleted. Nothing changed; try again.' })
     } finally {
       setSaving(false)
     }
@@ -904,6 +906,7 @@ function ProductEditor({ id }) {
     'aria-describedby': problems[name].length ? `pe-${name}-problems` : undefined,
     onClick: () => (name === 'media' ? openMedia() : setPanel(name)),
   })
+  const configurable = liveGroups(form.groups).length > 0
   const previewSku = (values) =>
     variantSku({ sku: form.sku.trim() || 'SKU' }, { options: Object.fromEntries(values.map((value, i) => [i, value])) })
   const stocks = rows.map(({ key }) => live.variants[key]?.stock.trim() ?? '')
@@ -926,7 +929,7 @@ function ProductEditor({ id }) {
       ...MOVE_ITEMS[to],
       onSelect: () => moveStatus(to),
     })),
-    { label: 'Delete product', icon: 'trash', tone: 'danger', onSelect: () => product.hasOrderHistory ? setDeleteBlocked(true) : setConfirming(true) },
+    { label: 'Delete product', icon: 'trash', tone: 'danger', onSelect: () => setConfirming(true) },
   ]
 
   return (
@@ -974,12 +977,13 @@ function ProductEditor({ id }) {
                   ))}
                 </Select>
               </div>
-              <div className="pe-row pe-row--3">
-                <Input {...field('sku', 'sku')} label="SKU" maxLength={24} required />
+              <div className={`pe-row ${configurable ? 'pe-row--2' : 'pe-row--3'}`}>
+                {/* A configurable product has no product SKU: each variant has its own. */}
+                {!configurable && <Input {...field('sku', 'sku')} label="SKU" maxLength={24} required />}
                 <Input {...field('price', 'basePrice')} label="Base price (USD)" inputMode="decimal" required />
                 <Input {...field('sale', 'salePrice')} label={optional('Sale price')} inputMode="decimal" />
               </div>
-              <p className="admin-hint">Variant SKUs start from this SKU; variants without a price of their own use these prices.</p>
+              <p className="admin-hint">{configurable ? 'Each variant has its own SKU. ' : ''}Variants without a price of their own use these prices.</p>
 
               <fieldset className="pe-flags pe-row pe-row--3">
                 <legend className="visually-hidden">Storefront picks</legend>
@@ -1568,7 +1572,7 @@ function ProductEditor({ id }) {
                   <Input
                     {...cell('sku')}
                     label={named(values.length ? 'SKU' : optional('SKU'))}
-                    placeholder={values.length ? `e.g. ${previewSku(values)}` : previewSku(values)}
+                    placeholder={values.length ? undefined : previewSku(values)}
                     maxLength={32}
                   />
                   <Input
@@ -1612,8 +1616,8 @@ function ProductEditor({ id }) {
           open={confirming}
           onCancel={() => setConfirming(false)}
           onConfirm={remove}
-          title={`Delete ${productName(product)}?`}
-          message="This permanently deletes the Product. Products in order history cannot be deleted and should be archived instead."
+          title={`Permanently delete ${productName(product)}?`}
+          message="Historical orders will remain unchanged."
           confirmLabel="Delete product"
           danger
           busy={saving}
@@ -1629,15 +1633,6 @@ function ProductEditor({ id }) {
         danger
         busy={saving}
       />
-      <Modal
-        className="admin-modal admin-form-dialog"
-        open={deleteBlocked}
-        onClose={() => setDeleteBlocked(false)}
-        title={`${productName(product)} can’t be deleted`}
-        actions={<Button variant="secondary" onClick={() => setDeleteBlocked(false)}>Close</Button>}
-      >
-        <p>This Product appears in order history and must be preserved. Archive it instead.</p>
-      </Modal>
     </div>
   )
 }

@@ -164,10 +164,8 @@ test('draft products may be incomplete while active products require only basic 
     pool.query("INSERT INTO products (status, slug, sku, base_price_cents) VALUES ('active', 'missing-name', 'A-1', 1000)"),
     '23514',
   )
-  await expectPgError(
-    pool.query("INSERT INTO products (status, name, slug, base_price_cents) VALUES ('active', 'Missing SKU', 'missing-sku', 1000)"),
-    '23514',
-  )
+  // A configurable Product has no Product SKU (017); the service requires one for a simple Product.
+  await pool.query("INSERT INTO products (status, name, slug, base_price_cents) VALUES ('active', 'No Product SKU', 'no-product-sku', 1000)")
   await expectPgError(
     pool.query("INSERT INTO products (status, name, slug, sku) VALUES ('active', 'Missing price', 'missing-price', 'A-3')"),
     '23514',
@@ -225,7 +223,7 @@ test('orders reject invalid state and preserve snapshot fields', async () => {
   await pool.query("UPDATE orders SET status = 'confirmed' WHERE id = $1", [order])
 })
 
-test('order item snapshots are calculated, immutable, and protect ordered catalogue rows', async () => {
+test('order item snapshots are calculated and immutable; only a deleted Product nulls their live links', async () => {
   const product = await createProduct()
   const variant = await createVariant(product)
   const order = await createOrder()
@@ -234,8 +232,15 @@ test('order item snapshots are calculated, immutable, and protect ordered catalo
   await expectPgError(pool.query('UPDATE order_items SET quantity = 2 WHERE id = $1', [inserted.rows[0].id]), '55000')
   await expectPgError(pool.query("UPDATE order_items SET image_url = 'https://media.example/swap.png' WHERE id = $1", [inserted.rows[0].id]), '55000')
   await expectPgError(pool.query('DELETE FROM order_items WHERE id = $1', [inserted.rows[0].id]), '55000')
-  await expectPgError(pool.query('DELETE FROM product_variants WHERE id = $1', [variant]), ['23001', '23503'])
-  await expectPgError(pool.query('DELETE FROM products WHERE id = $1', [product]), ['23001', '23503'])
+  // An ordered Variant cannot leave on its own while its Product stays.
+  await expectPgError(pool.query('DELETE FROM product_variants WHERE id = $1', [variant]), '55000')
+  const snapshot = 'SELECT order_id, line_number, product_name, sku, options, quantity, unit_price_cents, sale_price_cents, line_total_cents, image_url FROM order_items WHERE id = $1'
+  const before = (await pool.query(snapshot, [inserted.rows[0].id])).rows
+  await pool.query('DELETE FROM products WHERE id = $1', [product])
+  assert.deepEqual((await pool.query(snapshot, [inserted.rows[0].id])).rows, before)
+  assert.deepEqual((await pool.query('SELECT product_id, variant_id FROM order_items WHERE id = $1', [inserted.rows[0].id])).rows, [{ product_id: null, variant_id: null }])
+  await expectPgError(pool.query('UPDATE order_items SET quantity = 2 WHERE id = $1', [inserted.rows[0].id]), '55000')
+  await expectPgError(pool.query('DELETE FROM order_items WHERE id = $1', [inserted.rows[0].id]), '55000')
 })
 
 test('order status history permits only locked append-only transitions', async () => {
@@ -301,7 +306,7 @@ test('variant_stock derives reservations only from pending and confirmed orders'
   assert.deepEqual({ reserved: Number(stock.reserved), available: Number(stock.available) }, { reserved: 0, available: 10 })
 })
 
-test('stock movements stay append-only and leave only with their deleted, never-ordered variant', async () => {
+test('stock movements stay append-only and leave only with their deleted variant', async () => {
   const movement = async (variant, change) => (await pool.query(
     "INSERT INTO stock_movements (variant_id, quantity_change, stock_after, reason, source) VALUES ($1, $2, $2, 'correction', 'product_editor') RETURNING id",
     [variant, change],
@@ -321,10 +326,14 @@ test('stock movements stay append-only and leave only with their deleted, never-
   assert.equal(await movements(removedVariant), 0)
   assert.equal(await movements(orderedVariant), 1)
 
-  await createOrderItem(await createOrder(), ordered, orderedVariant)
-  await expectPgError(pool.query('DELETE FROM products WHERE id = $1', [ordered]), '23001')
-  await expectPgError(pool.query('DELETE FROM product_variants WHERE id = $1', [orderedVariant]), '23001')
-  assert.equal(await movements(orderedVariant), 1)
+  const order = await createOrder()
+  await createOrderItem(order, ordered, orderedVariant)
+  await pool.query("INSERT INTO stock_movements (variant_id, quantity_change, stock_after, reason, source, order_id) VALUES ($1, -1, 1, 'order_dispatch', 'order', $2)", [orderedVariant, order])
+  await expectPgError(pool.query('DELETE FROM product_variants WHERE id = $1', [orderedVariant]), '55000')
+  assert.equal(await movements(orderedVariant), 2)
+  await pool.query('DELETE FROM products WHERE id = $1', [ordered])
+  assert.equal(await movements(orderedVariant), 0)
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM order_items WHERE order_id = $1', [order])).rows[0].count, 1)
 })
 
 test('store settings are singleton and content versions are unique and immutable', async () => {

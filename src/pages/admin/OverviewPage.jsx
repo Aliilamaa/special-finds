@@ -169,7 +169,7 @@ function OverviewPage() {
             ) : (
               <ol className="ov-list">
                 {top.map((product, index) => (
-                  <li className="ov-list__item" key={product.productId}>
+                  <li className="ov-list__item" key={product.productId ?? `deleted-${index}`}>
                     <span className="ov-rank" aria-hidden="true">
                       {index + 1}
                     </span>

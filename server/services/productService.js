@@ -5,7 +5,6 @@ import {
   findProducts,
   productCounts,
   productListFacts,
-  productOrderCount,
 } from '../repositories/productRepository.js'
 import { HttpError } from '../utils/http-error.js'
 import { availableQuantity, needsBelowReservedAcknowledgement, stockMovement, stockState, variantPrice } from '../domain/product.js'
@@ -129,14 +128,13 @@ async function detail(db, id, baseUrl) {
   const load = [
     () => findProduct(db, id),
     () => findProductParts(db, id, { parallel }),
-    () => productOrderCount(db, id),
   ]
   const results = []
   if (parallel) results.push(...await Promise.all(load.map((query) => query())))
   else for (const query of load) results.push(await query())
-  const [row, parts, orderCount] = results
+  const [row, parts] = results
   if (!row) throw notFound()
-  return { ...productDto(row, parts, baseUrl), hasOrderHistory: Boolean(orderCount) }
+  return productDto(row, parts, baseUrl)
 }
 
 async function normalizeKd(db, productId, enabled, requested) {
@@ -350,6 +348,9 @@ async function reconcileVariants(db, productId, variants, valueKeyTo, mediaKeyTo
   await db.query('UPDATE product_variants SET is_active=false WHERE product_id=$1 AND NOT (id = ANY($2::bigint[]))', [productId, kept])
 }
 
+/** Configurable: an active option with an active value (the editor's liveGroups). It sells under Variant SKUs only. */
+const configurable = (options) => options.some((option) => option.isActive && option.values.some((value) => value.isActive))
+
 function structuralErrors(product, { activation = false } = {}) {
   const fields = {}
   const activeMedia = product.media.filter(({ isActive }) => isActive)
@@ -357,7 +358,8 @@ function structuralErrors(product, { activation = false } = {}) {
   const activeVariants = product.variants.filter(({ isActive }) => isActive)
   if (activeVariants.some(({ configuredSalePriceCents, priceCents }) => configuredSalePriceCents != null && priceCents != null && configuredSalePriceCents >= priceCents)) fields.variants = 'Each sale price must be lower than its effective regular price.'
   if (!product.name) fields.name = 'Add a product name.'
-  if (!product.productSku) fields.productSku = 'Add a Product SKU.'
+  // A simple Product sells under its Product SKU; a configurable one under each Variant's SKU.
+  if (!configurable(product.options) && !product.productSku) fields.productSku = 'Add a Product SKU.'
   if (!(product.basePriceCents > 0)) fields.basePriceCents = 'Add a base price above 0.'
   if (!activeMedia.length) fields.media = 'Add an active product image.'
   if (!activeOptions.length) {
@@ -397,6 +399,8 @@ export function createProductService({ db, baseUrl, adminId, storage, logger = c
     },
     async update(id, values, currentAdminId) {
       try {
+        // A configurable Product has no Product SKU: it is dropped, so it never blocks a Variant SKU.
+        if (configurable(values.options)) values = { ...values, productSku: null }
         await withTransaction(db, async (client) => {
           const row = await findProduct(client, id, { lock: true }); if (!row) throw notFound()
           // A SKU owned by another Product or Variant, or repeated in this payload, is named on its own field.
@@ -446,7 +450,7 @@ export function createProductService({ db, baseUrl, adminId, storage, logger = c
       try {
         deletedMedia = await withTransaction(db, async (client) => {
           if (!await findProduct(client, id, { lock: true })) throw notFound()
-          if (await productOrderCount(client, id)) throw conflict('product_has_orders', 'Product cannot be deleted because it appears in order history.')
+          // Order lines keep their snapshot; the FKs null their live links (016).
           const candidates = (await client.query(
             `SELECT media.id, media.storage_key
                FROM product_media association

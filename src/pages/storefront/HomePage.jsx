@@ -265,11 +265,13 @@ function HomePage() {
         <CategoryCards categories={categories} title={copy.categoriesTitle} />
       </section>
 
-      <section aria-labelledby="home-brands-title">
-        <div className="home-section__header">
-          <SignatureHeading id="home-brands-title">{copy.brandsTitle}</SignatureHeading>
-        </div>
-        <ul className="home-brands">
+      {/* Cosmic Beauty's Brands row: a centred serif label over an open, logo-only grid. */}
+      <section className="home-brands-section" aria-labelledby="home-brands-title">
+        <h2 className="home-brands__title" id="home-brands-title">
+          {copy.brandsTitle}
+        </h2>
+        {/* One to four logos: a centred row, so empty grid cells never read as missing content. */}
+        <ul className={`home-brands${brands.length <= 4 ? ' is-compact-row' : ''}`}>
           {brands.map((brand) => (
             <li key={brand.slug}>
               <Link className="home-brand" to={`/shop?brand=${brand.slug}`}>

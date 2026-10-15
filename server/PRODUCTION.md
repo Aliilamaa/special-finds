@@ -194,7 +194,7 @@ The bell is eventually correct over HTTP; the socket only asks the browser to re
 
 Uploads remain Admin browser to protected Express API to R2. Public DTO URLs use `https://media.specialfindslb.com/<opaque-key>`. There are no browser R2 credentials, presigned upload flow, or upload CORS requirement. If an object write succeeds but its database insert fails, the existing adapter attempts cleanup and logs only the safe `media_cleanup_failed` code if cleanup also fails.
 
-Uploads are stored at most 1600 px on the long edge (the PDP gallery is at most 448 CSS px wide), after EXIF orientation. Only a Product hard delete removes media; an abandoned upload or a replaced brand logo or category image stays in R2 and `media_files` (counted by the integrity check below). R2 deletion cannot be undone, so there is no automatic sweeper.
+Uploads are stored at most 1600 px on the long edge (the PDP gallery is at most 448 CSS px wide), after EXIF orientation. Only a Product hard delete removes media, and never one an order line still references (`order_items.image_file_id`, RESTRICT), so historical Order and email thumbnails keep working; an abandoned upload or a replaced brand logo or category image stays in R2 and `media_files` (counted by the integrity check below). R2 deletion cannot be undone, so there is no automatic sweeper.
 
 ### Integrity check (read-only)
 
@@ -241,17 +241,18 @@ SELECT 'status history does not end at the order status', o.id::text, o.status |
 FROM orders o JOIN LATERAL (SELECT to_status FROM order_status_history WHERE order_id = o.id ORDER BY created_at DESC, id DESC LIMIT 1) h ON true
 WHERE h.to_status <> o.status
 UNION ALL
+-- Lines of a deleted Product (variant_id NULL) have no live stock: their movements left with the Variant.
 SELECT 'dispatch stock movements <> dispatched quantity', o.id::text, o.status
 FROM orders o
 WHERE o.status IN ('out_for_delivery', 'delivery_failed')
   AND (SELECT COALESCE(-sum(quantity_change), 0) FROM stock_movements m WHERE m.order_id = o.id AND m.reason = 'order_dispatch')
-   <> (SELECT sum(quantity) FROM order_items i WHERE i.order_id = o.id)
+   <> (SELECT COALESCE(sum(quantity), 0) FROM order_items i WHERE i.order_id = o.id AND i.variant_id IS NOT NULL)
 UNION ALL
 SELECT 'failed delivery without exact stock return', o.id::text, o.status
 FROM orders o
-WHERE (o.status = 'delivery_failed') <> ((SELECT COALESCE(sum(quantity_change), 0) FROM stock_movements m WHERE m.order_id = o.id AND m.reason = 'delivery_failed_return') > 0)
-   OR (o.status = 'delivery_failed' AND (SELECT sum(quantity_change) FROM stock_movements m WHERE m.order_id = o.id AND m.reason = 'delivery_failed_return')
-       <> (SELECT sum(quantity) FROM order_items i WHERE i.order_id = o.id))
+WHERE (o.status <> 'delivery_failed' AND EXISTS (SELECT 1 FROM stock_movements m WHERE m.order_id = o.id AND m.reason = 'delivery_failed_return'))
+   OR (o.status = 'delivery_failed' AND (SELECT COALESCE(sum(quantity_change), 0) FROM stock_movements m WHERE m.order_id = o.id AND m.reason = 'delivery_failed_return')
+       <> (SELECT COALESCE(sum(quantity), 0) FROM order_items i WHERE i.order_id = o.id AND i.variant_id IS NOT NULL))
 UNION ALL
 SELECT 'stock movement history disagrees with On hand', v.id::text, v.stock || ' vs ' || l.stock_after
 FROM product_variants v JOIN latest_movement l ON l.variant_id = v.id

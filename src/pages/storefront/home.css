@@ -76,68 +76,88 @@
   outline-offset: -0.1875rem;
 }
 
-/* Brands: a hairline logo wall. Borders sit on the cells, so a short last row
-   leaves open paper rather than a filled gap. -------------------------------- */
+/* Brands: Cosmic Beauty's row. A centred serif label with a short rule, then
+   an open logo-only grid: no cells, borders or plates. Logos are normalised by
+   a fixed height with the artwork contained, so a wide wordmark and a square
+   monogram share a line without stretching or cropping. ------------------- */
+
+.home-brands-section {
+  padding-block: clamp(2rem, 3.5vw, 3.5rem);
+}
+
+.home-brands__title {
+  position: relative;
+  width: fit-content;
+  margin: 0 auto clamp(1.25rem, 2.5vw, 2rem);
+  padding-bottom: 0.7rem;
+  font-family: var(--font-heading);
+  font-size: clamp(1.6rem, 2.8vw, 2.4rem);
+  font-weight: var(--font-weight-regular, 400);
+  line-height: var(--line-height-tight);
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.home-brands__title::after {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  width: 44px;
+  height: 3px;
+  background: var(--color-primary-dark);
+  content: '';
+  transform: translateX(-50%);
+}
 
 .home-brands {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  margin: 0;
+  gap: var(--space-lg);
+  margin: 0 auto;
   padding: 0;
-  border-top: 1px solid var(--color-border);
-  border-left: 1px solid var(--color-border);
   list-style: none;
 }
 
-.home-brands > li {
-  display: grid;
-  border-right: 1px solid var(--color-border);
-  border-bottom: 1px solid var(--color-border);
+/* One to four logos: a centred row sized to what is there. */
+.home-brands.is-compact-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: clamp(1.5rem, 4vw, 3.5rem);
 }
 
 .home-brand {
   display: grid;
-  aspect-ratio: 3 / 2;
-  padding: var(--space-md);
+  min-height: 44px;
+  padding: var(--space-sm);
   place-items: center;
-  background: var(--color-surface);
-  color: var(--color-muted);
-  font-weight: var(--font-weight-semibold);
-  line-height: var(--line-height-tight);
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
   text-align: center;
   text-decoration: none;
-  transition:
-    background-color var(--transition-fast),
-    color var(--transition-fast);
 }
 
 .home-brand img {
-  max-height: 3rem;
   width: auto;
+  max-width: 100%;
+  height: 26px;
+  object-fit: contain;
+  /* Uploaded logos often carry a white ground; multiply lets the page show through it, so no plate appears. */
+  mix-blend-mode: multiply;
 }
 
-/* No logo artwork yet: the name sits in a dashed logo slot, DESIGN.md's
-   border for space waiting to be filled, so it reads as a stand-in. */
+/* No logo artwork yet: the name set as a serif wordmark at the logos' height. */
 .home-brand__placeholder {
-  display: grid;
-  width: min(100%, 8.5rem);
-  aspect-ratio: 5 / 2;
-  padding: var(--space-2xs) var(--space-xs);
-  place-items: center;
-  border: 1px dashed var(--color-border-strong);
-  border-radius: var(--radius-sm);
-  font-size: var(--font-size-sm);
-}
-
-/* Inset, so neighbouring cells cannot paint over the ring. */
-.home-brand:focus-visible {
-  outline-offset: -0.375rem;
+  font-family: var(--font-heading);
+  font-size: 1.25rem;
+  line-height: 26px;
+  white-space: nowrap;
 }
 
 @media (hover: hover) {
-  .home-brand:hover {
-    background: var(--color-brand-soft);
-    color: var(--color-primary-dark);
+  .home-brand:hover img,
+  .home-brand:hover .home-brand__placeholder {
+    opacity: 0.72;
   }
 }
 
@@ -304,12 +324,17 @@
 
   .home-brands {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: clamp(1.5rem, 3vw, 2.75rem);
+  }
+
+  .home-brand img {
+    height: 30px;
   }
 }
 
 @media (min-width: 64rem) {
   .home-brands {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 
 }

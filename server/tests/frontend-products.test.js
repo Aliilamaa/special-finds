@@ -102,6 +102,20 @@ test('Admin Product pages are API-backed; the mock seed remains only for Admin m
   assert.match(editor, /saveAdminProduct/)
   assert.match(editor, /setAdminProductStatus/)
   assert.match(editor, /deleteAdminProduct/)
+  // Order history no longer blocks Delete: one destructive confirmation, no blocking modal.
+  assert.match(editor, /onSelect: \(\) => setConfirming\(true\)/)
+  assert.match(editor, /message="Historical orders will remain unchanged\."/)
+  assert.doesNotMatch(editor, /deleteBlocked|hasOrderHistory|product_has_orders|Archive it instead/)
+  // A configurable product (live options) has no Product SKU field, check or payload value; variants own theirs.
+  assert.match(editor, /const configurable = liveGroups\(form\.groups\)\.length > 0/)
+  assert.match(editor, /\{!configurable && <Input \{\.\.\.field\('sku', 'sku'\)\} label="SKU" maxLength=\{24\} required \/>\}/)
+  assert.match(editor, /if \(!liveGroups\(form\.groups\)\.length && !form\.sku\.trim\(\)\) errors\['product-sku'\]/)
+  assert.match(editor, /sku: liveGroups\(form\.groups\)\.length \? '' : form\.sku\.trim\(\),/)
+  assert.doesNotMatch(editor, /Variant SKUs start from this SKU/)
+  // A variant waiting on an archived option still names its values: productPayload reads variant.options
+  // (it threw on undefined, so archiving a saved product's last option could never be saved).
+  assert.match(editor, /optionSetup\.flatMap\(\(option\) =>\s*option\.values\.map\(\(value\) => \[value\.key, \{ option: option\.id,/)
+  assert.match(editor, /options: Object\.fromEntries\(values\.map\(\(value\) => \[value\.option, value\.label\]\)\),/)
   assert.doesNotMatch(editor, /saveProduct|setProductStatus|deleteProduct|setVariantStock/)
   assert.doesNotMatch(`${list}\n${editor}`, /localStorage|sessionStorage/)
   assert.match(seed, /export const MOCK_PRODUCTS/)
