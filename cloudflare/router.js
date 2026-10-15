@@ -41,14 +41,25 @@ export function containerEnvironment(env) {
   }).concat([['PORT', '3000']]))
 }
 
-export function routeRequest(request, { assets, backend }) {
+const notFound = () => new Response('Not found', {
+  status: 404,
+  headers: { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' },
+})
+
+// A build artifact or public file: anything under /assets/, or a last segment with an extension
+// (app routes and slugs never contain a dot).
+const isStaticPath = (pathname) => isPath(pathname, '/assets') || /\.[A-Za-z0-9]+$/.test(pathname.slice(pathname.lastIndexOf('/') + 1))
+
+export async function routeRequest(request, { assets, backend }) {
   const { pathname } = new URL(request.url)
   if (isPath(pathname, API_PREFIX)) return backend.fetch(containerRequest(request))
-  if (isPath(pathname, LOCAL_MEDIA_PREFIX)) {
-    return new Response('Not found', {
-      status: 404,
-      headers: { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8' },
-    })
-  }
-  return assets.fetch(request)
+  if (isPath(pathname, LOCAL_MEDIA_PREFIX)) return notFound()
+  // Assets use not_found_handling "none", so an existing file is served before the Worker runs and
+  // only a miss arrives here. A missing static file is a plain uncached 404: an SPA fallback there
+  // would be cached as that hashed URL under /assets/*'s year-long immutable policy (a deploy race
+  // could leave a visitor with HTML for their CSS). Any other path is an app route: index.html.
+  const response = await assets.fetch(request)
+  if (response.status !== 404) return response
+  if (isStaticPath(pathname)) return notFound()
+  return assets.fetch(new Request(new URL('/', request.url), request))
 }

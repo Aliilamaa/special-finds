@@ -5,6 +5,13 @@ import { containerEnvironment, routeRequest } from '../../cloudflare/router.js'
 
 const rootFile = (path) => new URL(`../../${path}`, import.meta.url)
 
+// The asset layer with not_found_handling "none": a file that exists, else a bare 404.
+const FILES = {
+  '/': ['<!doctype html>', 'text/html', 'no-cache'],
+  '/assets/index-abc123.js': ['export {}', 'text/javascript', 'public, max-age=31536000, immutable'],
+  '/assets/index-abc123.css': ['body{}', 'text/css', 'public, max-age=31536000, immutable'],
+}
+
 function adapters({ backendResponse = new Response('api', { status: 207, headers: { 'Cache-Control': 'no-store' } }) } = {}) {
   const calls = { assets: [], backend: [] }
   return {
@@ -12,7 +19,10 @@ function adapters({ backendResponse = new Response('api', { status: 207, headers
     assets: {
       fetch(request) {
         calls.assets.push(request)
-        return new Response('<!doctype html>', { headers: { 'Content-Type': 'text/html' } })
+        const file = FILES[new URL(request.url).pathname]
+        return file
+          ? new Response(file[0], { headers: { 'Content-Type': file[1], 'Cache-Control': file[2] } })
+          : new Response(null, { status: 404 })
       },
     },
     backend: {
@@ -24,13 +34,40 @@ function adapters({ backendResponse = new Response('api', { status: 207, headers
   }
 }
 
-test('application and static paths use Cloudflare assets with SPA fallback', async () => {
-  for (const pathname of ['/', '/shop', '/product/test-product', '/admin/login', '/admin/orders', '/does-not-exist', '/assets/app-123.js']) {
+test('app routes that match no file fall back to index.html', async () => {
+  for (const pathname of ['/shop', '/product/test-product', '/admin/login', '/admin/orders', '/track-order', '/does-not-exist', '/assets-guide']) {
+    const adapter = adapters()
+    const response = await routeRequest(new Request(`https://specialfindslb.com${pathname}?q=1`), adapter)
+    assert.equal(response.status, 200, pathname)
+    assert.equal(response.headers.get('content-type'), 'text/html', pathname)
+    assert.equal(await response.text(), '<!doctype html>')
+    assert.equal(new URL(adapter.calls.assets.at(-1).url).pathname, '/', pathname)
+    assert.equal(adapter.calls.backend.length, 0, pathname)
+  }
+})
+
+test('an existing asset passes through untouched, keeping its immutable caching', async () => {
+  for (const pathname of ['/assets/index-abc123.js', '/assets/index-abc123.css']) {
     const adapter = adapters()
     const response = await routeRequest(new Request(`https://specialfindslb.com${pathname}`), adapter)
-    assert.equal(response.headers.get('content-type'), 'text/html')
-    assert.equal(adapter.calls.assets.length, 1, pathname)
-    assert.equal(adapter.calls.backend.length, 0, pathname)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('cache-control'), 'public, max-age=31536000, immutable')
+    assert.equal(adapter.calls.assets.length, 1)
+  }
+})
+
+test('a missing static file is an uncached 404, never index.html', async () => {
+  const missing = ['/assets/index-gone99.js', '/assets/index-gone99.css', '/assets/index-gone99.js.map', '/assets/inter-latin-gone.woff2',
+    '/assets/logo-gone.png', '/assets/nested/chunk.mjs', '/assets/', '/assets', '/favicon.ico', '/robots.txt', '/img/photo.webp', '/app.js', '/styles.css']
+  for (const pathname of missing) {
+    const adapter = adapters()
+    const response = await routeRequest(new Request(`https://specialfindslb.com${pathname}`), adapter)
+    assert.equal(response.status, 404, pathname)
+    assert.equal(response.headers.get('content-type'), 'text/plain; charset=utf-8', pathname)
+    assert.equal(response.headers.get('cache-control'), 'no-store', pathname)
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff', pathname)
+    assert.doesNotMatch(await response.text(), /<!doctype html>/i, pathname)
+    assert.equal(adapter.calls.assets.length, 1, pathname) // the one lookup; no fallback fetch
   }
 })
 
@@ -188,7 +225,8 @@ test('Wrangler config is non-secret, route-free, single-instance, and SPA-safe',
   assert.equal(config.containers[0].image, './Dockerfile')
   // Unconstrained, staging started in Newark (~85 ms per query to Neon Frankfurt); EEUR measured Berlin (~13 ms).
   assert.deepEqual(config.containers[0].constraints, { regions: ['EEUR'] })
-  assert.equal(config.assets.not_found_handling, 'single-page-application')
+  // The Worker owns the SPA fallback, so a missing static file can 404 instead of caching HTML (router.js).
+  assert.equal(config.assets.not_found_handling, 'none')
   assert.deepEqual(config.assets.run_worker_first, ['/api', '/api/*', '/media', '/media/*'])
   assert.equal(config.vars.NODE_ENV, 'production')
   assert.equal(config.vars.APP_ORIGIN, 'https://specialfindslb.com')
