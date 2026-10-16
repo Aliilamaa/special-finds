@@ -199,6 +199,11 @@ function HomePage() {
   // Every public best seller, sold out ones too, in catalogue order; the carousel shows four at a time.
   const bestSellers = products.filter((product) => product.isBestSeller)
   const kdPicks = kdRecommendations(products)
+  // The brands Shop can filter by: those its products carry (Shop drops any other ?brand=). Until the
+  // list arrives none show; if it fails, every brand does, so the links still lead somewhere.
+  const shownBrands = productList.data
+    ? brands.filter((brand) => products.some((product) => product.brand?.slug === brand.slug))
+    : productList.status === 'error' ? brands : []
 
   return (
     <div className="home">
@@ -266,21 +271,23 @@ function HomePage() {
       </section>
 
       {/* Cosmic Beauty's Brands row: a centred serif label over an open, logo-only grid. */}
-      <section className="home-brands-section" aria-labelledby="home-brands-title">
-        <h2 className="home-brands__title" id="home-brands-title">
-          {copy.brandsTitle}
-        </h2>
-        {/* One to four logos: a centred row, so empty grid cells never read as missing content. */}
-        <ul className={`home-brands${brands.length <= 4 ? ' is-compact-row' : ''}`}>
-          {brands.map((brand) => (
-            <li key={brand.slug}>
-              <Link className="home-brand" to={`/shop?brand=${brand.slug}`}>
-                <StorefrontBrandLogo key={brand.logo?.src ?? 'empty'} brand={brand} />
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </section>
+      {shownBrands.length > 0 && (
+        <section className="home-brands-section" aria-labelledby="home-brands-title">
+          <h2 className="home-brands__title" id="home-brands-title">
+            {copy.brandsTitle}
+          </h2>
+          {/* One to four logos: a centred row, so empty grid cells never read as missing content. */}
+          <ul className={`home-brands${shownBrands.length <= 4 ? ' is-compact-row' : ''}`}>
+            {shownBrands.map((brand) => (
+              <li key={brand.slug}>
+                <Link className="home-brand" to={`/shop?brand=${brand.slug}`}>
+                  <StorefrontBrandLogo key={brand.logo?.src ?? 'empty'} brand={brand} />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   )
 }

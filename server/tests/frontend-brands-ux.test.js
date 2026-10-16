@@ -73,13 +73,19 @@ test('the storefront Brands row is a centred serif label over an open logo-only 
   assert.doesNotMatch(copy, /Shop by brand/)
   assert.match(home, /<h2 className="home-brands__title" id="home-brands-title">/)
   assert.doesNotMatch(home, /<SignatureHeading id="home-brands-title">/)
-  assert.match(home, /home-brands\$\{brands\.length <= 4 \? ' is-compact-row' : ''\}/)
+  assert.match(home, /home-brands\$\{shownBrands\.length <= 4 \? ' is-compact-row' : ''\}/)
+  // Only brands Shop can filter by (carried by a public product): Shop drops any other ?brand=.
+  assert.match(home, /brands\.filter\(\(brand\) => products\.some\(\(product\) => product\.brand\?\.slug === brand\.slug\)\)/)
+  assert.match(home, /productList\.status === 'error' \? brands : \[\]/)
+  assert.match(home, /\{shownBrands\.length > 0 && \(/)
   assert.match(home, /<Link className="home-brand" to=\{`\/shop\?brand=\$\{brand\.slug\}`\}>/)
   const title = /\.home-brands__title \{[^}]*\}/.exec(css)[0]
   assert.match(title, /font-family: var\(--font-heading\)/); assert.match(title, /text-transform: uppercase/); assert.match(title, /text-align: center/)
   assert.match(/\.home-brands__title::after \{[^}]*\}/.exec(css)[0], /width: 44px;[\s\S]*height: 3px/)
   // No cells, borders, plates or hover fills: the marks carry the row.
   for (const rule of css.match(/\.home-brands?(?![\w-])[^{]*\{[^}]*\}/g)) assert.doesNotMatch(rule, /border(?!-radius)|background|aspect-ratio/, rule)
-  assert.match(/\.home-brand img \{[^}]*\}/.exec(css)[0], /width: auto;[\s\S]*max-width: 100%;[\s\S]*height: 26px;[\s\S]*object-fit: contain;[\s\S]*mix-blend-mode: multiply/)
+  assert.match(/\.home-brand img \{[^}]*\}/.exec(css)[0], /width: auto;[\s\S]*max-width: min\(100%, calc\(var\(--brand-logo-height\) \* 4\)\);[\s\S]*height: var\(--brand-logo-height\);[\s\S]*object-fit: contain;[\s\S]*mix-blend-mode: multiply/)
+  // Logo height per breakpoint: phone 36, tablet 42, desktop 48.
+  assert.deepEqual(css.match(/--brand-logo-height: \d+px/g), ['--brand-logo-height: 36px', '--brand-logo-height: 42px', '--brand-logo-height: 48px'])
   assert.match(css, /grid-template-columns: repeat\(5, minmax\(0, 1fr\)\)/)
 })

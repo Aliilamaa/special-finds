@@ -27,6 +27,7 @@ import {
   lastConfirmation,
   orderTotals,
   normalizeLebaneseMobile,
+  normalizeOrderReference,
   saveConfirmation,
   trackingErrors,
 } from '../../src/orders/orders.js'
@@ -147,7 +148,10 @@ test('checkout, confirmation and tracking UI use real APIs with pending, conflic
   assert.match(checkout, /Your cart is safe/)
   assert.match(checkout, /Pending confirmation|order\.status/)
   assert.doesNotMatch(checkout, /Whish|email was sent|mock Product/i)
-  assert.match(track, /await trackOrder\(\{ trackingId: values\.reference, phone: values\.phone \}\)/)
+  // Sent in the canonical form its validation accepted: "sf 7kq2mx" or "7KQ2MX" is SF-7KQ2MX (the server takes only that).
+  assert.match(track, /await trackOrder\(\{ trackingId: normalizeOrderReference\(values\.reference\), phone: values\.phone \}\)/)
+  assert.equal(normalizeOrderReference('sf 7kq2mx'), 'SF-7KQ2MX')
+  assert.equal(normalizeOrderReference('7KQ2MX'), 'SF-7KQ2MX')
   assert.match(track, /catch \(error\) \{[\s\S]*setNotice\(trackingNotice\(error\)\)/)
   // Only a 404 says "not found"; a throttle or outage says so instead of denying the Order exists.
   assert.match(track, /error\.status === 404\) return NOT_FOUND/)

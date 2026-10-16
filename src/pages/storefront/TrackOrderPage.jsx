@@ -6,7 +6,7 @@ import Button from '../../components/common/Button.jsx'
 import { Input } from '../../components/common/FormControls.jsx'
 import OrderSummary, { OrderOverview } from '../../components/storefront/OrderSummary.jsx'
 import SignatureHeading from '../../components/storefront/SignatureHeading.jsx'
-import { trackingErrors } from '../../orders/orders.js'
+import { normalizeOrderReference, trackingErrors } from '../../orders/orders.js'
 import './track-order.css'
 
 const NOT_FOUND = 'We couldn’t find an order matching that tracking ID and phone number. Check both, then try again.'
@@ -69,7 +69,8 @@ function TrackOrderPage() {
     }
     setPending(true)
     try {
-      const match = await trackOrder({ trackingId: values.reference, phone: values.phone })
+      // Sent as validated: "sf 7kq2mx" or "7KQ2MX" becomes SF-7KQ2MX (the server takes the canonical form).
+      const match = await trackOrder({ trackingId: normalizeOrderReference(values.reference), phone: values.phone })
       setOrder(match)
       setNotice('')
     } catch (error) {

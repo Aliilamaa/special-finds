@@ -45,7 +45,7 @@ export function ForgotPasswordPage() {
       <Input id="reset-email" label="Admin email" type="email" autoComplete="email" value={values.email} error={errors.email} onChange={(event) => { setValues({ ...values, email: event.target.value }); setErrors({}) }} required />
       <Input id="reset-confirm" label="Confirm Admin email" type="email" autoComplete="email" value={values.confirm} error={errors.confirm} onChange={(event) => { setValues({ ...values, confirm: event.target.value }); setErrors({}) }} required />
       {errors.form && <p className="admin-login__error" role="alert">{errors.form}</p>}
-      <Button type="submit" loading={busy} loadingText="Requestingâ€¦">Email reset link</Button>
+      <Button type="submit" loading={busy} loadingText="Requesting…">Email reset link</Button>
       <Link to="/admin/login">Return to sign in</Link>
     </form>}
   </AuthCard>
@@ -74,7 +74,7 @@ export function ResetPasswordPage() {
       <Input id="new-password" label="New password" type="password" autoComplete="new-password" minLength={12} maxLength={1024} value={values.password} onChange={(event) => { setValues({ ...values, password: event.target.value }); setError('') }} required />
       <Input id="confirm-password" label="Confirm new password" type="password" autoComplete="new-password" minLength={12} maxLength={1024} value={values.confirm} onChange={(event) => { setValues({ ...values, confirm: event.target.value }); setError('') }} required />
       {error && <p className="admin-login__error" role="alert">{error}</p>}
-      <Button type="submit" loading={busy} loadingText="Updatingâ€¦">Update password</Button>
+      <Button type="submit" loading={busy} loadingText="Updating…">Update password</Button>
       <Link to="/admin/login">Return to sign in</Link>
     </form>}
   </AuthCard>

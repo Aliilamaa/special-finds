@@ -127,7 +127,12 @@ function ProductDetail({ product, categoryIndex }) {
             )}
           </div>
 
-          {product.stockState === 'low_stock' && <p className="pdp-stock">Only a few left</p>}
+          {/* The card's stock line: a sold-out product says so, not only through a disabled button. */}
+          {product.stockState === 'out_of_stock' ? (
+            <p className="pdp-stock">Sold out</p>
+          ) : (
+            product.stockState === 'low_stock' && <p className="pdp-stock">Only a few left</p>
+          )}
 
           <form className="pdp-form" onSubmit={addToCart} noValidate>
             <VariantOptions product={product} purchase={purchase} />

@@ -73,3 +73,17 @@ test('Order drawer keeps structured status history and shows only full customer 
   assert.match(statuses, /out_for_delivery: \{ label: 'Out for delivery', tone: 'info' \}/)
   assert.match(statuses, /cancelled: \{ label: 'Cancelled', tone: 'error' \}/)
 })
+
+test('source text has no double-encoded UTF-8 (a curly apostrophe or ellipsis re-read as Windows-1252)', async () => {
+  const { readdir, readFile: read } = await import('node:fs/promises')
+  const files = []
+  for (const dir of ['src', 'server', 'shared', 'cloudflare']) {
+    for (const entry of await readdir(new URL(`../../${dir}/`, import.meta.url), { recursive: true, withFileTypes: true })) {
+      if (entry.isFile() && /\.(jsx?|mjs|css|html|sql|md)$/.test(entry.name) && !entry.parentPath.includes('node_modules')) files.push(`${entry.parentPath}/${entry.name}`)
+    }
+  }
+  const broken = []
+  // U+00E2 U+20AC, or U+00C3 followed by a continuation-range character are UTF-8 bytes re-read as Windows-1252.
+  for (const file of files) if (/\u00e2\u20ac|\u00c3[\u0080-\u00bf]/.test(await read(file, 'utf8'))) broken.push(file)
+  assert.deepEqual(broken, [])
+})

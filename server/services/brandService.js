@@ -182,7 +182,7 @@ export function createBrandService({ db, storage, baseUrl }) {
             )
           }
           if (!isActive && await brandActiveProductCount(client, id)) {
-            throw new HttpError(409, 'brand_has_active_products', 'This brand canâ€™t be archived while active products use it.')
+            throw new HttpError(409, 'brand_has_active_products', 'This brand can’t be archived while active products use it.')
           }
           await updateBrandStatus(client, id, isActive)
         })

@@ -83,7 +83,7 @@ export function AccountSecurityPage() {
           <Input id="account-email" label="Admin email" type="email" value={values.email} maxLength={254} autoComplete="email" error={errors.email} onChange={(event) => { setValues({ ...values, email: event.target.value }); setErrors({}) }} required />
         </fieldset>
         {errors.form && <p className="field__message field__message--error" role="alert">{errors.form}</p>}
-        <div className="admin-settings__actions"><Button type="submit" loading={saving} loadingText="Savingâ€¦">Save Changes</Button></div>
+        <div className="admin-settings__actions"><Button type="submit" loading={saving} loadingText="Saving…">Save Changes</Button></div>
       </form>
       <section className="admin-security-note" aria-labelledby="admin-password-title">
         <h2 className="type-title" id="admin-password-title">Password security</h2>

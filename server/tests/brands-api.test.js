@@ -328,7 +328,7 @@ test('Brand archive is blocked only by active Products and allowed for Draft or 
   await pool.query("INSERT INTO products (status,name,slug,sku,base_price_cents,brand_id) VALUES ('active','Live','live-brand-block','LIVE-BRAND',100,$1)", [blocked.id])
   let response = await request('PATCH', `/api/v1/admin/brands/${blocked.id}/status`, { body: { status: 'archived' } })
   assert.equal(response.status, 409)
-  assert.deepEqual(await response.json(), { error: { code: 'brand_has_active_products', message: 'This brand canâ€™t be archived while active products use it.' } })
+  assert.deepEqual(await response.json(), { error: { code: 'brand_has_active_products', message: 'This brand can’t be archived while active products use it.' } })
   assert.equal((await pool.query('SELECT is_active FROM brands WHERE id=$1', [blocked.id])).rows[0].is_active, true)
 
   const allowed = await create('Inactive Products')

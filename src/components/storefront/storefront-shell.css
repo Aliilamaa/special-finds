@@ -665,14 +665,25 @@ html:has(.sf-drawer[open]) {
     display: none;
   }
 
-  /* Row 1: menu + logo + cart. Row 2: the full-width search. */
+  /* Row 1: menu (start), logo (centred), cart (end): equal side columns keep the logo on the
+     bar's centre line whatever the icons' widths. Row 2: the full-width search. */
   .sf-header__bar {
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+  }
+
+  .sf-menu-button {
+    justify-self: start;
+  }
+
+  .sf-header__bar .sf-actions {
+    justify-self: end;
   }
 
   .sf-search-row {
+    grid-column: 1 / -1;
     max-width: none;
-    flex-basis: 100%;
     order: 3;
     margin-inline: 0;
   }
@@ -695,6 +706,6 @@ html:has(.sf-drawer[open]) {
      min-width:0 lets it shrink rather than push the icons off a 320px bar. */
   .sf-brand {
     min-width: 0;
-    justify-items: start;
+    justify-items: center;
   }
 }

@@ -229,7 +229,7 @@ export function createCategoryService({ db, storage, baseUrl }) {
           await client.query("SELECT pg_advisory_xact_lock(hashtext('special-finds-catalog-status'))")
           if (!await findCategoryById(client, id, { lock: true })) throw notFound()
           if (!isActive && await categoryActiveProductCount(client, id)) {
-            throw new HttpError(409, 'category_has_active_products', 'This category canâ€™t be archived while active products use it.')
+            throw new HttpError(409, 'category_has_active_products', 'This category can’t be archived while active products use it.')
           }
           await updateCategoryStatus(client, id, isActive)
         })

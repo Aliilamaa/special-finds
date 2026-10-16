@@ -145,3 +145,17 @@ test('placeholders respect reduced motion and fill their slot exactly', () => {
   assert.match(files.baseCss, /\.skeleton--fill \{\s*width: 100%;\s*height: 100%;/)
   assert.match(files.cardCss, /\.product-card \.product-card__skeleton-add \{[\s\S]*height: var\(--control-height\)/)
 })
+
+test('a sold-out PDP says Sold out in its stock line, like the card, not only with a disabled button', () => {
+  assert.match(files.pdp, /product\.stockState === 'out_of_stock' \? \(\s*<p className="pdp-stock">Sold out<\/p>/)
+  assert.match(files.pdp, /product\.stockState === 'low_stock' && <p className="pdp-stock">Only a few left<\/p>/)
+})
+
+test('the phone header centres the logo between the menu (start) and cart (end), search on row 2', async () => {
+  const css = await readFile(new URL('../../src/components/storefront/storefront-shell.css', import.meta.url), 'utf8')
+  const phone = css.slice(css.indexOf('@media (max-width: 48rem)'))
+  assert.match(phone, /\.sf-header__bar \{\s*display: grid;\s*grid-template-columns: 1fr auto 1fr;/)
+  assert.match(phone, /\.sf-menu-button \{\s*justify-self: start;/)
+  assert.match(phone, /\.sf-header__bar \.sf-actions \{\s*justify-self: end;/)
+  assert.match(phone, /\.sf-search-row \{\s*grid-column: 1 \/ -1;/)
+})
