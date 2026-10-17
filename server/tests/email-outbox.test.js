@@ -229,6 +229,9 @@ test('customer and Admin templates are complete, escaped, readable and privacy-s
     assert.match(value, /pending confirmation/i)
     assert.match(value, /https:\/\/shop\.example\/track-order/)
     assert.doesNotMatch(value, /private-admin|SECRET-WHISH|revenue|991/)
+    // The internal sequential Order number is private: #007, "Order 7" and a bare 7 never reach the customer.
+    for (const internal of ['#007', '#7', 'Order 7', 'Order 007']) assert.ok(!value.includes(internal), internal)
+    assert.doesNotMatch(value, /Order\s*#/, 'no internal Order number heading reaches the customer')
   }
   assert.doesNotMatch(customer.html, /<script>|<img|<b>/)
   assert.match(customer.html, /&lt;script&gt;|&lt;img/)
@@ -637,7 +640,7 @@ test('each logical email goes to its snapshotted recipient and renders the immut
     assert.doesNotMatch(body, new RegExp(`claim|lease|provider|outbox|order:${order.id}:`, 'i'))
   }
   assert.match(admin.text, /SKU: BAG-1/)
-  assert.match(customer.subject, /^Special Finds order #\d{3,} received$/)
+  assert.match(customer.subject, /^Special Finds order SF-[A-HJ-NP-Z2-9]{6} received$/)
   assert.match(admin.subject, /^New Special Finds order #\d{3,}$/)
   assert.match(customer.text, /https:\/\/shop\.example\/track-order using/)
   assert.doesNotMatch(customer.html, /track-order[?#]/)
@@ -790,11 +793,13 @@ test('the cancellation template is complete, escaped, on brand, in HTML and text
     items: [{ product_name: '<b>Rose Bag</b>', sku: 'SKU-1', options: [{ name: 'Color', value: 'Rose & Gold' }], quantity: 2, unit_price_cents: 5000, sale_price_cents: 4000, line_total_cents: 8000, image_url: 'https://media.example/bag.png' }],
   }
   const email = renderOrderEmail({ messageType: EMAIL_MESSAGE.CUSTOMER_CANCELLATION, snapshot, appOrigin: 'https://shop.example' })
-  assert.equal(email.subject, 'Special Finds order #012 cancelled')
+  assert.equal(email.subject, 'Special Finds order SF-CXL234 cancelled')
   assert.match(email.html, /Your order has been cancelled/)
   for (const style of [/background:#151416/, /border-radius:18px/, /color:#e8a6d3/]) assert.match(email.html, style, 'the existing dark and pink system')
   for (const value of [email.text, email.html]) {
-    for (const expected of ['#012', 'SF-CXL234', 'Cancelled', 'Rose Bag', 'Qty 2', '$80.00', '$5.00', '$85.00', 'Cash on delivery', 'No payment was taken, so nothing is due.']) assert.ok(value.includes(expected), expected)
+    for (const expected of ['SF-CXL234', 'Cancelled', 'Rose Bag', 'Qty 2', '$80.00', '$5.00', '$85.00', 'Cash on delivery', 'No payment was taken, so nothing is due.']) assert.ok(value.includes(expected), expected)
+    for (const internal of ['#012', '#12', 'Order 12', 'Order 012']) assert.ok(!value.includes(internal), internal)
+    assert.doesNotMatch(value, /Order\s*#/, 'the internal Order number stays out of customer email')
     assert.match(value, /https:\/\/shop\.example\/track-order/)
     assert.doesNotMatch(value, /refund|reimburse|money back/i, 'no unsupported refund promise')
     assert.doesNotMatch(value, /SKU-1|\+96170123456/, 'no Admin-only detail')

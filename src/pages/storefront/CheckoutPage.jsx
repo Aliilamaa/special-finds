@@ -5,7 +5,7 @@ import { placeOrder } from '../../api/orders.js'
 import { useCart } from '../../cart/cart.js'
 import Button from '../../components/common/Button.jsx'
 import { EmptyState } from '../../components/common/Feedback.jsx'
-import { Input, Textarea } from '../../components/common/FormControls.jsx'
+import { Input, PhoneField, Textarea } from '../../components/common/FormControls.jsx'
 import BackButton from '../../components/storefront/BackButton.jsx'
 import { CartLine } from '../../components/storefront/CartPanel.jsx'
 import OrderSummary, { OrderOverview, OrderTotals } from '../../components/storefront/OrderSummary.jsx'
@@ -13,17 +13,19 @@ import SignatureHeading from '../../components/storefront/SignatureHeading.jsx'
 import { loadPublicStorefront, publicDeliverySettings, usePublicStorefront } from '../../api/store-content.js'
 import {
   CASH_ON_DELIVERY,
+  DEFAULT_PHONE_COUNTRY,
   DELIVERY_ZONES,
   checkoutErrors,
   deliveryFeeCents,
   lastConfirmation,
+  normalizePhone,
   orderTotals,
   saveConfirmation,
 } from '../../orders/orders.js'
 import { formatPrice } from '../../utils/money.js'
 import './checkout.css'
 
-const EMPTY = { name: '', phone: '', email: '', area: '', zone: '', address: '', building: '', notes: '' }
+const EMPTY = { name: '', country: DEFAULT_PHONE_COUNTRY, phone: '', email: '', area: '', zone: '', address: '', building: '', notes: '' }
 // Checked fields in form order: after a failed submit the first error takes focus.
 const CHECKED = ['name', 'phone', 'email', 'area', 'zone', 'address']
 const fieldId = (name) => `checkout-${name}`
@@ -123,7 +125,8 @@ export function CheckoutPage() {
       }
       const order = await placeOrder({
         checkoutKey: checkoutKey.current,
-        customer: { name: trimmed.name, email: trimmed.email, phone: trimmed.phone },
+        // Canonical E.164 for the chosen country; the server validates it again on its own.
+        customer: { name: trimmed.name, email: trimmed.email, phone: normalizePhone(trimmed.phone, trimmed.country) },
         delivery: { zone: trimmed.zone, address: trimmed.address, area: trimmed.area, building: trimmed.building, notes: trimmed.notes },
         lines: items.map((item) => ({
           productId: item.productId, variantId: item.variantId, quantity: item.quantity,
@@ -188,12 +191,13 @@ export function CheckoutPage() {
             </h2>
             <div className="checkout-fields">
               <Input {...field('name')} label="Full name" autoComplete="name" required />
-              <Input
+              <PhoneField
                 {...field('phone')}
                 label="Phone number"
-                type="tel"
-                autoComplete="tel"
-                helperText="A Lebanese number, like 03 123 456."
+                autoComplete="tel-national"
+                helperText="Choose your country, then your number — for Lebanon, like 03 123 456."
+                country={values.country}
+                onCountryChange={change}
                 required
               />
               <Input {...field('email')} label="Email" type="email" autoComplete="email" required />

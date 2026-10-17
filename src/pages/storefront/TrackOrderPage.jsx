@@ -3,10 +3,10 @@ import { useLocation } from 'react-router-dom'
 import { ApiError } from '../../api/client.js'
 import { trackOrder } from '../../api/orders.js'
 import Button from '../../components/common/Button.jsx'
-import { Input } from '../../components/common/FormControls.jsx'
+import { Input, PhoneField } from '../../components/common/FormControls.jsx'
 import OrderSummary, { OrderOverview } from '../../components/storefront/OrderSummary.jsx'
 import SignatureHeading from '../../components/storefront/SignatureHeading.jsx'
-import { normalizeOrderReference, trackingErrors } from '../../orders/orders.js'
+import { DEFAULT_PHONE_COUNTRY, normalizeOrderReference, normalizePhone, trackingErrors } from '../../orders/orders.js'
 import './track-order.css'
 
 const NOT_FOUND = 'We couldn’t find an order matching that tracking ID and phone number. Check both, then try again.'
@@ -17,7 +17,7 @@ function trackingNotice(error) {
   return 'Order tracking isn’t available right now. Please try again in a moment.'
 }
 
-const EMPTY = { reference: '', phone: '' }
+const EMPTY = { reference: '', country: DEFAULT_PHONE_COUNTRY, phone: '' }
 const CHECKED = ['reference', 'phone']
 const fieldId = (name) => `track-${name}`
 
@@ -70,7 +70,8 @@ function TrackOrderPage() {
     setPending(true)
     try {
       // Sent as validated: "sf 7kq2mx" or "7KQ2MX" becomes SF-7KQ2MX (the server takes the canonical form).
-      const match = await trackOrder({ trackingId: normalizeOrderReference(values.reference), phone: values.phone })
+      // The same canonical E.164 the Order was stored with at checkout.
+      const match = await trackOrder({ trackingId: normalizeOrderReference(values.reference), phone: normalizePhone(values.phone, values.country) })
       setOrder(match)
       setNotice('')
     } catch (error) {
@@ -123,12 +124,13 @@ function TrackOrderPage() {
             spellCheck={false}
             required
           />
-          <Input
+          <PhoneField
             {...field('phone')}
             label="Phone number"
-            type="tel"
-            autoComplete="tel"
+            autoComplete="tel-national"
             helperText="The number you gave at checkout."
+            country={values.country}
+            onCountryChange={change}
             required
           />
           {notice && (

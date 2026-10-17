@@ -26,7 +26,11 @@ import {
   deliveryFeeCents,
   lastConfirmation,
   orderTotals,
+  DEFAULT_PHONE_COUNTRY,
+  PHONE_COUNTRIES,
+  formatPhone,
   normalizeLebaneseMobile,
+  normalizePhone,
   normalizeOrderReference,
   saveConfirmation,
   trackingErrors,
@@ -119,9 +123,91 @@ test('checkout shares strict practical email and Lebanese mobile validation with
   }
   for (const phone of ['08 123 456', '01 123 456', '04 123 456', '05 123 456', '06 123 456', '09 123 456', '72 123 456', '77 123 456', '70 123', '70 123 4567', '70 ABC 456', '+962 70 123 456', '70 123 456 / 71 123 456', `70 123 456\n`, ['70 123 456'], { value: '70 123 456' }]) {
     assert.equal(normalizeLebaneseMobile(phone), null, String(phone))
-    assert.equal(checkoutErrors({ ...base, phone }).phone, 'Enter a valid Lebanese mobile number.', String(phone))
-    assert.equal(trackingErrors({ reference: 'SF-ABC234', phone }).phone, 'Enter a valid Lebanese mobile number.', String(phone))
+    assert.equal(checkoutErrors({ ...base, phone }).phone, 'Enter a valid phone number for the chosen country.', String(phone))
+    assert.equal(trackingErrors({ reference: 'SF-ABC234', phone }).phone, 'Enter a valid phone number for the chosen country.', String(phone))
   }
+})
+
+test('the phone field offers every country, defaults to Lebanon, and normalizes a chosen country to E.164', () => {
+  const base = { name: 'Maya Saad', email: 'maya@gmail.com', phone: '70 123 456', area: 'Hamra', zone: 'inside_beirut', address: 'Main Street' }
+  assert.equal(DEFAULT_PHONE_COUNTRY, 'LB')
+  // The whole world, each with its calling code and a readable name, sorted for the menu.
+  assert.ok(PHONE_COUNTRIES.length > 200, String(PHONE_COUNTRIES.length))
+  for (const code of ['LB', 'US', 'CA', 'GB', 'FR', 'AE', 'SA', 'JP', 'BR', 'AU']) {
+    const found = PHONE_COUNTRIES.find((country) => country.code === code)
+    assert.ok(found && /^[0-9]+$/.test(found.callingCode) && found.name.length > 2, code)
+  }
+  assert.deepEqual(['LB', 'US', 'CA', 'GB', 'FR', 'AE', 'SA'].map((code) => PHONE_COUNTRIES.find((country) => country.code === code).callingCode), ['961', '1', '1', '44', '33', '971', '966'])
+  assert.deepEqual([...PHONE_COUNTRIES].sort((first, second) => first.name.localeCompare(second.name)), PHONE_COUNTRIES)
+
+  // Lebanon stays the default and keeps its existing mobile entry, with no +961 typed.
+  for (const prefix of ['03', '70', '71', '76', '78', '79', '81']) {
+    const national = prefix === '03' ? '3' : prefix
+    assert.equal(normalizePhone(`${prefix} 123 456`), `+961${national}123456`)
+    assert.equal(normalizePhone(`${prefix} 123 456`, 'LB'), `+961${national}123456`)
+    assert.equal(checkoutErrors({ ...base, country: 'LB', phone: `${prefix}123456` }).phone, undefined, prefix)
+  }
+
+  // Other countries validate against the chosen country and store canonical E.164.
+  assert.equal(normalizePhone('2025550123', 'US'), '+12025550123')
+  assert.equal(normalizePhone('(202) 555-0123', 'US'), '+12025550123')
+  assert.equal(normalizePhone('07400 123456', 'GB'), '+447400123456')
+  assert.equal(normalizePhone('50 123 4567', 'AE'), '+971501234567')
+  assert.equal(normalizePhone('11 98765 4321', 'BR'), '+5511987654321')
+  for (const [country, phone] of [['US', '2025550123'], ['GB', '07400123456'], ['AE', '501234567'], ['JP', '9012345678']]) {
+    assert.equal(checkoutErrors({ ...base, country, phone }).phone, undefined, country)
+    assert.equal(trackingErrors({ reference: 'SF-ABC234', country, phone }).phone, undefined, country)
+  }
+
+  // Invalid and impossible numbers are refused for the chosen country, not waved through.
+  for (const [country, phone] of [['US', '123'], ['US', '0000000000'], ['GB', '999999999'], ['LB', '01 123 456'], ['AE', '12'], ['JP', '1'], ['US', '9'.repeat(40)]]) {
+    assert.equal(normalizePhone(phone, country), null, `${country} ${phone}`)
+    assert.equal(checkoutErrors({ ...base, country, phone }).phone, 'Enter a valid phone number for the chosen country.', `${country} ${phone}`)
+  }
+
+  // A pasted international number carries its own country: never prefixed twice.
+  assert.equal(normalizePhone('+44 7400 123456', 'LB'), '+447400123456')
+  assert.equal(normalizePhone('+1 202 555 0123', 'LB'), '+12025550123')
+  assert.equal(normalizePhone('0044 7400 123456', 'LB'), '+447400123456')
+  assert.equal(normalizePhone('+961 70 123 456', 'US'), '+96170123456')
+  assert.equal(normalizePhone('+961 3 123 456', 'GB'), '+9613123456')
+  for (const pasted of ['+44 7400 123456', '+1 202 555 0123', '+961 70 123 456']) {
+    const canonical = normalizePhone(pasted, 'LB')
+    assert.ok(canonical.startsWith('+') && !canonical.slice(1).includes('+'), canonical)
+    assert.doesNotMatch(canonical, /^\+961\+?44/)
+    assert.equal(normalizePhone(canonical, 'LB'), canonical, 'already canonical values are stable')
+  }
+  // Admin keeps a readable canonical number for any country.
+  assert.equal(formatPhone('+96170123456'), '+961 70 123 456')
+  assert.equal(formatPhone('+12025550123'), '+1 202 555 0123')
+})
+
+test('Checkout and Track Order share one country-code phone control that fits a 320px screen', async () => {
+  const [checkout, track, controls, css] = await Promise.all([
+    source('pages/storefront/CheckoutPage.jsx'), source('pages/storefront/TrackOrderPage.jsx'),
+    source('components/common/FormControls.jsx'), source('components/common/base-components.css'),
+  ])
+  // One shared control and one shared country list: neither page builds its own.
+  for (const page of [checkout, track]) {
+    assert.match(page, /<PhoneField/)
+    assert.match(page, /country={values\.country}/)
+    assert.match(page, /onCountryChange={change}/)
+    assert.match(page, /DEFAULT_PHONE_COUNTRY/)
+    assert.doesNotMatch(page, /getCountries|callingCode|\+961 \u{25BE}/)
+  }
+  assert.ok(controls.includes("import { PHONE_COUNTRIES } from '../../../shared/phone.js'"))
+  // A native select: scrollable, keyboard operable and labelled, with no custom menu or modal.
+  assert.match(controls, /<select/)
+  assert.match(controls, /aria-label="Country calling code"/)
+  assert.match(controls, /aria-describedby={messageId}/)
+  assert.match(controls, /<label className="field__label" htmlFor={id}>/)
+  assert.match(controls, /PHONE_COUNTRIES\.map\(\({ code, callingCode, name }\)/)
+  assert.doesNotMatch(controls, /role="dialog"|Modal|onKeyDown/)
+  // The code stays compact and both parts may shrink, so the row never overflows 320px.
+  assert.match(css, /\.field__phone {\s+display: flex;/)
+  assert.match(css, /\.field__phone-code {[^}]*min-width: 0;/)
+  assert.match(css, /\.field__phone-number {[^}]*min-width: 0;/)
+  assert.match(css, /\.field__phone-code::picker\(select\) {[^}]*overflow-y: auto;/)
 })
 
 test('catalogue refresh updates price and availability without silently reducing requested quantity', () => {
@@ -149,7 +235,7 @@ test('checkout, confirmation and tracking UI use real APIs with pending, conflic
   assert.match(checkout, /Pending confirmation|order\.status/)
   assert.doesNotMatch(checkout, /Whish|email was sent|mock Product/i)
   // Sent in the canonical form its validation accepted: "sf 7kq2mx" or "7KQ2MX" is SF-7KQ2MX (the server takes only that).
-  assert.match(track, /await trackOrder\(\{ trackingId: normalizeOrderReference\(values\.reference\), phone: values\.phone \}\)/)
+  assert.match(track, /await trackOrder\({ trackingId: normalizeOrderReference\(values\.reference\), phone: normalizePhone\(values\.phone, values\.country\) \}\)/)
   assert.equal(normalizeOrderReference('sf 7kq2mx'), 'SF-7KQ2MX')
   assert.equal(normalizeOrderReference('7KQ2MX'), 'SF-7KQ2MX')
   assert.match(track, /catch \(error\) \{[\s\S]*setNotice\(trackingNotice\(error\)\)/)

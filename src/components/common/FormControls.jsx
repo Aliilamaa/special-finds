@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef } from 'react'
+import { PHONE_COUNTRIES } from '../../../shared/phone.js'
 
 /* The helper/error text is deliberately rendered OUTSIDE the associated
    <label>. A label's whole subtree contributes to the control's accessible
@@ -195,6 +196,63 @@ export function Toggle({
           </span>
         )}
       </span>
+    </div>
+  )
+}
+
+/* Phone number with its country calling code: one compact native <select>
+   (scrollable, keyboard accessible, no custom menu) joined to the number
+   input, both under one label and one message. Checkout and Track Order
+   share it, and both read the countries from shared/phone.js. */
+export function PhoneField({
+  id: providedId,
+  label,
+  helperText,
+  error,
+  required,
+  country,
+  countryName = 'country',
+  onCountryChange,
+  ...props
+}) {
+  const generatedId = useId()
+  const id = providedId || generatedId
+  const messageId = error || helperText ? `${id}-message` : undefined
+
+  return (
+    <div className="field">
+      <label className="field__label" htmlFor={id}>
+        {label}
+        {required && <span aria-hidden="true"> *</span>}
+      </label>
+      <div className="field__phone">
+        <select
+          className="field__control field__select field__phone-code"
+          id={`${id}-country`}
+          name={countryName}
+          value={country}
+          onChange={onCountryChange}
+          aria-label="Country calling code"
+          aria-describedby={messageId}
+        >
+          {PHONE_COUNTRIES.map(({ code, callingCode, name }) => (
+            <option key={code} value={code}>
+              +{callingCode} {name}
+            </option>
+          ))}
+        </select>
+        <input
+          {...props}
+          id={id}
+          type="tel"
+          inputMode="tel"
+          className="field__control field__phone-number"
+          required={required}
+          aria-describedby={messageId}
+          aria-invalid={error ? true : undefined}
+        />
+      </div>
+      <FieldMessage id={messageId} error={error} helperText={helperText} />
     </div>
   )
 }

@@ -1,8 +1,15 @@
 import { sessionStore, subtotalCents } from '../cart/cart.js'
 import { checkCustomerEmail } from '../../shared/customer-email.js'
-import { normalizeLebaneseMobile } from '../../shared/phone.js'
+import { normalizePhone } from '../../shared/phone.js'
 
-export { normalizeLebaneseMobile, normalizeLebanesePhone } from '../../shared/phone.js'
+export {
+  DEFAULT_PHONE_COUNTRY,
+  PHONE_COUNTRIES,
+  formatPhone,
+  normalizeLebaneseMobile,
+  normalizeLebanesePhone,
+  normalizePhone,
+} from '../../shared/phone.js'
 
 // Order presentation and form helpers. PostgreSQL is the Order authority;
 // sessionStorage keeps only the last successful confirmation response so a
@@ -25,12 +32,6 @@ export const CUSTOMER_STATUS = {
 }
 
 // Phone ---------------------------------------------------------------------
-
-/** "+9613123456" -> "+961 3 123 456", "+96170123456" -> "+961 70 123 456". */
-export function formatPhone(canonical) {
-  const n = canonical.slice(4)
-  return `+961 ${n.slice(0, -6)} ${n.slice(-6, -3)} ${n.slice(-3)}`
-}
 
 /** Only the last three digits stay readable: "•• ••• 456". */
 export const maskedPhoneEnd = (canonical) => canonical.slice(-3)
@@ -109,7 +110,7 @@ export function lastConfirmation(storage = sessionStore()) {
 
 // Forms ----------------------------------------------------------------------
 
-const PHONE_ERROR = 'Enter a valid Lebanese mobile number.'
+const PHONE_ERROR = 'Enter a valid phone number for the chosen country.'
 
 /** Checkout errors by field name; empty when the form can be placed. */
 export function checkoutErrors(values) {
@@ -121,7 +122,7 @@ export function checkoutErrors(values) {
   else if (emailProblem) errors.email = emailProblem
   if (typeof values.phone !== 'string') errors.phone = PHONE_ERROR
   else if (!values.phone.trim()) errors.phone = 'Enter your phone number.'
-  else if (!normalizeLebaneseMobile(values.phone)) errors.phone = PHONE_ERROR
+  else if (!normalizePhone(values.phone, values.country)) errors.phone = PHONE_ERROR
   if (!DELIVERY_ZONES.some((zone) => zone.id === values.zone)) errors.zone = 'Choose Inside Beirut or Outside Beirut.'
   if (!values.area.trim()) errors.area = 'Enter your area or city.'
   if (!values.address.trim()) errors.address = 'Enter your delivery address.'
@@ -137,7 +138,7 @@ export function trackingErrors(values) {
   }
   if (typeof values.phone !== 'string') errors.phone = PHONE_ERROR
   else if (!values.phone.trim()) errors.phone = 'Enter the phone number used for the order.'
-  else if (!normalizeLebaneseMobile(values.phone)) errors.phone = PHONE_ERROR
+  else if (!normalizePhone(values.phone, values.country)) errors.phone = PHONE_ERROR
   return errors
 }
 

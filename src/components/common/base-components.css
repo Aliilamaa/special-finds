@@ -221,6 +221,37 @@
   }
 }
 
+/* Calling code beside the number: the code stays compact and the number
+   takes the rest, so the pair fits one row down to 320px. Both shrink
+   (min-width: 0) instead of pushing the row wider, and a long country name
+   wraps inside the code box rather than clipping over its chevron. */
+.field__phone {
+  display: flex;
+  gap: var(--space-xs);
+}
+
+.field__phone-code {
+  flex: 0 1 6.5rem;
+  min-width: 0;
+  padding-inline: var(--space-xs);
+  padding-inline-end: calc(var(--space-xs) + 1rem);
+  background-position: right var(--space-xs) center;
+}
+
+.field__phone-number {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* 245 countries: the customisable-select panel needs its own scroll
+   (native pickers already scroll). */
+@supports (appearance: base-select) {
+  .field__phone-code::picker(select) {
+    max-height: 60vh;
+    overflow-y: auto;
+  }
+}
+
 /* Grows with its text (Textarea sets the height), so no drag handle; past
    max-height, extreme content scrolls inside it. */
 .field__textarea {

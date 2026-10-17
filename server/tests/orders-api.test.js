@@ -281,6 +281,47 @@ test('Track Order is phone-normalized, privacy-neutral and excludes payment/Admi
   assert.equal(response.status, 200)
 })
 
+test('checkout and Track Order take any country in canonical E.164, and keep the same neutral failures', async () => {
+  const item = await product({ stock: 30 })
+  // The client sends E.164; the server re-validates it on its own and stores exactly that.
+  const international = [
+    ['+12025550123', '+12025550123'],
+    ['+447400123456', '+447400123456'],
+    ['+971501234567', '+971501234567'],
+    ['+819012345678', '+819012345678'],
+    ['+96170123456', '+96170123456'],
+    // A bare national number is still read as Lebanese, so every historical Lebanese format keeps working.
+    ['03 123 456', '+9613123456'],
+    ['00961 81 123 456', '+96181123456'],
+  ]
+  for (const [sent, stored] of international) {
+    const response = await publicPost('/orders', checkoutBody(item, { customer: { name: 'Maya Saad', email: 'maya@gmail.com', phone: sent } }))
+    assert.equal(response.status, 201, sent)
+    const { order } = await response.json()
+    assert.equal((await one('SELECT customer_phone FROM orders WHERE tracking_id=$1', [order.reference])).customer_phone, stored, sent)
+    // The same canonical number tracks the Order, whatever its country.
+    assert.equal((await publicPost('/track-order', { trackingId: order.reference, phone: stored })).status, 200, stored)
+  }
+  // Impossible, malformed, over-long and wrong-country numbers are refused with nothing written.
+  const before = (await one('SELECT count(*)::int AS count FROM orders')).count
+  for (const phone of ['+1 202', '+44 7400', '+9999999999999', '+1'.padEnd(60, '9'), '+12025550123 +447400123456', '2025550123', '+0 000 000']) {
+    const response = await publicPost('/orders', checkoutBody(item, { customer: { name: 'Maya Saad', email: 'maya@gmail.com', phone } }))
+    assert.equal(response.status, 422, phone)
+    assert.deepEqual((await response.json()).error.fields, { 'customer.phone': 'Enter a valid phone number for the chosen country.' }, phone)
+  }
+  assert.equal((await one('SELECT count(*)::int AS count FROM orders')).count, before)
+
+  // Privacy is unchanged: a wrong phone on a real tracking ID answers exactly like an unknown tracking ID.
+  const placed = (await (await publicPost('/orders', checkoutBody(item, { customer: { name: 'Maya Saad', email: 'maya@gmail.com', phone: '+447400123456' } }))).json()).order
+  const answers = []
+  for (const lookup of [{ trackingId: placed.reference, phone: '+12025550123' }, { trackingId: 'SF-AAAAAA', phone: '+447400123456' }]) {
+    const response = await publicPost('/track-order', lookup)
+    answers.push([response.status, await response.json()])
+  }
+  assert.deepEqual(answers[0], answers[1])
+  assert.equal(answers[0][0], 404)
+})
+
 test('Admin Order, finance, overview and notification endpoints are protected and real', async () => {
   const item = await product()
   const order = (await (await publicPost('/orders', checkoutBody(item))).json()).order

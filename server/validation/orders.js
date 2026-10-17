@@ -1,5 +1,5 @@
 import { checkCustomerEmail } from '../../shared/customer-email.js'
-import { normalizeLebaneseMobile } from '../../shared/phone.js'
+import { normalizePhone } from '../../shared/phone.js'
 import { HttpError } from '../utils/http-error.js'
 
 const ID = /^[1-9]\d{0,17}$/
@@ -8,6 +8,7 @@ const TRACKING = /^SF-[A-HJ-NP-Z2-9]{6}$/
 // Customer-entered snapshots are plain text; database control characters are never valid here.
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
+const PHONE_MESSAGE = 'Enter a valid phone number for the chosen country.'
 const ZONES = new Set(['inside_beirut', 'outside_beirut'])
 const STATUSES = new Set(['pending_confirmation', 'confirmed', 'out_for_delivery', 'delivery_failed', 'cancelled'])
 const ACTIONS = new Set(['confirm', 'cancel', 'out-for-delivery', 'delivery-failed'])
@@ -47,8 +48,10 @@ export function validateCheckout(body) {
   const checked = checkCustomerEmail(customer.email)
   if (checked.error) fields['customer.email'] = checked.error
   const email = checked.email ?? null
-  const phone = normalizeLebaneseMobile(customer.phone)
-  if (!phone) fields['customer.phone'] = 'Enter a valid Lebanese mobile number.'
+  // Canonical E.164, re-validated here whatever the client sent; a bare national
+  // number is read as Lebanese, so every historical Lebanese format still passes.
+  const phone = normalizePhone(customer.phone)
+  if (!phone) fields['customer.phone'] = PHONE_MESSAGE
 
   const delivery = only(body.delivery, ['zone', 'area', 'address', 'building', 'notes'], fields, 'delivery.') ? body.delivery : {}
   const zone = delivery.zone
@@ -92,9 +95,9 @@ export function validateTrackOrder(body) {
   const fields = {}
   if (!only(body, ['trackingId', 'phone'], fields)) throw invalid(fields)
   const trackingId = typeof body.trackingId === 'string' ? body.trackingId.trim().toUpperCase() : ''
-  const phone = normalizeLebaneseMobile(body.phone)
+  const phone = normalizePhone(body.phone)
   if (!TRACKING.test(trackingId)) fields.trackingId = 'Enter a valid tracking ID.'
-  if (!phone) fields.phone = 'Enter a valid Lebanese mobile number.'
+  if (!phone) fields.phone = PHONE_MESSAGE
   if (Object.keys(fields).length) throw invalid(fields)
   return { trackingId, phone }
 }
