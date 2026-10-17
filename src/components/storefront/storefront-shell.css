@@ -18,7 +18,7 @@
 
 .sf-announcement {
   overflow: hidden;
-  background: var(--color-primary-dark);
+  background: var(--color-brand-deep);
   color: var(--color-on-brand);
   padding-block: var(--space-xs);
   font-size: var(--font-size-xs);
@@ -482,8 +482,8 @@
   padding-block: var(--space-xl) var(--space-lg);
 }
 
-/* The global focus ring is --focus-color (#825B55), which drops to 1.29:1 on
-   the rose band. White restores it to 4.51:1. */
+/* The global focus ring is --focus-color, the brand colour itself, which
+   would vanish on the brand band. White is 7.0:1 there. */
 .sf-header__bar :focus-visible,
 .sf-header__nav :focus-visible,
 .sf-footer :focus-visible {

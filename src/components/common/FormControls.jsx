@@ -201,9 +201,12 @@ export function Toggle({
 }
 
 /* Phone number with its country calling code: one compact native <select>
-   (scrollable, keyboard accessible, no custom menu) joined to the number
-   input, both under one label and one message. Checkout and Track Order
-   share it, and both read the countries from shared/phone.js. */
+   (scrollable, keyboard and type-ahead accessible, no custom menu) joined to
+   the number input, both under one label and one message. The open list
+   names every country ("Lebanon +961"); closed, the select's own text is
+   hidden behind just the code ("+961"), so the number gets the room.
+   Checkout and Track Order share it, and both read the countries from
+   shared/phone.js. */
 export function PhoneField({
   id: providedId,
   label,
@@ -218,6 +221,7 @@ export function PhoneField({
   const generatedId = useId()
   const id = providedId || generatedId
   const messageId = error || helperText ? `${id}-message` : undefined
+  const callingCode = PHONE_COUNTRIES.find(({ code }) => code === country)?.callingCode
 
   return (
     <div className="field">
@@ -226,21 +230,25 @@ export function PhoneField({
         {required && <span aria-hidden="true"> *</span>}
       </label>
       <div className="field__phone">
-        <select
-          className="field__control field__select field__phone-code"
-          id={`${id}-country`}
-          name={countryName}
-          value={country}
-          onChange={onCountryChange}
-          aria-label="Country calling code"
-          aria-describedby={messageId}
-        >
-          {PHONE_COUNTRIES.map(({ code, callingCode, name }) => (
-            <option key={code} value={code}>
-              +{callingCode} {name}
-            </option>
-          ))}
-        </select>
+        <span className="field__phone-code">
+          <select
+            className="field__control field__select field__phone-select"
+            id={`${id}-country`}
+            name={countryName}
+            value={country}
+            onChange={onCountryChange}
+            aria-label="Country calling code"
+            aria-describedby={messageId}
+          >
+            {PHONE_COUNTRIES.map(({ code, callingCode: dial, name }) => (
+              <option key={code} value={code}>
+                {name} +{dial}
+              </option>
+            ))}
+          </select>
+          {/* Screen readers already hear the select's own value. */}
+          <span className="field__phone-dial" aria-hidden="true">+{callingCode}</span>
+        </span>
         <input
           {...props}
           id={id}

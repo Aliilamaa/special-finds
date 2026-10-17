@@ -1,19 +1,22 @@
 :root {
-  --color-brand: #b5847d;
-  --color-brand-soft: #f8e4e1;
-  --color-primary: #b5847d;
-  --color-primary-dark: #825b55;
-  --color-primary-control: #825b55;
-  --color-primary-control-hover: #704a45;
+  /* The official Special Finds brand colour (owner-approved 2026-10-17): a
+     muted berry-rose / mauve-wine. White on it is 7.0:1 and it reads 6.1:1 as
+     text on Blush Paper, so one value serves fills, bands, accents and text. */
+  --color-brand: #7e4a53;
+  /* The same family, deeper (white 8.8:1): hover and pressed fills, and the
+     announcement strip so it stays distinct from the header band below it. */
+  --color-brand-deep: #6a3e46;
+  /* The same family as a light tint: hover, selected and soft panels. Brand
+     text on it is 5.8:1. */
+  --color-brand-soft: #f5e6e9;
+  --color-primary: var(--color-brand);
+  --color-primary-dark: var(--color-brand);
+  --color-primary-control: var(--color-brand);
+  --color-primary-control-hover: var(--color-brand-deep);
   --color-on-primary: #ffffff;
 
-  /* Storefront brand bands (header, footer). Deliberately a shade deeper than
-     --color-brand: the band carries normal-size white text, which needs 4.5:1,
-     and #b5847d reaches only 3.20:1 with white. Same hue (7.5deg) and
-     saturation (27.5%) as the brand rose, darkened to the lightest value that
-     clears the threshold. --color-brand itself is unchanged and still the
-     primary brand rose everywhere else. */
-  --color-brand-band: #a3675e;
+  /* Storefront brand bands (header, footer) and the Admin sidebar. */
+  --color-brand-band: var(--color-brand);
 
   /* Pure white for every element on a band: it is the highest contrast
      available, so any "near-white" would only lower it. */
@@ -29,21 +32,20 @@
   --color-border: #dabfba;
   /* Interactive control borders (inputs, secondary buttons, toggle track).
      Meets WCAG 1.4.11 (3:1 non-text) against every surface these controls sit
-     on: surface 3.71, surface-subtle 3.01, page background 3.34. The toggle
+     on: surface 4.07, surface-subtle 3.30, page background 3.66. The toggle
      track is the binding case — it is filled with the darker subtle surface,
      so a lighter rose that passes on near-white still fails there. Card and
      divider borders stay soft; they use --color-border. */
-  --color-border-strong: #a6766d;
+  --color-border-strong: #9e6e77;
   --color-scrim: rgb(74 50 47 / 48%);
   /* Empty image slot (hero, product cards) until real photography exists.
      A warm neutral rather than another rose, so placeholders never read as
      brand colour. */
   --color-media-placeholder: #e6dcd8;
-  /* The kd signature's colour as it renders on the page: its stroke is ~90%
-     opaque, so raw #985b52 over Blush Paper averages #9b5e56 (measured over
-     the stroke core). Text in this colour matches the artwork exactly.
-     4.4:1 on the page, used only at large-text sizes (>= 24px). */
-  --color-signature: #9b5e56;
+  /* The kd signature's colour: the brand colour. The kd artwork
+     (assets/kd-signature.png) is drawn in it too, so script text and artwork
+     match. 6.1:1 on the page. */
+  --color-signature: var(--color-brand);
   /* Inset keyline on empty image slots: the "mat" waiting for its photo. */
   --color-media-placeholder-line: rgb(48 44 42 / 16%);
 
@@ -95,8 +97,8 @@
   --text-width: 42rem;
   --narrow-width: 32rem;
   --control-height: 2.75rem;
-  --focus-color: #825b55;
-  --focus-ring: 0 0 0 0.2rem rgb(181 132 125 / 42%);
+  --focus-color: var(--color-brand);
+  --focus-ring: 0 0 0 0.2rem rgb(126 74 83 / 35%);
   --transition-fast: 150ms ease;
   --transition-normal: 220ms ease;
 }

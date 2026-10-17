@@ -148,10 +148,10 @@
 
 /* Drawn chevron instead of the native arrow, inset by the same 0.75rem as
    the text so it sits balanced inside the field. A data URI cannot read
-   tokens: #825b55 is --color-primary-control. */
+   tokens: #7e4a53 is --color-primary-control. */
 .field__select {
   appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%23825b55' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%237e4a53' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-position: right var(--space-sm) center;
   background-repeat: no-repeat;
   background-size: 1rem;
@@ -221,21 +221,37 @@
   }
 }
 
-/* Calling code beside the number: the code stays compact and the number
-   takes the rest, so the pair fits one row down to 320px. Both shrink
-   (min-width: 0) instead of pushing the row wider, and a long country name
-   wraps inside the code box rather than clipping over its chevron. */
+/* Calling code beside the number: a narrow code box (wide enough for
+   "+998") and the number takes the rest of the row, down to 320px. The
+   select keeps its border, chevron, focus and hover; only its own text is
+   transparent, with the calling code drawn over it, so the closed box shows
+   "+961" while the open list still names every country. */
 .field__phone {
   display: flex;
   gap: var(--space-xs);
 }
 
 .field__phone-code {
-  flex: 0 1 6.5rem;
-  min-width: 0;
-  padding-inline: var(--space-xs);
-  padding-inline-end: calc(var(--space-xs) + 1rem);
-  background-position: right var(--space-xs) center;
+  position: relative;
+  flex: none;
+  width: 5.5rem;
+}
+
+/* The hidden text stays on one line, so the box keeps the control height. */
+.field__phone-select {
+  overflow: hidden;
+  color: transparent;
+  white-space: nowrap;
+}
+
+.field__phone-dial {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0.75rem;
+  display: flex;
+  align-items: center;
+  color: var(--color-text);
+  pointer-events: none;
 }
 
 .field__phone-number {
@@ -246,7 +262,7 @@
 /* 245 countries: the customisable-select panel needs its own scroll
    (native pickers already scroll). */
 @supports (appearance: base-select) {
-  .field__phone-code::picker(select) {
+  .field__phone-select::picker(select) {
     max-height: 60vh;
     overflow-y: auto;
   }

@@ -201,13 +201,17 @@ test('Checkout and Track Order share one country-code phone control that fits a 
   assert.match(controls, /aria-label="Country calling code"/)
   assert.match(controls, /aria-describedby={messageId}/)
   assert.match(controls, /<label className="field__label" htmlFor={id}>/)
-  assert.match(controls, /PHONE_COUNTRIES\.map\(\({ code, callingCode, name }\)/)
+  // The open list names each country first, so typing a name jumps to it; closed, only the code shows.
+  assert.match(controls, /PHONE_COUNTRIES\.map\(\({ code, callingCode: dial, name }\) => \(\s*<option key={code} value={code}>\s*{name} \+{dial}/)
+  assert.match(controls, /<span className="field__phone-dial" aria-hidden="true">\+{callingCode}<\/span>/)
   assert.doesNotMatch(controls, /role="dialog"|Modal|onKeyDown/)
-  // The code stays compact and both parts may shrink, so the row never overflows 320px.
+  // A narrow code box, its select text hidden behind the code, and the number takes the rest down to 320px.
   assert.match(css, /\.field__phone {\s+display: flex;/)
-  assert.match(css, /\.field__phone-code {[^}]*min-width: 0;/)
+  assert.match(css, /\.field__phone-code {[^}]*position: relative;[^}]*flex: none;[^}]*width: 5\.5rem;/)
+  assert.match(css, /\.field__phone-select {[^}]*color: transparent;[^}]*white-space: nowrap;/)
+  assert.match(css, /\.field__phone-dial {[^}]*position: absolute;[^}]*pointer-events: none;/)
   assert.match(css, /\.field__phone-number {[^}]*min-width: 0;/)
-  assert.match(css, /\.field__phone-code::picker\(select\) {[^}]*overflow-y: auto;/)
+  assert.match(css, /\.field__phone-select::picker\(select\) {[^}]*overflow-y: auto;/)
 })
 
 test('catalogue refresh updates price and availability without silently reducing requested quantity', () => {

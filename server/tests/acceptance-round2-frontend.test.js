@@ -38,7 +38,8 @@ test('announcement is independent, branded, right-to-left, reduced-motion safe, 
   assert.doesNotMatch(validation, /text_bar/)
   assert.doesNotMatch(settings, /Text bar|textBar|text_bar/)
   assert.match(layout, /sf-announcement__track/)
-  assert.match(css, /background: var\(--color-primary-dark\)/)
+  // The deeper shade of the brand colour, so the strip stays distinct from the header band below it.
+  assert.match(css, /\.sf-announcement {[^}]*background: var\(--color-brand-deep\)/)
   assert.match(css, /@keyframes sf-announcement-marquee[\s\S]*translateX\(-50%\)/)
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.sf-announcement__track[\s\S]*animation: none/)
   assert.match(css, /overflow: hidden/)
