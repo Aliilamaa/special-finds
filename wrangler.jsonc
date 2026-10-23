@@ -134,7 +134,7 @@
         "MAINTENANCE_MODE": "off",
         "ACCESS_TEAM_DOMAIN": "specialfindslb.cloudflareaccess.com",
         "ACCESS_AUD": "2a65585fd224c2d38303475fe81ca3b1869e19cea57a9f9bf408a8fb1eac8c7a",
-        "DATABASE_ALLOWED_HOSTS": ""
+        "DATABASE_ALLOWED_HOSTS": "ep-muddy-firefly-b9krbmks.c-7.eu-central-1.aws.neon.tech"
       }
     }
   }

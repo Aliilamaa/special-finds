@@ -275,7 +275,7 @@ test('Wrangler staging has no public URL, runs the Worker first on every path, s
   assert.equal(staging.durable_objects.bindings[0].class_name, 'BackendContainer')
   assert.equal('script_name' in staging.durable_objects.bindings[0], false)
   // WP1-B (2026-10-23): the staging host behind the Access application, its public synthetic-media host, and the
-  // Zero Trust team and application audience. DATABASE_ALLOWED_HOSTS follows once the staging Neon project exists.
+  // Zero Trust team and application audience. DATABASE_ALLOWED_HOSTS is the staging Neon project's direct endpoint (never -pooler).
   assert.deepEqual(staging.vars, {
     NODE_ENV: 'production',
     DEPLOY_ENV: 'staging',
@@ -288,7 +288,7 @@ test('Wrangler staging has no public URL, runs the Worker first on every path, s
     MAINTENANCE_MODE: 'off',
     ACCESS_TEAM_DOMAIN: 'specialfindslb.cloudflareaccess.com',
     ACCESS_AUD: '2a65585fd224c2d38303475fe81ca3b1869e19cea57a9f9bf408a8fb1eac8c7a',
-    DATABASE_ALLOWED_HOSTS: '',
+    DATABASE_ALLOWED_HOSTS: 'ep-muddy-firefly-b9krbmks.c-7.eu-central-1.aws.neon.tech',
   })
   for (const name of ['DATABASE_URL', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'RESEND_API_KEY', 'RESEND_FROM_EMAIL', 'ACCESS_ALLOWED_EMAILS', 'ACCESS_SERVICE_CLIENT_ID']) {
     assert.equal(name in staging.vars, false, name)
