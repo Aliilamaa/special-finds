@@ -125,15 +125,15 @@
       "vars": {
         "NODE_ENV": "production",
         "DEPLOY_ENV": "staging",
-        "APP_ORIGIN": "https://staging.special-finds.invalid",
+        "APP_ORIGIN": "https://staging.specialfindslb.com",
         "TRUST_PROXY": "1",
         "MEDIA_STORAGE": "r2",
         "R2_BUCKET_NAME": "special-finds-media-staging",
-        "R2_PUBLIC_BASE_URL": "https://media.staging.special-finds.invalid",
+        "R2_PUBLIC_BASE_URL": "https://staging-media.specialfindslb.com",
         "EMAIL_DELIVERY": "sink",
         "MAINTENANCE_MODE": "off",
-        "ACCESS_TEAM_DOMAIN": "",
-        "ACCESS_AUD": "",
+        "ACCESS_TEAM_DOMAIN": "specialfindslb.cloudflareaccess.com",
+        "ACCESS_AUD": "2a65585fd224c2d38303475fe81ca3b1869e19cea57a9f9bf408a8fb1eac8c7a",
         "DATABASE_ALLOWED_HOSTS": ""
       }
     }

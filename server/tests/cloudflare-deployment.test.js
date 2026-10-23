@@ -274,20 +274,20 @@ test('Wrangler staging has no public URL, runs the Worker first on every path, s
   assert.equal(staging.durable_objects.bindings[0].name, 'BACKEND_CONTAINER')
   assert.equal(staging.durable_objects.bindings[0].class_name, 'BackendContainer')
   assert.equal('script_name' in staging.durable_objects.bindings[0], false)
-  // Build-only placeholders (.invalid never resolves): WP1-B's configuration commit replaces them, and until then
-  // check-dist refuses to deploy staging.
+  // WP1-B (2026-10-23): the staging host behind the Access application, its public synthetic-media host, and the
+  // Zero Trust team and application audience. DATABASE_ALLOWED_HOSTS follows once the staging Neon project exists.
   assert.deepEqual(staging.vars, {
     NODE_ENV: 'production',
     DEPLOY_ENV: 'staging',
-    APP_ORIGIN: 'https://staging.special-finds.invalid',
+    APP_ORIGIN: 'https://staging.specialfindslb.com',
     TRUST_PROXY: '1',
     MEDIA_STORAGE: 'r2',
     R2_BUCKET_NAME: 'special-finds-media-staging',
-    R2_PUBLIC_BASE_URL: 'https://media.staging.special-finds.invalid',
+    R2_PUBLIC_BASE_URL: 'https://staging-media.specialfindslb.com',
     EMAIL_DELIVERY: 'sink',
     MAINTENANCE_MODE: 'off',
-    ACCESS_TEAM_DOMAIN: '',
-    ACCESS_AUD: '',
+    ACCESS_TEAM_DOMAIN: 'specialfindslb.cloudflareaccess.com',
+    ACCESS_AUD: '2a65585fd224c2d38303475fe81ca3b1869e19cea57a9f9bf408a8fb1eac8c7a',
     DATABASE_ALLOWED_HOSTS: '',
   })
   for (const name of ['DATABASE_URL', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'RESEND_API_KEY', 'RESEND_FROM_EMAIL', 'ACCESS_ALLOWED_EMAILS', 'ACCESS_SERVICE_CLIENT_ID']) {
@@ -557,10 +557,10 @@ test('T-B08 at the Worker: case, slash, empty-segment and version variants of AP
 
 // --- WP1: per-environment builds and the deploy-time artifact check (BUILD) ---
 
-test('staging headers use only its own placeholder origins', () => {
+test('staging headers use only its own origins', () => {
   const headers = renderHeaders(buildTarget('staging'))
-  assert.match(headers, /img-src 'self' https:\/\/media\.staging\.special-finds\.invalid data: blob:; connect-src 'self' wss:\/\/staging\.special-finds\.invalid;/)
-  assert.doesNotMatch(headers, /specialfindslb/)
+  assert.match(headers, /img-src 'self' https:\/\/staging-media\.specialfindslb\.com data: blob:; connect-src 'self' wss:\/\/staging\.specialfindslb\.com;/)
+  assert.doesNotMatch(headers, /\/\/(media\.)?specialfindslb\.com/, 'no production origin')
 })
 
 test('a build target has no fallback: a missing, empty, non-https or production staging origin fails the build', async () => {
@@ -588,7 +588,7 @@ test('checkDist refuses an artifact built for the other environment, local origi
   }
   try {
     const production = await build('production', renderHeaders(buildTarget('production')), 'const fallback="https://specialfindslb.com"')
-    const staging = await build('staging', renderHeaders(buildTarget('staging')), `const fallback="${STAGING_HOST}"`)
+    const staging = await build('staging', renderHeaders(buildTarget('staging')), 'const fallback="https://staging.specialfindslb.com"')
     const local = await build('local', renderHeaders(buildTarget('production')), 'const fallback="http://localhost"')
     assert.deepEqual(await checkDist('production', { dist: production, deployment: false }), [])
     // A deployment also needs the environment's Access settings (empty in the committed config until WP2's owner setup).
@@ -598,14 +598,18 @@ test('checkDist refuses an artifact built for the other environment, local origi
     assert.deepEqual(await checkDist('production', { dist: production, config: configured }), [])
     assert.deepEqual(await checkDist('staging', { dist: staging, deployment: false }), [])
     assert.deepEqual(await checkDist('staging', { dist: production, deployment: false }), [`${production}/_headers is not the staging headers`, `${path.join('assets', 'index.js')} contains https://specialfindslb.com`])
-    assert.deepEqual(await checkDist('production', { dist: staging, deployment: false }), [`${staging}/_headers is not the production headers`, `${path.join('assets', 'index.js')} contains ${STAGING_HOST}`])
+    assert.deepEqual(await checkDist('production', { dist: staging, deployment: false }), [`${staging}/_headers is not the production headers`, `${path.join('assets', 'index.js')} contains https://staging.specialfindslb.com`])
     assert.deepEqual(await checkDist('production', { dist: local, deployment: false }), [`${path.join('assets', 'index.js')} contains http://localhost`])
-    assert.match((await checkDist('staging', { dist: staging })).join(), /placeholder \.invalid origins/)
+    // Staging is configured (WP1-B); a configuration still holding the .invalid placeholders is refused.
+    assert.deepEqual(await checkDist('staging', { dist: staging }), [])
+    const placeholder = structuredClone(configured)
+    Object.assign(placeholder.env.staging.vars, { APP_ORIGIN: 'https://staging.special-finds.invalid', R2_PUBLIC_BASE_URL: 'https://media.staging.special-finds.invalid' })
+    assert.match((await checkDist('staging', { dist: staging, config: placeholder })).join(), /placeholder \.invalid origins/)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
-  // The deploy hook itself: staging is refused while its origins are placeholders, and an unknown environment always.
-  for (const environment of ['staging', 'development']) {
+  // The deploy hook itself refuses an unknown environment.
+  for (const environment of ['development']) {
     const result = spawnSync(process.execPath, ['cloudflare/check-dist.js', environment], { encoding: 'utf8' })
     assert.equal(result.status, 1, environment)
     assert.match(result.stderr, /Refusing to deploy/, environment)
