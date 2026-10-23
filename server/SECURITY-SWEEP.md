@@ -1,0 +1,159 @@
+# Security sweep — progress register
+
+Single register for the Tier 1 sweep (WP1–WP7). Sources: Security Sweep R2 + Addendum R2.1
+(`~/.claude/plans/floofy-watching-quiche.md`), WP1 plan revision 3 (`~/.claude/plans/composed-herding-wilkes.md`),
+WP0 evidence (session 3494fd20 `wp0/evidence/`), and the owner approvals recorded in the project memory.
+Risk (Rxx), test (T-xxx) and decision (Dxx) IDs are the plan's.
+
+**Status values.** *Implemented*: code or document exists, not yet run. *Locally verified*: the named tests ran and
+passed on this machine (local DB, disposable Docker PostgreSQL, fake providers). *Provider-verified*: checked on the
+real Cloudflare/Neon/Resend resource. *Blocked*: waits for an owner decision, approval or provider action (named).
+*Deferred*: Tier 2, with its residual risk. Nothing is "done" because code exists.
+
+Baseline: `main` @ `44b7a60`; all work below is uncommitted until the owner reviews it.
+
+| Package | Code and local verification | Provider / owner side |
+|---|---|---|
+| WP1 Isolation | WP1-A locally verified (Docker bootstrap and runtime-role suites) | WP1-B blocked: D1–D7 and a separate approval |
+| WP2 Admin access | Locally verified (API, Worker, G3 UI) | Production Access app, MFA, team domain and AUD blocked |
+| WP3 Checkout and email abuse | Locally verified (API, concurrency, G3 UI) | — |
+| WP4 Database roles and bounds | Locally verified (Docker) | TLS to Neon verified at WP1-B |
+| WP5 Edge (code side) | Locally verified (config and header tests) | Zone TLS, HSTS, r2.dev, DNS/email auth, MFA, tokens blocked (owner checklist) |
+| WP6 Minimum detection | Locally verified (signals, alerts, card) | Provider signals are manual (runbook) |
+| WP7 Recoverability | Locally verified (restore drill with the restore fence, quarantine, integrity, media) | D27 decided: Neon stays on Free (recovery inside Neon up to 6 h and 1 GB of changes; the 7-day target deferred). Still open: D28 backup storage and keys, the first real backup, a timed Neon restore, the fence on Cloudflare |
+
+WP7 and the sweep are **not complete** while the provider-side items above remain open.
+
+## WP1 — Isolation
+
+| Requirement | Status | Evidence / blocker |
+|---|---|---|
+| `DEPLOY_ENV` identity; production identifiers refused outside production; PG* refused; staging host allowlist (A1) | Locally verified | `config.test.js` |
+| Sink transport and recipient allowlist, password resets included (A2, B4.3) | Locally verified | `email-isolation.test.js` (provider traffic blocked, not forwarded) |
+| Per-connection guard and `deployment_environment` marker (A3.1–A3.2, B4.2) | Locally verified | `safety.test.js`, `staging-bootstrap.test.js` |
+| Runtime privilege matrix, reconcile, effective-rights verify incl. grant options at every level (A3.3) | Locally verified | `staging-bootstrap.test.js` drift cases (Docker) |
+| Bootstrap with transactional CREATE ROLE; partial-failure behaviour (A3.4) | Locally verified | `staging-bootstrap.test.js` (Docker, operator only) |
+| Runtime-role positive flow and denials, T-D06/T-D07 subset (A3.5) | Locally verified | `staging-runtime-role.test.js` (real LOGIN role) |
+| `db:verify-runtime` preflight stops before any probe | Locally verified | `staging-runtime-role.test.js` |
+| Staging Access gate: assets, API, WS; machine identity staging-only (A4, T-L07 local) | Locally verified | `cloudflare-deployment.test.js` |
+| Per-environment `_headers`, build hook, artifact check (A5) | Locally verified | `cloudflare-deployment.test.js`; builds; `wrangler dev` custom build passed |
+| `wrangler dev` end to end | Blocked | `workerd` crashes on this Windows machine even for a hello-world Worker (VC++ runtime suspected) |
+| WP1-B: Neon project S, staging bucket and token, hostname, Access app, Container retirement, credential rebind, deploy, T-G03/T-I03/T-L01 | Blocked | Owner decisions D1–D7 and a separate approval (see Decisions below) |
+
+## Dependencies
+
+| Item | Status | Evidence |
+|---|---|---|
+| `jose@6.2.12` (Worker bundle, devDependency) | Locally verified | `npm audit signatures` |
+| Vite 8.3.0–8.3.2 advisories GHSA-698v-4r3x-3vcv, -r825-w8mm-5pxw, -587h-7wmj-h5pm, -9jrq-w75r-8gcw, -rq7h-c2jc-7f22, -vfpm-58rq-9qcg (dev server only; not in the image or bundle) | Locally verified fix | `vite@8.3.4` (rolldown 1.2.15, postcss 8.5.31, nanoid 3.3.20); full-tree `npm audit`: 0; both builds, artifact check and dev server smoke pass |
+
+## Open owner decisions and approvals
+
+Asked as one group in the final handoff. Provider facts below were read from the providers' own documentation on
+2026-10-22; "unverified" marks what the documentation does not state.
+
+| ID | Decision | Recommendation | Verified facts |
+|---|---|---|---|
+| D27 | Neon plan and cost control | **Decided 2026-10-23: stay on the Free plan; no paid upgrade or new spending.** The 7-day history target is deferred | Free: instant restore inside a history window of up to 6 hours, capped at 1 GB of changes; 100 CU-hours of compute a month per project, after which that project's compute is suspended until the next month (separate staging and production projects keep each other's allowance; the limit is an outage of that project rather than a bill). Spending notifications and consumption quotas belong to paid plans and are not relied on. Neon Free does not make the deployment cost-free: Cloudflare Workers, Containers and R2 bill or meter separately under the account's own plan. Paid-plan facts for a later decision: Launch $0.106/CU-hour, history $0.20/GB-month, window 1 day by default, 7 at most |
+| D28 | Backup runner, storage and key custody | Owner's machine, daily (Task Scheduler); separate R2 backup bucket with a 35-day lock rule; Object Read & Write token scoped to that bucket; age identity in the password manager plus one offline copy | R2 has no write-only token (every object permission includes read and list); bucket locks block delete and overwrite of existing and new objects per prefix, but an account admin can remove a rule; R2 free tier 10 GB-month, then $0.015/GB-month, egress free |
+| WP1-B D1–D7 | Staging zone/hostnames, media delivery, Neon project S, Access identity and MFA, service-token lifetime, credentials and costs, Container retirement | As in the WP1 plan; production Neon project created new and empty (bootstrap requires it) | Access independent MFA: TOTP, security keys, biometrics, set at org/app/policy level (Free-plan availability unverified). Service tokens: duration chosen at creation (API example 1 year), strict mode on by default and permanent for organizations created on or after 2026-10-05 (only Service Auth policies authorize). Containers: `wrangler containers delete <ID>` exists; what it does to running instances, and any stop-without-delete, are not documented: verify on staging before relying on it |
+| WP5 | Edge settings | Zone minimum TLS 1.2 (and the R2 custom domain's own setting); HSTS stage 1 (max-age 1 month, no includeSubDomains, no preload) with the No-Sniff option; disable r2.dev; DMARC/SPF/DKIM; registrar lock; account MFA | Minimum TLS and HSTS are available on Free; HSTS has a No-Sniff option (`X-Content-Type-Options: nosniff`); the zone's minimum TLS does not apply to R2 custom domains; response-header Transform Rules can set a static header (Free-plan rule count unverified) |
+
+## WP2 — Admin access hardening
+
+| Requirement | Status | Evidence / blocker |
+|---|---|---|
+| R29 canonical API paths: Worker 404 before gating; Express exact routing (18 routers + app settings) and a 404 guard for any other ingress | Locally verified | `cloudflare-deployment.test.js` (T-B08 Worker), `admin-access.test.js` (T-B08 app, raw paths) |
+| Production Worker Access check on `/api/v1/admin*`, `/api/v1/auth*`, realtime and `/admin*`; human identities only; apex host only; fail closed without settings; storefront unaffected (B1.3, T-L07) | Locally verified | `cloudflare-deployment.test.js` (fake JWKS) |
+| Deploy refused while an environment's Access settings are empty | Locally verified | `checkDist` tests; `wrangler dev` keeps building (`WRANGLER_COMMAND=dev`) |
+| Machine identity staging-only, never an app session | Locally verified | policy unit test; Admin APIs still need the app cookie (T-B01) |
+| R01: reset token checked before hashing; per-client (IPv6 /64) and global reset limits | Locally verified | T-A01 |
+| Review fix 1: reset issuance serialized with account changes. Issuance takes the Admin row lock that `updateAccount` and `admin:create` take, re-checks email and enabled state under it, and sends only after commit to the email it was issued for; `admin:create` now also cancels reset links | Locally verified | `admin-access.test.js`: lookup-before-change and lock-held interleavings (deterministic), mutation-checked; expiry, supersession, single use and parallel redemption unchanged (T-A02/A03) |
+| Reset single use, parallel redemption, expiry, supersession, replay (T-A02, T-A03) | Locally verified | `admin-access.test.js` |
+| R05 step-up (current password) for username/email and new-order email; step-up attempt limit; other sessions revoked; reset links purged; notices to the old address; "password changed" notice (T-A14, T-A15) | Locally verified | `admin-access.test.js`; notices go through the configured transport (sink/allowlist outside production) |
+| Logout-all, open sockets closed (B2.1, T-A13) | Locally verified | `admin-access.test.js` (4401) |
+| Sessions: idle 12 h, absolute 7 d (B2.1) | Locally verified | `auth.test.js`, `realtime.test.js`; value confirmation is an open owner decision |
+| R32: typed 4xx kept (415/400/413), no error log (T-F07) | Locally verified | `admin-access.test.js` |
+| R13 slice: 5xx log carries error class and SQLSTATE, never the message (T-O01 Tier 1) | Locally verified | `auth-security.test.js` |
+| Every Admin route × invalid sessions → 401 and no change (T-B01); every mutating route × bad Origin in production → 403 and no change (T-B02) | Locally verified | route tree enumerated from the live app |
+| G2/G3: step-up dialog (Account, Store Details), "Sign out of all devices", 403/429/503 messages | Locally verified | G3 browser pass 2026-10-22 (47 checks: dialogs, focus, labels, toasts, fit 1440–320, no console errors); source tests; the generic 403/429 fallbacks are source-tested only |
+| Access application, MFA, IdP, team domain, AUD (B1.2, B1.4; T-L04–L06) | Blocked | Owner Cloudflare Zero Trust setup and decisions (see below) |
+| T-N01 constrained-container burst | Deferred to WP8 | Burst testing runs only inside the owner-approved WP8 limits. Exposure today: login and reset sit behind Cloudflare Access in both environments; reset tokens are checked before hashing; login is limited per client. The release image builds (2026-10-23) |
+
+## WP3 — Checkout and email abuse
+
+| Requirement | Status | Evidence / blocker |
+|---|---|---|
+| Attempt limits per IPv4 / IPv6 /64 (10 per 10 min, every attempt counts) and a global ceiling (60 per 10 min), before body parsing and any database work; `Retry-After`; one event per window (T-C05) | Locally verified | `checkout-abuse.test.js` (refused while the Product row is locked elsewhere) |
+| ≤3 Orders per mailbox and per phone in 24 h, advisory-locked so concurrent checkouts count exactly; the mailbox key ignores case, `+tags` and Gmail dots (022) (T-C03) | Locally verified | `checkout-abuse.test.js` (6 concurrent → 3 placed) |
+| Review fix 4: an identical retry that waited on the contact lock re-checks its checkout key before the cap, so it replays instead of getting 429; payload binding, lock order, stock and email uniqueness kept | Locally verified | `checkout-abuse.test.js` (4 concurrent identical third Orders held at the contact lock: one Order, one reservation, one email per type, same confirmation; a distinct fourth still 429; tampered replay 409), mutation-checked |
+| ≤20 lines, ≤5 units per line in the API; cart and steppers capped to match (T-C02) | Locally verified (API and G3 UI) | `checkout-abuse.test.js`; storefront source tests |
+| Kill switch: Admin pause/resume (audited), 503 `checkout_paused`, placed Orders still replay; storefront notice and disabled Place Order (T-C09) | Locally verified (API and G3 UI) | `checkout-abuse.test.js` |
+| Cancel as spam, single and bulk (≤100, all-or-nothing, Pending only): releases the reservation, no customer email, one audit event per Order (D10, T-C07) | Locally verified (API and G3 UI) | `checkout-abuse.test.js` |
+| Customer-email budget 200 / 24 h: further customer emails held (Admin email never), event + one alert per window (T-C10) | Locally verified | `checkout-abuse.test.js` |
+| Minimized customer templates v2: no customer-entered text (D11, T-C11) | Locally verified | `email-outbox.test.js` |
+| Outbox: row-unique random keys (T-I07); unsent rows expire after 24 h, never sent (T-I05); operator `email:list/hold/release/cancel`, audited (T-I06) | Locally verified | `email-outbox.test.js`, `checkout-abuse.test.js` |
+| COD only: Whish recording refused (409, nothing written); Admin action, dialog and filter removed; historical Whish data still shown (D24) | Locally verified (API and G3 UI) | `orders-api`, `production`, `realtime` tests |
+| Archive-only once ordered: delete → 409 `product_ordered`, nothing changes; the editor offers Archive (D26, T-D04) | Locally verified (API and G3 UI) | `products-api`, `orders-api` tests |
+| G3 browser pass of the WP3 screens (Orders bulk and single spam cancel incl. the moved-on race, kill switch both sides, cart caps, archive offer, no Whish) | Locally verified | G3 browser pass 2026-10-22 (47 checks: dialogs, focus, labels, toasts, fit 1440–320, no console errors) |
+
+## WP4 — Database permissions and data bounds
+
+| Requirement | Status | Evidence / blocker |
+|---|---|---|
+| Runtime/operator split extended to production (R10 rule triggered by WP0: the inspected role owns every table): production requires a bootstrapped, `production`-marked database and verifies the runtime role at startup; `db:migrate` reconciles and verifies in staging and production | Locally verified | `staging-bootstrap.test.js` (production bootstrap), `staging-runtime-role.test.js` (real `server/server.js` refuses an unbootstrapped database, starts on a bootstrapped one as `sf_runtime`) |
+| Role-level `statement_timeout` 15s, `lock_timeout` 5s, `idle_in_transaction_session_timeout` 60s, applied by bootstrap/migrate, verified exactly (no other setting, no per-database override) (T-D06 timeout) | Locally verified | drift cases; a slow query and a lock wait end with 57014 / 55P03 under the role setting |
+| TLS: runtime refuses an unencrypted connection to a non-local database (R19) | Implemented (provider-verify pending) | Startup check; skipped on loopback by design; verify against Neon at WP1-B |
+| R15 search bounded: at most 5 distinct terms, 100 characters | Locally verified | storefront product tests (full suite) |
+| Operator SQL equivalents for the role settings | Implemented (documentation) | `server/PRODUCTION.md` → Database roles and timeouts |
+
+## WP5 — Edge and provider hardening (code side)
+
+| Requirement | Status | Evidence / blocker |
+|---|---|---|
+| CSP `base-uri 'none'` (R18) | Locally verified | headers test (exact hash) |
+| `preview_urls:false` both environments; production `workers_dev:false` | Locally verified | config tests |
+| Worker + Container logs on, Worker invocation logs off (R16, B6.4) | Locally verified (config) | config tests; `wrangler deploy --dry-run` parsed it (then refused at the Access check, as designed) |
+| Zone TLS ≥1.2 + modern ciphers, HSTS stage 1, media `nosniff` rule, r2.dev off, bucket-scoped tokens, account MFA, DMARC/SPF/DKIM, registrar lock | Blocked | Owner provider actions; checklist in the final handoff |
+
+## WP6 — Minimum detection
+
+| Requirement | Status | Evidence / blocker |
+|---|---|---|
+| Append-only `security_events` (no secrets/PII), events for sign-in, logout(-all), resets, step-up, account/notification-email/store-details changes, notice failures | Locally verified | `admin-access.test.js` |
+| Failed sign-in signal (>10/h) → one alert email to every enabled Admin + alert event per window, concurrency-safe (T-O02 in-app part) | Locally verified | `admin-access.test.js` T-O02 |
+| Admin security card (signals vs thresholds, latest events) | Locally verified | API test (T-O02); G3 browser pass 2026-10-22 (47 checks: dialogs, focus, labels, toasts, fit 1440–320, no console errors) |
+| Log scope: no access log; event names, request ids and error classes only; Worker invocation logs off; `security_events` without customer data; runbook for alerts and provider signals | Locally verified (code); Implemented (runbook) | T-O01, outbox log test; `server/PRODUCTION.md` → Detection and alerts |
+| Checkout-limit signal (20/h) counts every refused attempt (review fix 5): attempt-limit refusals through a bounded in-memory tally (per-minute buckets, no database write per refusal; database checks at the threshold or at most once a minute), cap refusals through their events; the deduplicated event stays for logging only. Email-delivery signal (any failure, expiry, hour-long delay or budget hold) → alert email; card shows the same count | Locally verified (API and G3 UI) | `checkout-abuse.test.js`: 50 real refusals from one client, alert at the 20th, exactly one alert email, card count 50, one logged event; mutation-checked. Limit: per process, reset on restart (single instance) |
+| 5xx rate, Neon spend, Access/MFA logs, integrity SQL (provider/manual signals) | Blocked | Provider dashboards; runbook in the docs pass |
+
+## WP7 — Recoverability
+
+| Requirement | Status | Evidence / blocker |
+|---|---|---|
+| Consistent encrypted backup: manifest facts and `pg_dump -Fc` read one exported snapshot; `pg_restore --list`; SHA-256 of dump and archive; `age` to public recipients (no decryption key on the runner); no customer data in the manifest | Locally verified | `npm run drill:restore` evidence 2026-10-22 |
+| Restore only into a new, empty database; refuses the source, a non-empty target, a tampered archive and the wrong key; row counts compared with the manifest; credentials via PG* variables, never argv | Locally verified | drill refusals; `recovery.test.js` |
+| Review fix 3 (with the follow-up of 2026-10-23): the encrypt/decrypt filter gives each pipeline its own failure handler. The first failure on either side destroys every stream (no pipeline waits on its blocked companion) and stops the child at once, then forcibly after a grace period; the wait is bounded even if the child never exits. Partial output is removed and a RecoveryError thrown through normal cleanup. An existing output is refused before the child starts and is never overwritten or removed | Locally verified | `recovery.test.js`: success, early exit / EPIPE, failure midway, unwritable output, existing output, missing tool, restore cleanup, and two stalled-child cases (a child alive and deaf to SIGTERM that never reads a 16 MiB input; output uncreatable, or input failing while partial output exists): bounded (< 5 s), child terminated, nothing unhandled, nothing left. Mutation-checked: on the previous filter both stalled cases hang until the 20 s test timeout |
+| Post-restore quarantine (sessions, reset links, outbox held, checkout paused, audit event, migration head, integrity SQL) (T-K05) | Locally verified | `recovery.test.js`, drill |
+| Review fix 2: restore fence outside the database. With `MAINTENANCE_MODE=on` the Worker answers every API request and upgrade with 503 before the Container, except the liveness probe; the Container starts with no database connection, dispatcher or realtime. Procedure: fence up, verify, restore, quarantine, then fence down in steps | Locally verified; provider-verify pending | Worker unit test; fenced-runtime test (unreachable database); drill rehearsal: snapshot with checkout open, a valid old session and 6 pending emails; old instance stopped (socket 1001); 165 probe rounds with no leak and no runtime connection to the restored database until quarantine finished; afterwards old session 401, checkout paused, nothing sent. Counterfactual without the fence: old session 200, new Order 201, 6 emails sent. Rollout, socket and `--var` behaviour on Cloudflare are still to verify on staging |
+| Integrity SQL: one definition (`server/recovery/integrity.sql`) for the runbook, post-restore, the drill and WP8, now including protecting triggers and held/expired email | Locally verified | `recovery.test.js` (clean after real flows; names every planted violation) |
+| Media backup (incremental, never deletes) and verify against the manifest (T-K04) | Locally verified | `recovery.test.js`, drill (served from the copy after restore) |
+| Restore drill T-K01: Docker PostgreSQL 18.4, bootstrapped staging source, age 1.2.1, dispatcher fenced, app smoke as `sf_runtime` | Locally verified | recovery work ≈ 2.5 s for the small fixture; 15 checks + 3 refusals pass; no email sent |
+| Release manifest (commit, migrations by hash, config hashes, Worker version and image from the deploy) | Locally verified | `recovery.test.js` |
+| Runbook: RPO/RTO, keys, daily backup, fence outside the database, restore paths, post-restore steps, media policy | Implemented (documentation) | `server/PRODUCTION.md` → Recovery; commands exercised by the drill |
+| Backup bucket, lock and token; first real backup; a timed restore into a new Neon database; the restore fence on Cloudflare | Blocked | D28; owner provider actions; staging (WP1-B) for the fence |
+| 7-day Neon history window | Deferred | Owner decision 2026-10-23 (Free plan). Coverage today: up to 6 h and 1 GB of changes, plus the daily encrypted archive (24 h RPO) |
+
+## Owner decisions recorded 2026-10-22
+
+| ID | Decision |
+|---|---|
+| D01 / B5.1 | Proposed caps: per IPv4 or IPv6 /64 10 checkout attempts / 10 min (every attempt counts); global 60 / 10 min; ≤3 orders per customer email and ≤3 per phone / 24 h; ≤20 lines; ≤5 units per line; customer-email budget 200 / 24 h, then held + alert (Admin new-order email never held) |
+| D10 | Cancel-as-spam (no customer email, audited), single and bulk, with confirmation |
+| D11 / B5.2 | Minimize: no customer-entered text in customer emails |
+| D24 | **COD only**: the server refuses manual Whish recording; the Admin hides it |
+| D25 | Keep no reservation expiry |
+| D26 / D12 | **Archive-only once ever ordered**: a product in any order can never be hard-deleted |
+| B2.1 | Sessions 12 h idle / 7 d absolute (kept) |
+| D23 | Path-based Access on the apex + Worker checks (kept) |
+| D27 (2026-10-23) | **Neon stays on the Free plan**; no paid upgrade or new spending. The 7-day history target is deferred; independent encrypted backups, isolation and restore verification remain requirements |
