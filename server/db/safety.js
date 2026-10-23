@@ -39,11 +39,18 @@ export async function assertResetDatabase(db, nodeEnv) {
 // - Bootstrap mode (code-only, bootstrap-environment.js) targets a staging or production database with no marker yet.
 // Deployments that run as the bootstrapped runtime role (security sweep B3, WP1/WP4).
 export const BOOTSTRAPPED = new Set(['staging', 'production'])
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
 
 export async function verifyConnection(client, { databaseUrl, deployEnv, mode = 'ordinary' }) {
   const url = new URL(databaseUrl)
   const expected = { database: decodeURIComponent(url.pathname.slice(1)), login: decodeURIComponent(url.username) }
   if (!expected.database || !expected.login) throw new DatabaseSafetyError('The database URL must name its user and database.')
+  // Staging and production reach a remote database only over TLS with a verified certificate (R19), checked on this
+  // side of the connection: Neon's proxy terminates TLS, so the server's own pg_stat_ssl shows an unencrypted hop.
+  const socket = client.connection?.stream
+  if (BOOTSTRAPPED.has(deployEnv) && !LOOPBACK.has(url.hostname) && !(socket?.encrypted && socket.authorized)) {
+    throw new DatabaseSafetyError('The database connection is not TLS with a verified certificate.')
+  }
 
   // Table names resolve when a statement is parsed, so the marker is read in a second statement only
   // once it is known to exist; if it vanishes in between, that query's error rejects the connection.

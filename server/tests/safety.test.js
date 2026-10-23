@@ -22,10 +22,11 @@ test('reset guard accepts only dev/test names and always refuses production', as
 
 // --- WP1: the per-connection guard (GUARD); the disposable-instance tests repeat the marker cases for real ---
 const URL_ = 'postgresql://sf_runtime:secret-pw@db.example:5432/neondb'
-function connection({ database = 'neondb', login = 'sf_runtime', markerTable = true, marker = null } = {}) {
+function connection({ database = 'neondb', login = 'sf_runtime', markerTable = true, marker = null, tls = { encrypted: true, authorized: true } } = {}) {
   const queries = []
   return {
     queries,
+    connection: { stream: tls },
     async query(sql) {
       queries.push(sql)
       if (sql.startsWith('SELECT current_database()')) return { rows: [{ database, login, has_marker_table: markerTable }] }
@@ -57,6 +58,25 @@ test('a missing or empty marker table means no marker; the marker must match DEP
   for (const env of ['production', 'test', 'development']) await assert.rejects(guard(connection({ marker: 'staging' }), env), new RegExp(`marked staging; DEPLOY_ENV is ${env}`))
   await assert.rejects(guard(connection({ marker: 'test' }), 'production'), /marked test/)
   await assert.rejects(guard(connection({ marker: 'production' }), 'staging'), /marked production/)
+})
+
+// R19 as found on Neon (2026-10-23): the client socket was TLS 1.3 with a verified certificate while the server's
+// pg_stat_ssl said false (its proxy terminates TLS), so the check reads this side of the connection.
+test('staging and production need verified TLS to a remote database, checked before any query; loopback and other environments are exempt', async () => {
+  const plain = { encrypted: false, authorized: false }
+  for (const env of ['staging', 'production']) {
+    for (const mode of ['ordinary', 'bootstrap']) {
+      for (const tls of [plain, { encrypted: true, authorized: false }, null]) {
+        const client = connection({ marker: mode === 'bootstrap' ? null : env, tls })
+        await assert.rejects(guard(client, env, mode), (error) => error instanceof DatabaseSafetyError && /not TLS with a verified certificate/.test(error.message) && !/secret-pw/.test(error.message))
+        assert.equal(client.queries.length, 0, 'refused before any statement')
+      }
+    }
+  }
+  const local = (env) => verifyConnection(connection({ marker: env, tls: plain }), { databaseUrl: 'postgresql://sf_runtime:pw@127.0.0.1:5432/neondb', deployEnv: env })
+  await local('staging')
+  await local('production')
+  for (const env of ['development', 'test']) await guard(connection({ tls: plain }), env)
 })
 
 test('bootstrap mode needs DEPLOY_ENV=staging or production and an unmarked database', async () => {

@@ -18,16 +18,13 @@ export function configuredTransport(config, { fetchImpl, logger } = {}) {
   return config.email.recipientAllowlist ? withRecipientAllowlist(resend, config.email.recipientAllowlist) : resend
 }
 
-const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
-
 /**
  * Staging and production refuse to serve unless their database role holds exactly the runtime privilege matrix and
- * settings (security sweep B3, WP1/WP4), over TLS whenever the database is not on this machine (R19).
+ * settings (security sweep B3, WP1/WP4). TLS to a remote database is checked on every connection (db/safety.js, R19).
  */
 async function assertRuntimeRole(pool, config) {
-  const { role, ssl } = (await pool.query('SELECT current_user AS role, (SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()) AS ssl')).rows[0]
+  const { role } = (await pool.query('SELECT current_user AS role')).rows[0]
   const differences = await verifyRuntimePrivileges(pool, { role })
-  if (!ssl && !LOOPBACK.has(new URL(config.databaseUrl).hostname)) differences.push('the database connection is not encrypted')
   if (differences.length) throw new DatabaseSafetyError(`The ${config.deployEnv} database role differs from the runtime privilege matrix:\n- ${differences.join('\n- ')}`)
 }
 
