@@ -191,5 +191,6 @@ test('the storefront reads backend content, keeps announcement independent of de
     freeDelivery: true,
     deliveryFeeInside: '3',
     deliveryFeeOutside: '5',
+    checkoutPaused: false,
   })
 })

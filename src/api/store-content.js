@@ -82,5 +82,6 @@ export function publicDeliverySettings(data) {
     freeDelivery: settings?.freeDelivery ?? false,
     deliveryFeeInside: centsToDollarInput(settings?.deliveryFeeInsideCents),
     deliveryFeeOutside: centsToDollarInput(settings?.deliveryFeeOutsideCents),
+    checkoutPaused: settings?.checkoutPaused === true,
   }
 }

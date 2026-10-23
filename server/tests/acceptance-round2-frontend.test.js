@@ -21,7 +21,10 @@ test('Admin account, password reset, and password visibility UI expose the secur
   assert.match(resets, /The passwords do not match/)
   assert.match(settings, /title="Account & Security"/)
   assert.match(settings, /Password changes are not made on this page/)
-  assert.doesNotMatch(settings, /label="(?:New |Current )?Password"/i)
+  // Password changes still go only through the reset flow; the one password field here is the WP2 step-up
+  // confirmation (security sweep R05) for account and new-order email changes.
+  assert.doesNotMatch(settings, /label="(?:New )?Password"/i)
+  assert.match(settings, /label="Current password"[\s\S]*autoComplete="current-password"/)
   assert.match(nav, /Account & Security/)
   assert.match(api, /\/admin\/account/)
   assert.match(api, /\/auth\/forgot-password/)

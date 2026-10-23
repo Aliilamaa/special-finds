@@ -11,3 +11,6 @@ export const requestPasswordReset = (email) =>
 
 export const resetPassword = (token, password) =>
   apiRequest('/auth/reset-password', { method: 'POST', body: { token, password }, authFailure: false })
+
+// The Overview's security card (security sweep B6.4).
+export const getSecuritySummary = ({ signal } = {}) => apiRequest('/admin/security', { signal })

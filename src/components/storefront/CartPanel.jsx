@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { usePublicProducts } from '../../api/products.js'
-import { useCart } from '../../cart/cart.js'
+import { lineMax, useCart } from '../../cart/cart.js'
 import { STOREFRONT_COPY } from '../../data/mock-store.js'
 import { kdRecommendations } from '../../utils/catalog.js'
 import { formatPrice } from '../../utils/money.js'
@@ -92,7 +92,7 @@ export function CartLine({ item, onRemove, disabled = false }) {
         <div className="cart-line__controls">
           <QuantityStepper
             value={item.quantity}
-            max={item.availableQuantity}
+            max={lineMax(item.availableQuantity)}
             onChange={(quantity) => cart.setQuantity(item, quantity)}
             label={`Quantity, ${describe(item)}`}
             disabled={disabled}

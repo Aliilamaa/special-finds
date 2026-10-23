@@ -517,6 +517,7 @@ function ProductEditor({ id }) {
   // An id, or a selector starting with "[" (a media card's menu button).
   const [focusId, setFocusId] = useState(null)
   const [confirming, setConfirming] = useState(false)
+  const [archiveOffer, setArchiveOffer] = useState(false)
   // A saved variant's stock as typed while it is not a valid stock yet, by row key; and the Stock field
   // being edited (one history entry per edit).
   const mediaPreviews = useRef(new Set())
@@ -737,9 +738,13 @@ function ProductEditor({ id }) {
       await deleteAdminProduct(product.id)
       navigate(backTo)
       showToast('Product deleted.')
-    } catch {
+    } catch (error) {
       setConfirming(false)
-      setServerErrors({ form: 'Product was not deleted. Nothing changed; try again.' })
+      // Archive-only once ever ordered (D26): offer the way out instead of an error.
+      if (error instanceof ApiError && error.code === 'product_ordered') {
+        if (lifecycle === 'archived') showToast('This product appears in orders, so it can’t be deleted. It stays archived.', 'error')
+        else setArchiveOffer(true)
+      } else setServerErrors({ form: 'Product was not deleted. Nothing changed; try again.' })
     } finally {
       setSaving(false)
     }
@@ -1617,10 +1622,20 @@ function ProductEditor({ id }) {
           onCancel={() => setConfirming(false)}
           onConfirm={remove}
           title={`Permanently delete ${productName(product)}?`}
-          message="Historical orders will remain unchanged."
+          message="Only a product that was never ordered can be deleted. Historical orders will remain unchanged."
           confirmLabel="Delete product"
           danger
           busy={saving}
+        />
+      )}
+      {product && (
+        <ConfirmDialog
+          open={archiveOffer}
+          onCancel={() => setArchiveOffer(false)}
+          onConfirm={() => { setArchiveOffer(false); moveStatus('archived') }}
+          title={`Archive ${productName(product)} instead?`}
+          message="This product appears in orders, so it can’t be deleted. Archiving hides it from the store and keeps its order history."
+          confirmLabel="Archive product"
         />
       )}
       <ConfirmDialog

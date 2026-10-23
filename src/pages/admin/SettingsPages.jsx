@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ApiError } from '../../api/client.js'
 import { getAdminAccount, putAdminAccount } from '../../api/auth.js'
+import { setCheckoutPaused } from '../../api/orders.js'
 import { useAuth } from '../../auth/auth-context.js'
 import {
   POLICIES,
@@ -10,10 +11,11 @@ import {
   postWebsiteContent,
   putStoreDetails,
 } from '../../api/store-content.js'
-import { Card, PageHeading } from '../../components/admin/AdminUI.jsx'
+import { Card, FormDialog, PageHeading } from '../../components/admin/AdminUI.jsx'
 import Badge from '../../components/common/Badge.jsx'
 import Button from '../../components/common/Button.jsx'
 import { Skeleton } from '../../components/common/Feedback.jsx'
+import { ConfirmDialog } from '../../components/common/Overlays.jsx'
 import { Input, Toggle } from '../../components/common/FormControls.jsx'
 import { formatDateTime } from '../../components/admin/admin-helpers.js'
 import { showToast } from '../../data/mock-store.js'
@@ -35,12 +37,77 @@ const optional = (label) => (
 
 const ADMIN_USERNAME = /^[A-Za-z0-9_-]{3,32}$/
 
+// The current-password refusals that belong in the step-up dialog itself; anything else is the page's to show.
+const isStepUpRefusal = (error) => error instanceof ApiError && (error.code === 'current_password_invalid' || error.status === 429)
+
+function stepUpMessage(error) {
+  if (error.status !== 429) return 'The current password is incorrect.'
+  const minutes = Math.ceil(Number(error.retryAfter) / 60)
+  return Number.isFinite(minutes) && minutes > 0
+    ? `Too many password attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`
+    : 'Too many password attempts. Try again later.'
+}
+
+/**
+ * Asks for the current password before a sensitive change is saved (security sweep R05). `onConfirm(password)`
+ * saves; it rethrows only a step-up refusal (wrong password, too many attempts), which stays in this dialog.
+ */
+function StepUpDialog({ open, title, description, submitLabel, onCancel, onConfirm }) {
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  // The typed password never outlives the dialog: cleared on cancel and on every outcome.
+  const clear = () => { setPassword(''); setError('') }
+
+  async function submit(event) {
+    event.preventDefault()
+    if (busy) return
+    if (!password) {
+      setError('Enter your current password.')
+      document.getElementById('step-up-password')?.focus()
+      return
+    }
+    setBusy(true)
+    try {
+      await onConfirm(password)
+      clear()
+    } catch (failure) {
+      if (!isStepUpRefusal(failure)) throw failure
+      setPassword('')
+      setError(stepUpMessage(failure))
+      document.getElementById('step-up-password')?.focus()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <FormDialog open={open} onClose={() => { clear(); onCancel() }} title={title} formId="step-up-form" submitLabel={submitLabel} firstField="step-up-password" busy={busy}>
+      <form id="step-up-form" className="admin-fields" onSubmit={submit} noValidate aria-busy={busy || undefined}>
+        <p className="admin-hint">{description}</p>
+        <Input
+          id="step-up-password"
+          label="Current password"
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          error={error}
+          disabled={busy}
+          onChange={(event) => { setPassword(event.target.value); setError('') }}
+          required
+        />
+      </form>
+    </FormDialog>
+  )
+}
+
 export function AccountSecurityPage() {
-  const { updateIdentity } = useAuth()
+  const { updateIdentity, signOutEverywhere } = useAuth()
   const [state, setState] = useState({ status: 'loading', admin: null })
   const [values, setValues] = useState({ username: '', email: '' })
   const [errors, setErrors] = useState({})
-  const [saving, setSaving] = useState(false)
+  const [confirming, setConfirming] = useState(false)
+  const [signingOut, setSigningOut] = useState({ open: false, busy: false })
 
   useEffect(() => {
     const controller = new AbortController()
@@ -51,24 +118,48 @@ export function AccountSecurityPage() {
     return () => controller.abort()
   }, [])
 
-  async function save(event) {
+  function save(event) {
     event.preventDefault()
     const found = {}
     if (!ADMIN_USERNAME.test(values.username.trim())) found.username = 'Use 3 to 32 letters, numbers, underscores, or hyphens.'
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email.trim())) found.email = 'Enter a valid email address.'
     setErrors(found)
     if (Object.keys(found).length) return document.getElementById(`account-${Object.keys(found)[0]}`)?.focus()
-    setSaving(true)
+    const { admin } = state
+    if (values.username.trim().toLowerCase() === admin.username && values.email.trim().toLowerCase() === admin.email.toLowerCase()) {
+      showToast('No changes to save.')
+      return
+    }
+    setConfirming(true)
+  }
+
+  async function confirmSave(currentPassword) {
     try {
-      const admin = await putAdminAccount({ username: values.username.trim(), email: values.email.trim() })
+      const admin = await putAdminAccount({ username: values.username.trim(), email: values.email.trim(), currentPassword })
+      setConfirming(false)
       setState({ status: 'ready', admin })
       setValues({ username: admin.username, email: admin.email })
       updateIdentity(admin)
-      showToast('Account details saved.')
+      showToast('Account details saved. Other devices were signed out.')
     } catch (error) {
-      if (error instanceof ApiError && error.fields) setErrors(error.fields)
-      else setErrors({ form: 'Account details could not be saved. Try again.' })
-    } finally { setSaving(false) }
+      if (isStepUpRefusal(error)) throw error
+      setConfirming(false)
+      if (error instanceof ApiError && error.fields) {
+        setErrors(error.fields)
+        const first = Object.keys(error.fields)[0]
+        document.getElementById(`account-${first}`)?.focus()
+      } else setErrors({ form: error instanceof ApiError ? error.message : 'Account details could not be saved. Try again.' })
+    }
+  }
+
+  async function signOutAll() {
+    setSigningOut({ open: true, busy: true })
+    try {
+      await signOutEverywhere() // the session ends with it; the login page takes over
+    } catch {
+      setSigningOut({ open: false, busy: false })
+      showToast('Could not sign out of every device. Try again.', 'error')
+    }
   }
 
   if (state.status === 'loading') return <SettingsSkeleton page="Account & Security" description="Manage the one Admin account." />
@@ -76,21 +167,44 @@ export function AccountSecurityPage() {
   return <div className="admin-page admin-page--narrow">
     <PageHeading title="Account & Security" description="Manage the username and email for this Admin account." />
     <Card className="admin-settings">
-      <form className="admin-settings__form" onSubmit={save} noValidate aria-busy={saving || undefined}>
+      <form className="admin-settings__form" onSubmit={save} noValidate aria-busy={confirming || undefined}>
         <fieldset className="admin-settings__group">
           <legend>Account details</legend>
           <Input id="account-username" label="Username" value={values.username} maxLength={32} autoComplete="username" error={errors.username} onChange={(event) => { setValues({ ...values, username: event.target.value }); setErrors({}) }} required />
-          <Input id="account-email" label="Admin email" type="email" value={values.email} maxLength={254} autoComplete="email" error={errors.email} onChange={(event) => { setValues({ ...values, email: event.target.value }); setErrors({}) }} required />
+          <Input id="account-email" label="Admin email" type="email" value={values.email} maxLength={254} autoComplete="email" error={errors.email} helperText="Saving a change asks for your current password, signs out your other devices and notifies the previous email." onChange={(event) => { setValues({ ...values, email: event.target.value }); setErrors({}) }} required />
         </fieldset>
         {errors.form && <p className="field__message field__message--error" role="alert">{errors.form}</p>}
-        <div className="admin-settings__actions"><Button type="submit" loading={saving} loadingText="Saving…">Save Changes</Button></div>
+        <div className="admin-settings__actions"><Button type="submit">Save Changes</Button></div>
       </form>
       <section className="admin-security-note" aria-labelledby="admin-password-title">
         <h2 className="type-title" id="admin-password-title">Password security</h2>
         <p>Password changes are not made on this page. Use the secure email reset flow; each link expires and works once.</p>
         <Link to="/admin/forgot-password">Reset password by email</Link>
       </section>
+      <section className="admin-security-note" aria-labelledby="admin-sessions-title">
+        <h2 className="type-title" id="admin-sessions-title">Signed-in devices</h2>
+        <p>If a phone or computer was lost, or you signed in somewhere you no longer use, sign out everywhere. Every device, this one included, will need to sign in again.</p>
+        <Button variant="secondary" className="admin-security-note__action" onClick={() => setSigningOut({ open: true, busy: false })}>Sign out of all devices</Button>
+      </section>
     </Card>
+    <StepUpDialog
+      open={confirming}
+      title="Confirm account changes"
+      description="Enter your current password to change the username or Admin email."
+      submitLabel="Save Changes"
+      onCancel={() => setConfirming(false)}
+      onConfirm={confirmSave}
+    />
+    <ConfirmDialog
+      open={signingOut.open}
+      title="Sign out of all devices?"
+      message="Every device signed in to this Admin, this one included, will need to sign in again."
+      confirmLabel="Sign out everywhere"
+      danger
+      busy={signingOut.busy}
+      onCancel={() => setSigningOut({ open: false, busy: false })}
+      onConfirm={signOutAll}
+    />
   </div>
 }
 
@@ -273,6 +387,9 @@ function StoreDetailsForm({ initial }) {
   const form = useSettingsForm(storeDetailsFormValues(initial), storeErrors)
   const { values, errors } = form
   const [saving, setSaving] = useState(false)
+  // The saved new-order email: changing it needs the current password (security sweep R05).
+  const [savedOrderEmail, setSavedOrderEmail] = useState(initial.orderNotificationEmail ?? null)
+  const [stepUp, setStepUp] = useState(null)
   const field = (key, id) => ({
     id,
     value: values[key],
@@ -286,22 +403,32 @@ function StoreDetailsForm({ initial }) {
     if (cents != null) form.set(key, centsToDollarInput(cents))
   }
 
-  async function save(event) {
+  function save(event) {
     event.preventDefault()
     if (saving) return
     if (!form.validate()) return
+    const payload = storeDetailsPayload(values)
+    if (payload.orderNotificationEmail !== savedOrderEmail) setStepUp(payload)
+    else void persist(payload)
+  }
+
+  async function persist(payload, currentPassword) {
     setSaving(true)
     try {
-      const saved = await putStoreDetails(storeDetailsPayload(values))
+      const saved = await putStoreDetails(currentPassword ? { ...payload, currentPassword } : payload)
+      setStepUp(null)
+      setSavedOrderEmail(saved.orderNotificationEmail ?? null)
       form.accept(storeDetailsFormValues(saved))
-      showToast('Store details saved.')
+      showToast(currentPassword ? 'Store details saved. Other devices were signed out.' : 'Store details saved.')
     } catch (error) {
+      if (currentPassword && isStepUpRefusal(error)) throw error
+      setStepUp(null)
       if (error instanceof ApiError && error.fields) {
         form.applyErrors(Object.fromEntries(
           Object.entries(error.fields).map(([key, message]) => [STORE_SERVER_FIELDS[key] ?? key, message]),
         ))
       }
-      showToast('Store details could not be saved.', 'error')
+      showToast(error instanceof ApiError && error.status === 409 ? error.message : 'Store details could not be saved.', 'error')
     } finally {
       setSaving(false)
     }
@@ -349,7 +476,7 @@ function StoreDetailsForm({ initial }) {
               {...field('orderEmail', 'store-order-email')}
               label="New-order notification email"
               type="email"
-              helperText="Receives an email for every new order, beside the bell in Admin."
+              helperText="Receives an email for every new order, beside the bell in Admin. Changing it asks for your current password and notifies the previous address."
               required
             />
           </fieldset>
@@ -391,11 +518,73 @@ function StoreDetailsForm({ initial }) {
           </fieldset>
 
           <div className="admin-settings__actions">
-            <Button type="submit" loading={saving} loadingText="Saving…">Save Changes</Button>
+            <Button type="submit" loading={saving && !stepUp} loadingText="Saving…">Save Changes</Button>
           </div>
         </form>
       </Card>
+      <StepUpDialog
+        open={Boolean(stepUp)}
+        title="Confirm the new-order email"
+        description="Enter your current password to change where new orders are announced. Your other devices will be signed out."
+        submitLabel="Save Changes"
+        onCancel={() => setStepUp(null)}
+        onConfirm={(currentPassword) => persist(stepUp, currentPassword)}
+      />
+      <CheckoutCard initialPaused={initial.checkoutPaused === true} />
     </div>
+  )
+}
+
+/** The checkout kill switch (security sweep B5.1): takes effect at once, apart from Save Changes. */
+function CheckoutCard({ initialPaused }) {
+  const [paused, setPaused] = useState(initialPaused)
+  const [asking, setAsking] = useState(false)
+  const [busy, setBusy] = useState(false)
+
+  async function change(next) {
+    setBusy(true)
+    try {
+      setPaused((await setCheckoutPaused(next)).paused)
+      showToast(next ? 'Checkout paused.' : 'Checkout resumed.')
+    } catch (error) {
+      showToast(error instanceof ApiError ? error.message : 'Checkout could not be changed. Try again.', 'error')
+    } finally {
+      setAsking(false)
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Card className="admin-settings">
+      <section className="admin-settings__group" aria-labelledby="store-checkout-title">
+        <h2 className="type-title" id="store-checkout-title">Checkout</h2>
+        <p className="admin-hint" role="status">
+          {paused
+            ? 'Paused: shoppers can browse and keep their cart, but no new orders can be placed. Orders already placed are unaffected.'
+            : 'Open: shoppers can place orders. Pause it during an attack or an emergency; it takes effect at once.'}
+        </p>
+        <div className="admin-settings__actions">
+          <Button
+            variant={paused ? 'primary' : 'secondary'}
+            loading={busy && !asking}
+            loadingText="Resuming…"
+            onClick={() => (paused ? change(false) : setAsking(true))}
+          >
+            {paused ? 'Resume checkout' : 'Pause checkout'}
+          </Button>
+        </div>
+      </section>
+      <ConfirmDialog
+        open={asking}
+        onCancel={() => setAsking(false)}
+        onConfirm={() => change(true)}
+        busy={busy}
+        title="Pause checkout?"
+        message="No new orders can be placed until you resume it. Orders already placed are unaffected."
+        confirmLabel="Pause checkout"
+        danger
+      />
+    </Card>
   )
 }
 

@@ -104,7 +104,10 @@ test('Admin Product pages are API-backed; the mock seed remains only for Admin m
   assert.match(editor, /deleteAdminProduct/)
   // Order history no longer blocks Delete: one destructive confirmation, no blocking modal.
   assert.match(editor, /onSelect: \(\) => setConfirming\(true\)/)
-  assert.match(editor, /message="Historical orders will remain unchanged\."/)
+  assert.match(editor, /message="Only a product that was never ordered can be deleted\. Historical orders will remain unchanged\."/)
+  // Archive-only once ordered (D26): a refused delete offers Archive.
+  assert.match(editor, /error\.code === 'product_ordered'[\s\S]*setArchiveOffer\(true\)/)
+  assert.match(editor, /confirmLabel="Archive product"/)
   assert.doesNotMatch(editor, /deleteBlocked|hasOrderHistory|product_has_orders|Archive it instead/)
   // A configurable product (live options) has no Product SKU field, check or payload value; variants own theirs.
   assert.match(editor, /const configurable = liveGroups\(form\.groups\)\.length > 0/)

@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { getInventory, getInventorySummary } from '../../api/inventory.js'
 import { getOverview } from '../../api/orders.js'
+import { getSecuritySummary } from '../../api/auth.js'
 import { useAuth } from '../../auth/auth-context.js'
 import { BarChart, Card, Donut, StatCard, StatusBadge, Thumb, Trend } from '../../components/admin/AdminUI.jsx'
-import { STATUS } from '../../components/admin/admin-helpers.js'
+import { formatDateTime, STATUS } from '../../components/admin/admin-helpers.js'
+import Badge from '../../components/common/Badge.jsx'
 import { productName } from '../../data/mock-store.js'
 import { formatPrice } from '../../utils/money.js'
 import OrdersTable from '../../components/admin/OrdersTable.jsx'
@@ -21,6 +23,101 @@ function useInventoryOverview() {
     return () => controller.abort()
   }, [])
   return state
+}
+
+// Plain words for the security events the Admin may see (server/security/events.js).
+const EVENT_LABELS = {
+  admin_login: { success: 'Signed in', failure: 'Failed sign-in' },
+  admin_login_rate_limited: 'Sign-in attempts limited',
+  admin_logout: 'Signed out',
+  admin_logout_all: 'Signed out of all devices',
+  password_reset_requested: 'Password reset requested',
+  password_reset_rate_limited: 'Password reset attempts limited',
+  password_reset_completed: 'Password reset completed',
+  password_reset_rejected: 'Invalid or used reset link',
+  step_up_failed: 'Wrong current password',
+  step_up_rate_limited: 'Password confirmations limited',
+  admin_account_changed: 'Account details changed',
+  notification_email_changed: 'New-order email changed',
+  store_details_changed: 'Store details saved',
+  security_notice_failed: 'Security email not delivered',
+  security_alert_failed_sign_ins: 'Alert sent: repeated failed sign-ins',
+  checkout_rate_limited: 'Checkout attempts limited',
+  order_limit_reached: 'Daily order limit reached',
+  checkout_paused_changed: 'Checkout paused or resumed',
+  order_spam_cancelled: 'Order cancelled as spam',
+  email_budget_held: 'Customer email held by the daily limit',
+  email_delivery_failed: 'Order email failed',
+  email_delivery_expired: 'Order email expired unsent',
+  email_delivery_delayed: 'Order email delayed over an hour',
+  email_held: 'Order email held',
+  email_released: 'Order email released',
+  email_cancelled: 'Order email cancelled',
+  security_alert_checkout_limits: 'Alert sent: checkout limits',
+  security_alert_email_delivery: 'Alert sent: email delivery',
+}
+const eventLabel = ({ event, outcome }) => {
+  const label = EVENT_LABELS[event]
+  return typeof label === 'object' ? label[outcome] ?? event : label ?? event
+}
+
+/**
+ * Security (security sweep B6.4): each in-app signal against its threshold, then the latest events. A signal at or
+ * past its threshold is the cue for the steps in the alert email.
+ */
+function SecurityCard() {
+  const [state, setState] = useState({ status: 'loading', summary: null })
+  useEffect(() => {
+    const controller = new AbortController()
+    getSecuritySummary({ signal: controller.signal }).then(
+      (summary) => setState({ status: 'ready', summary }),
+      () => !controller.signal.aborted && setState({ status: 'error', summary: null }),
+    )
+    return () => controller.abort()
+  }, [])
+  const { summary } = state
+  return (
+    <Card title="Security" action={<p className="admin-card__note">Sign-ins, checkout limits and order email</p>}>
+      {state.status === 'error' ? (
+        <p role="alert">Security events couldn’t be loaded.</p>
+      ) : !summary ? (
+        <p className="text-muted" role="status">Loading security events…</p>
+      ) : (
+        <>
+          <ul className="ov-list">
+            {summary.signals.map((signal) => {
+              const raised = signal.count >= signal.threshold
+              return (
+                <li className="ov-list__item" key={signal.key}>
+                  <span className="ov-list__text">
+                    <span className="ov-list__name">{signal.label}</span>
+                    <span className="text-muted">
+                      {signal.count} in the last {signal.windowMinutes === 60 ? 'hour' : `${signal.windowMinutes} minutes`} · alert at {signal.threshold}
+                    </span>
+                  </span>
+                  <Badge tone={raised ? 'error' : 'success'}>{raised ? 'Review now' : 'Normal'}</Badge>
+                </li>
+              )
+            })}
+          </ul>
+          {summary.recent.length === 0 ? (
+            <p className="text-muted">No security events yet.</p>
+          ) : (
+            <ol className="ov-list" aria-label="Latest security events">
+              {summary.recent.slice(0, 6).map((event) => (
+                <li className="ov-list__item" key={event.id}>
+                  <span className="ov-list__text">
+                    <span className="ov-list__name">{eventLabel(event)}</span>
+                    <span className="text-muted">{formatDateTime(event.occurredAt)}{event.ipPrefix ? ` · ${event.ipPrefix}` : ''}</span>
+                  </span>
+                </li>
+              ))}
+            </ol>
+          )}
+        </>
+      )}
+    </Card>
+  )
 }
 
 function OverviewPage() {
@@ -160,6 +257,8 @@ function OverviewPage() {
               </ul>
             )}
           </Card>
+
+          <SecurityCard />
 
           {/* Informational: units from the order lines of the last 30 days
               (cancelled orders and failed deliveries left out), most first. Not links. */}

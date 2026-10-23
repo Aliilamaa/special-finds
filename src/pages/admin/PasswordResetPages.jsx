@@ -65,7 +65,7 @@ export function ResetPasswordPage() {
     if (values.password !== values.confirm) return setError('The passwords do not match.')
     setBusy(true); setError('')
     try { await resetPassword(token, values.password); setDone(true) }
-    catch (cause) { setError(cause instanceof ApiError && [400, 422].includes(cause.status) ? 'This reset link is invalid, expired, or already used.' : 'Password could not be reset. Please try again.') }
+    catch (cause) { setError(cause instanceof ApiError && [400, 422].includes(cause.status) ? 'This reset link is invalid, expired, or already used.' : cause instanceof ApiError && cause.status === 429 ? 'Too many attempts. Please wait a few minutes and try again.' : 'Password could not be reset. Please try again.') }
     finally { setBusy(false) }
   }
 

@@ -127,8 +127,8 @@ test('option selection: disabled until purchasable, screen-reader hint only, no 
 
 test('quantity and cart steppers cap at the latest known available quantity and mark their limits', () => {
   assert.match(files.pdp, /max=\{Math\.max\(purchase\.ceiling, 1\)\}/)
-  assert.match(files.purchase, /variant\.availableQuantity - inCart/)
-  assert.match(files.cartPanel, /max=\{item\.availableQuantity\}/)
+  assert.match(files.purchase, /lineMax\(variant\.availableQuantity\) - inCart/)
+  assert.match(files.cartPanel, /max=\{lineMax\(item\.availableQuantity\)\}/)
   assert.match(files.stepper, /aria-disabled=\{atMin\}[\s\S]*aria-disabled=\{atMax\}/)
   assert.match(files.stepper, /aria-label=\{`Decrease \$\{/)
 })

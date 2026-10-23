@@ -349,7 +349,7 @@ test('storefront Product UI reads only the public API: no mock catalogue, no cli
   assert.match(files.pdp, /product\.stockState === 'low_stock'/)
   assert.match(files.pdp, /variantImageIndex\(product, purchase\.variant\)/)
   assert.match(files.purchase, /const canAdd = variant\?\.availableQuantity > 0/)
-  assert.match(files.purchase, /variant\.availableQuantity - inCart/)
+  assert.match(files.purchase, /lineMax\(variant\.availableQuantity\) - inCart/)
   assert.doesNotMatch(`${files.purchase}\n${files.options}`, /\(required\)|is-missing|attempted|focus\(\)/)
   assert.match(files.options, /value=\{value\.id\}/)
   assert.match(files.options, /onSelect\(option\.id, value\.id\)/)

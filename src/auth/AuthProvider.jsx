@@ -74,6 +74,13 @@ export function AuthProvider({ children }) {
         setStatus('unauthenticated')
       }
     },
+    // Ends every session of this Admin, this one included (B2.1 logout-all); a failure stays with the caller.
+    async signOutEverywhere() {
+      await apiRequest('/auth/logout-all', { method: 'POST', body: {}, authFailure: false })
+      setAdmin(null)
+      setNotice('You were signed out on every device.')
+      setStatus('unauthenticated')
+    },
     updateIdentity(identity) {
       setAdmin(identity)
     },

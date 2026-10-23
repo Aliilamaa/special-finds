@@ -1,5 +1,6 @@
 import { useId, useState } from 'react'
-import { useCart } from './cart.js'
+import { ORDER_LINE_QUANTITY_MAX, ORDER_LINES_MAX } from '../../shared/limits.js'
+import { cartFull, lineMax, useCart } from './cart.js'
 import {
   findVariant,
   initialSelection,
@@ -35,7 +36,7 @@ export function useVariantPurchase(product) {
   const inCart = variant ? cart.quantityInCart(product.id, variant.id) : 0
   // What can still be added: of the chosen variant, or before one is chosen,
   // the largest available quantity of any variant.
-  const ceiling = variant ? variant.availableQuantity - inCart : maxVariantStock(product)
+  const ceiling = variant ? lineMax(variant.availableQuantity) - inCart : lineMax(maxVariantStock(product))
   const hint = missing.length > 0
     ? `Choose a ${joinNames(missing.map((option) => option.name.toLowerCase()))}.`
     : canAdd ? '' : 'This combination is unavailable.'
@@ -50,7 +51,13 @@ export function useVariantPurchase(product) {
     // Unreachable through the disabled button; still never adds what cannot be sold.
     if (!canAdd) return false
     if (ceiling <= 0) {
-      setMessage('All available stock of this option is already in your cart.')
+      setMessage(inCart >= ORDER_LINE_QUANTITY_MAX
+        ? `You can order up to ${ORDER_LINE_QUANTITY_MAX} of each item.`
+        : 'All available stock of this option is already in your cart.')
+      return false
+    }
+    if (!inCart && cartFull(cart.items)) {
+      setMessage(`Your cart can hold up to ${ORDER_LINES_MAX} different items.`)
       return false
     }
     cart.add(product, variant, quantity)

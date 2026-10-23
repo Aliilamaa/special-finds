@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import { ORDER_LINE_QUANTITY_MAX, ORDER_LINES_MAX } from '../../shared/limits.js'
 
 // Storefront cart: browser-only (this tab's sessionStorage), no reservations.
 // A line is one sellable variant: its real catalogue identity (productId +
@@ -23,8 +24,12 @@ export function sessionStore() {
 export const lineIdOf = (productId, variantId) => `${productId}::${variantId}`
 
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max)
-/** Any requested quantity as a whole number from 1 to the latest known available quantity. */
-const quantityWithin = (value, available) => clamp(Number.isSafeInteger(value) ? value : 1, 1, available)
+/** The most of one line an Order may hold: the latest known available quantity, at most ORDER_LINE_QUANTITY_MAX. */
+export const lineMax = (available) => Math.min(available, ORDER_LINE_QUANTITY_MAX)
+/** Any requested quantity as a whole number from 1 to lineMax. */
+const quantityWithin = (value, available) => clamp(Number.isSafeInteger(value) ? value : 1, 1, lineMax(available))
+/** True when the cart holds as many different items as one Order may (checkout refuses more). */
+export const cartFull = (lines) => lines.length >= ORDER_LINES_MAX
 
 /**
  * The line for `variant` of `product` (a product page DTO): ids, plus what
@@ -62,6 +67,7 @@ export function cartReducer(lines, action) {
             : item,
         )
       }
+      if (cartFull(lines)) return lines
       return [...lines, { id, ...line, quantity: quantityWithin(action.quantity, line.availableQuantity) }]
     }
     case 'setQuantity':
@@ -123,7 +129,7 @@ function storedLine(entry) {
     image: image && { src: image.src, alt: image.alt },
     price: { regularCents: price.regularCents, currentCents: price.currentCents },
     availableQuantity,
-    quantity: clamp(quantity, 1, availableQuantity),
+    quantity: clamp(quantity, 1, lineMax(availableQuantity)),
   }
 }
 

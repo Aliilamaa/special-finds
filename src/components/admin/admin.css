@@ -395,6 +395,18 @@
   text-align: end;
 }
 
+/* Bulk cancel as spam: a checkbox on each Pending Order. */
+.admin-table .is-select {
+  width: 1%;
+}
+
+.admin-table .is-select input {
+  width: 1.125rem;
+  height: 1.125rem;
+  accent-color: var(--color-primary-control);
+  cursor: pointer;
+}
+
 .admin-table__empty {
   height: auto;
   color: var(--color-muted);
@@ -1410,6 +1422,7 @@
 
 .admin-security-note p { margin: 0; color: var(--color-muted); }
 .admin-security-note a { justify-self: start; font-weight: var(--font-weight-semibold); }
+.admin-security-note__action { justify-self: start; }
 
 /* Policies: the list (a vertical tab list) beside the chosen policy's draft. */
 .admin-policies {

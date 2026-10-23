@@ -28,6 +28,9 @@ export const STATUS = {
   processing: { label: 'Sending', tone: 'info' },
   sent: { label: 'Sent', tone: 'success' },
   failed: { label: 'Failed', tone: 'error' },
+  // Held by the daily budget or the operator; expired unsent after 24 hours (security sweep B5.3).
+  held: { label: 'Held', tone: 'warning' },
+  expired: { label: 'Expired', tone: 'neutral' },
   // Money, read from the order's status (never an order status of its own): out for delivery is paid,
   // a failed delivery reverses it.
   paid: { label: 'Paid', tone: 'success' },

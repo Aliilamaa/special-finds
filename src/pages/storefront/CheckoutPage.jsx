@@ -28,6 +28,7 @@ import './checkout.css'
 const EMPTY = { name: '', country: DEFAULT_PHONE_COUNTRY, phone: '', email: '', area: '', zone: '', address: '', building: '', notes: '' }
 // Checked fields in form order: after a failed submit the first error takes focus.
 const CHECKED = ['name', 'phone', 'email', 'area', 'zone', 'address']
+const CHECKOUT_PAUSED = 'Checkout is paused right now. Your cart is saved—please try again later.'
 const fieldId = (name) => `checkout-${name}`
 const optional = (label) => (
   <>
@@ -118,6 +119,10 @@ export function CheckoutPage() {
         setSubmitError('Stock changed for an item in your cart. Review its quantity, then try again.')
         return
       }
+      if (publicDeliverySettings(storefront).checkoutPaused) {
+        setSubmitError(CHECKOUT_PAUSED)
+        return
+      }
       const currentTotals = orderTotals(items, deliveryFeeCents(publicDeliverySettings(storefront), trimmed.zone))
       if (currentTotals.deliveryFeeCents == null) {
         setErrors((current) => ({ ...current, zone: 'Delivery is not available for this zone yet.' }))
@@ -144,6 +149,10 @@ export function CheckoutPage() {
       } else if (error instanceof ApiError && error.code === 'checkout_already_processed') {
         // An earlier attempt went through (its answer was lost) and the form changed since.
         setSubmitError('This Order was already placed. Check your email for its confirmation and tracking ID before ordering again.')
+      } else if (error instanceof ApiError && ['checkout_paused', 'checkout_rate_limited', 'order_limit_reached'].includes(error.code)) {
+        // Abuse limits and the kill switch (security sweep WP3): the server's own wording; the cart is kept.
+        if (error.code === 'checkout_paused') await loadPublicStorefront({ force: true }).catch(() => {})
+        setSubmitError(error.message)
       } else if (error instanceof ApiError && ['quote_changed', 'delivery_unavailable'].includes(error.code)) {
         await Promise.allSettled([cart.refresh(), loadPublicStorefront({ force: true })])
         setSubmitError('A price or delivery detail changed. Review your Order total, then try again.')
@@ -285,7 +294,8 @@ export function CheckoutPage() {
           </section>
 
           {submitError && <p className="field__message field__message--error checkout__error" role="alert">{submitError}</p>}
-          <Button type="submit" form="checkout-form" className="checkout__place" loading={pending} loadingText="Placing Order…">
+          {!submitError && settings.checkoutPaused && <p className="field__message field__message--error checkout__error" role="status">{CHECKOUT_PAUSED}</p>}
+          <Button type="submit" form="checkout-form" className="checkout__place" loading={pending} loadingText="Placing Order…" disabled={settings.checkoutPaused}>
             Place Order
           </Button>
         </aside>
