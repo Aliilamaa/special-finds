@@ -461,7 +461,8 @@ test('the realtime scope is one event and one Admin owner; no storefront or extr
   const hits = []
   for (const root of roots) {
     for (const file of await readdir(new URL(`../../${root}`, import.meta.url), { recursive: true })) {
-      if (!/\.(jsx?|mjs)$/.test(file) || /tests[\\/]/.test(file)) continue
+      // Tests and drills are verification clients, not product realtime.
+      if (!/\.(jsx?|mjs)$/.test(file) || /(?:tests|drills)[\\/]/.test(file)) continue
       const text = await source(`${root}${file}`)
       if (/new WebSocket|WebSocketServer|notification\.new_order|publishNewOrderNotification/.test(text)) hits.push(`${root}${file}`.replaceAll('\\', '/'))
       assert.doesNotMatch(text, /'(?:stock|order|revenue|email|payment|product|transaction)\.(?:updated|changed|sent|failed)'/, file)

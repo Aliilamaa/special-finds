@@ -30,6 +30,21 @@ import { createWebsiteContentService } from './services/websiteContentService.js
 import { createLocalMediaStorage } from './storage/localMediaStorage.js'
 import { createR2Client, createR2MediaStorage } from './storage/r2MediaStorage.js'
 
+const MAINTENANCE_MESSAGE = 'Special Finds is briefly unavailable for maintenance. Please try again soon.'
+
+/**
+ * The fenced app (MAINTENANCE_MODE=on): no database, no email, no realtime. The liveness probe answers and says it is
+ * fenced (so an operator can tell this instance from an older one); every other request gets an uncached 503.
+ */
+export function createMaintenanceApp() {
+  const app = express()
+  app.disable('x-powered-by')
+  app.use(requestId)
+  app.get(`${API_PREFIX}/health/live`, (_req, res) => res.set('Cache-Control', 'no-store').json({ status: 'ok', maintenance: true }))
+  app.use((_req, res) => res.status(503).set({ 'Cache-Control': 'no-store', 'Retry-After': '300' }).json({ error: { code: 'maintenance', message: MAINTENANCE_MESSAGE } }))
+  return app
+}
+
 export function configuredMediaStorage(config) {
   if (!config.mediaStorage || config.mediaStorage === 'local') return createLocalMediaStorage(config.mediaDir ?? 'server/uploads')
   if (config.mediaStorage === 'r2') {

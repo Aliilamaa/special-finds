@@ -30,6 +30,8 @@ export const SECURITY_EVENTS = Object.freeze({
   emailHeld: 'email_held',
   emailReleased: 'email_released',
   emailCancelled: 'email_cancelled',
+  // WP7: the post-restore quarantine ran (sessions and reset links deleted, outbox held, checkout paused).
+  databaseRestored: 'database_restored',
 })
 const OUTCOMES = new Set(['success', 'failure', 'refused', 'info'])
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

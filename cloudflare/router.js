@@ -39,7 +39,7 @@ const REQUIRED_CONTAINER_BINDINGS = [
 export function containerEnvironment(env) {
   const present = (name) => typeof env[name] === 'string' && env[name].trim() !== ''
   const required = [...REQUIRED_CONTAINER_BINDINGS, ...(env.DEPLOY_ENV === 'staging' ? ['DATABASE_ALLOWED_HOSTS'] : [])]
-  const optional = ['EMAIL_RECIPIENT_ALLOWLIST', ...(env.EMAIL_DELIVERY === 'resend' ? ['RESEND_API_KEY', 'RESEND_FROM_EMAIL', 'RESEND_FROM_NAME'] : [])]
+  const optional = ['MAINTENANCE_MODE', 'EMAIL_RECIPIENT_ALLOWLIST', ...(env.EMAIL_DELIVERY === 'resend' ? ['RESEND_API_KEY', 'RESEND_FROM_EMAIL', 'RESEND_FROM_NAME'] : [])]
   const missing = required.find((name) => !present(name))
   if (missing) throw new Error(`Missing Container runtime binding: ${missing}.`)
   return Object.fromEntries([...required, ...optional.filter(present)].map((name) => [name, env[name]]).concat([['PORT', '3000']]))
@@ -54,9 +54,19 @@ const notFound = () => new Response('Not found', {
 // (app routes and slugs never contain a dot).
 const isStaticPath = (pathname) => isPath(pathname, '/assets') || /\.[A-Za-z0-9]+$/.test(pathname.slice(pathname.lastIndexOf('/') + 1))
 
-export async function routeRequest(request, { assets, backend }) {
+const maintenance = () => new Response(JSON.stringify({ error: { code: 'maintenance', message: 'Special Finds is briefly unavailable for maintenance. Please try again soon.' } }), {
+  status: 503,
+  headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8', 'Retry-After': '300', 'X-Content-Type-Options': 'nosniff' },
+})
+
+export async function routeRequest(request, { assets, backend, fenced = false }) {
   const { pathname } = new URL(request.url)
-  if (isPath(pathname, API_PREFIX)) return backend.fetch(containerRequest(request))
+  if (isPath(pathname, API_PREFIX)) {
+    // The restore fence (MAINTENANCE_MODE=on): no API request or WebSocket reaches the Container except the liveness
+    // probe, through which the Container itself reports that it is fenced.
+    if (fenced && pathname !== '/api/v1/health/live') return maintenance()
+    return backend.fetch(containerRequest(request))
+  }
   if (isPath(pathname, LOCAL_MEDIA_PREFIX)) return notFound()
   // Assets use not_found_handling "none", so an existing file is served before the Worker runs and
   // only a miss arrives here. A missing static file is a plain uncached 404: an SPA fallback there
@@ -81,10 +91,11 @@ export async function routeDeployment(request, env, adapters, { keys } = {}) {
   if (!DEPLOY_ENVIRONMENTS.includes(env.DEPLOY_ENV)) return refuse(503)
   const { pathname } = new URL(request.url)
   if (isApiPath(pathname) && !CANONICAL_API_PATH.test(pathname)) return notFound()
+  const fenced = env.MAINTENANCE_MODE === 'on'
   if (env.DEPLOY_ENV === 'staging' || (env.DEPLOY_ENV === 'production' && isAdminSurface(pathname))) {
     const gated = await accessGate(request, env, { keys })
     if (gated instanceof Response) return gated
-    return routeRequest(gated, adapters)
+    return routeRequest(gated, { ...adapters, fenced })
   }
-  return routeRequest(request, adapters)
+  return routeRequest(request, { ...adapters, fenced })
 }

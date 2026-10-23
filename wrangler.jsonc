@@ -67,6 +67,7 @@
     "EMAIL_DELIVERY": "resend",
     "RESEND_FROM_EMAIL": "orders@specialfindslb.com",
     "RESEND_FROM_NAME": "Special Finds",
+    "MAINTENANCE_MODE": "off",
     "ACCESS_TEAM_DOMAIN": "",
     "ACCESS_AUD": ""
   },
@@ -130,6 +131,7 @@
         "R2_BUCKET_NAME": "special-finds-media-staging",
         "R2_PUBLIC_BASE_URL": "https://media.staging.special-finds.invalid",
         "EMAIL_DELIVERY": "sink",
+        "MAINTENANCE_MODE": "off",
         "ACCESS_TEAM_DOMAIN": "",
         "ACCESS_AUD": "",
         "DATABASE_ALLOWED_HOSTS": ""

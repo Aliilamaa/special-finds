@@ -285,6 +285,7 @@ test('Wrangler staging has no public URL, runs the Worker first on every path, s
     R2_BUCKET_NAME: 'special-finds-media-staging',
     R2_PUBLIC_BASE_URL: 'https://media.staging.special-finds.invalid',
     EMAIL_DELIVERY: 'sink',
+    MAINTENANCE_MODE: 'off',
     ACCESS_TEAM_DOMAIN: '',
     ACCESS_AUD: '',
     DATABASE_ALLOWED_HOSTS: '',
@@ -464,6 +465,28 @@ test('production: the public storefront needs no Access; an unknown deployment s
     const response = await routeDeployment(new Request('https://specialfindslb.com/'), { DEPLOY_ENV }, adapter)
     assert.deepEqual([response.status, adapter.calls.assets.length + adapter.calls.backend.length], [503, 0], String(DEPLOY_ENV))
   }
+})
+
+test('the restore fence: MAINTENANCE_MODE=on keeps every API request and upgrade away from the Container, except the liveness probe', async () => {
+  // Admin paths (realtime included) pass the Access gate first in production; the fence then applies the same way.
+  for (const path of ['/api/v1/storefront/products', '/api/v1/storefront/orders', '/api/v1/health', '/api/v1/admin/realtime', '/api/v1/admin/orders']) {
+    const adapter = adapters()
+    const request = new Request(`https://specialfindslb.com${path}`, { headers: path.endsWith('realtime') ? { Upgrade: 'websocket' } : {} })
+    const response = path.startsWith('/api/v1/admin') ? await routeRequest(request, { ...adapter, fenced: true }) : await routeDeployment(request, { DEPLOY_ENV: 'production', MAINTENANCE_MODE: 'on' }, adapter)
+    assert.equal(response.status, 503, path)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    assert.equal((await response.json()).error.code, 'maintenance')
+    assert.equal(adapter.calls.backend.length, 0, `${path} never reaches the Container`)
+  }
+  const probe = adapters()
+  assert.equal((await routeDeployment(new Request('https://specialfindslb.com/api/v1/health/live'), { DEPLOY_ENV: 'production', MAINTENANCE_MODE: 'on' }, probe)).status, 207)
+  assert.equal(probe.calls.backend.length, 1, 'the liveness probe reaches the Container, which reports it is fenced')
+  const shop = adapters()
+  assert.equal((await routeDeployment(new Request('https://specialfindslb.com/shop'), { DEPLOY_ENV: 'production', MAINTENANCE_MODE: 'on' }, shop)).status, 200, 'static pages still load')
+  const open = adapters()
+  assert.equal((await routeDeployment(new Request('https://specialfindslb.com/api/v1/storefront/products'), { DEPLOY_ENV: 'production', MAINTENANCE_MODE: 'off' }, open)).status, 207)
+  // The Container receives the switch too.
+  assert.equal(containerEnvironment({ NODE_ENV: 'production', DEPLOY_ENV: 'production', APP_ORIGIN: 'https://specialfindslb.com', TRUST_PROXY: '1', DATABASE_URL: 'postgresql://u:p@h/d', MEDIA_STORAGE: 'r2', R2_ACCOUNT_ID: 'a', R2_ACCESS_KEY_ID: 'b', R2_SECRET_ACCESS_KEY: 'c', R2_BUCKET_NAME: 'special-finds-media', R2_PUBLIC_BASE_URL: 'https://media.specialfindslb.com', EMAIL_DELIVERY: 'disabled', MAINTENANCE_MODE: 'on' }).MAINTENANCE_MODE, 'on')
 })
 
 // --- WP2: the production Admin surface (security sweep B1.3; T-L07, T-B08 at the Worker) ---

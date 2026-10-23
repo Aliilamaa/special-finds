@@ -5,6 +5,7 @@ import { startServer } from './runtime.js'
 async function start() {
   const config = getConfig()
   const runtime = await startServer({ config })
+  if (runtime.maintenance) console.warn('Maintenance mode: no database connection, no email; every request but /api/v1/health/live answers 503.')
   console.info(`Special Finds API listening on port ${config.port} (${config.nodeEnv}).`)
   console.info(`Order email delivery: ${config.email.delivery}. Media storage: ${config.mediaStorage}.`)
   if (config.nodeEnv === 'production' && config.email.delivery === 'disabled') {

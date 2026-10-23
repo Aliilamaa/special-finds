@@ -224,6 +224,8 @@ export function loadConfig(env = process.env) {
     mediaBaseUrl: mediaBaseUrl(env.MEDIA_BASE_URL),
     r2,
     email: emailConfig(env, nodeEnv, deployEnv),
+    // The restore fence (security sweep WP7): configuration, not database state, so a restored snapshot cannot lift it.
+    maintenance: oneOf(env, 'MAINTENANCE_MODE', ['off', 'on'], 'off', { nodeEnv }) === 'on',
   })
 }
 

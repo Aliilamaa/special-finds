@@ -1,5 +1,5 @@
 import { createServer } from 'node:http'
-import { createApp } from './app.js'
+import { createApp, createMaintenanceApp } from './app.js'
 import { createPool } from './db/pool.js'
 import { verifyRuntimePrivileges } from './db/runtimePrivileges.js'
 import { BOOTSTRAPPED, DatabaseSafetyError } from './db/safety.js'
@@ -38,7 +38,35 @@ async function assertRuntimeRole(pool, config) {
  * shutdownGraceMs (e.g. a client trickling its body) is cut, so shutdown can never hang on one connection.
  */
 // `appOptions`: extra createApp options (tests use it to lift the checkout limits that they do not exercise).
+/**
+ * The restore fence (security sweep WP7): the process opens no database connection and starts no dispatcher or
+ * realtime; WebSocket upgrades are refused and every request but the liveness probe gets a 503.
+ */
+async function startFenced({ port, host, shutdownGraceMs }) {
+  const server = createServer(createMaintenanceApp())
+  server.on('upgrade', (_req, socket) => socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'))
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(port, host, resolve)
+  })
+  let closing = null
+  return Object.freeze({
+    server,
+    emailDispatcher: null,
+    maintenance: true,
+    close() {
+      closing ??= (async () => {
+        const closed = new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+        const grace = setTimeout(() => server.closeAllConnections(), shutdownGraceMs)
+        try { await closed } finally { clearTimeout(grace) }
+      })()
+      return closing
+    },
+  })
+}
+
 export async function startServer({ config, logger = console, transport = configuredTransport(config, { logger }), port = config.port, host, shutdownGraceMs = 10_000, appOptions = {} }) {
+  if (config.maintenance) return startFenced({ port, host, shutdownGraceMs })
   const pool = createPool(config, logger)
   if (BOOTSTRAPPED.has(config.deployEnv)) {
     try {

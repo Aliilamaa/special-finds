@@ -153,6 +153,36 @@ test('configuredTransport is Resend only when enabled; disabled delivery never m
   } finally { await runtime.close() }
 })
 
+test('the restore fence: MAINTENANCE_MODE=on starts with no database, email or realtime, and answers only the liveness probe', async () => {
+  assert.equal(loadConfig({ ...process.env, MAINTENANCE_MODE: 'on' }).maintenance, true)
+  assert.equal(loadConfig({ ...process.env, MAINTENANCE_MODE: '' }).maintenance, false)
+  assert.throws(() => loadConfig({ ...process.env, MAINTENANCE_MODE: 'yes' }), /MAINTENANCE_MODE/)
+  // An unreachable database proves the fenced process never connects: an ordinary start would fail.
+  const unreachable = { ...config, databaseUrl: 'postgresql://nobody:x@127.0.0.1:1/special_finds_test', maintenance: true }
+  const sent = []
+  const runtime = await startServer({ config: unreachable, logger: silent, transport: { async send(email) { sent.push(email); return {} } }, port: 0, host: '127.0.0.1' })
+  try {
+    assert.equal(runtime.emailDispatcher, null)
+    const base = `http://127.0.0.1:${runtime.server.address().port}`
+    const live = await fetch(`${base}/api/v1/health/live`)
+    assert.deepEqual([live.status, await live.json()], [200, { status: 'ok', maintenance: true }])
+    for (const [method, route] of [['GET', '/api/v1/health'], ['GET', '/api/v1/storefront'], ['POST', '/api/v1/storefront/orders'], ['GET', '/api/v1/admin/account'], ['POST', '/api/v1/auth/login'], ['GET', '/media/x.png']]) {
+      const response = await fetch(`${base}${route}`, { method, headers: { Origin: config.appOrigin, 'Content-Type': 'application/json' }, body: method === 'POST' ? '{}' : undefined })
+      assert.equal(response.status, 503, route)
+      assert.equal(response.headers.get('cache-control'), 'no-store')
+      assert.equal((await response.json()).error.code, 'maintenance')
+    }
+    const upgrade = await new Promise((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${runtime.server.address().port}/api/v1/admin/realtime`, { headers: { Origin: config.appOrigin } })
+      ws.once('unexpected-response', (_request, response) => { resolve(response.statusCode); ws.terminate() })
+      ws.once('open', () => { resolve('open'); ws.close() })
+      ws.once('error', () => resolve('error'))
+    })
+    assert.equal(upgrade, 503, 'realtime refused')
+    assert.deepEqual(sent, [])
+  } finally { await runtime.close() }
+})
+
 test('runtime with a transport: one dispatcher, woken by Checkout, and a clean ordered shutdown with a live socket', async () => {
   const sent = []
   let release

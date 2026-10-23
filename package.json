@@ -23,6 +23,8 @@
     "email:hold": "node --env-file-if-exists=.env server/scripts/email-outbox.js hold",
     "email:release": "node --env-file-if-exists=.env server/scripts/email-outbox.js release",
     "email:cancel": "node --env-file-if-exists=.env server/scripts/email-outbox.js cancel",
+    "recovery": "node server/scripts/recovery.js",
+    "drill:restore": "node --env-file-if-exists=.env.test server/drills/restore-drill.js",
     "test": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 \"server/tests/*.test.js\"",
     "test:server": "node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/config.test.js server/tests/safety.test.js server/tests/app.test.js",
     "test:schema": "npm run db:migrate:test && node --env-file-if-exists=.env.test --test --test-concurrency=1 server/tests/schema.test.js server/tests/migration.test.js",

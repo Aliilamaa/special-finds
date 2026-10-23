@@ -55,6 +55,7 @@ const EVENT_LABELS = {
   email_cancelled: 'Order email cancelled',
   security_alert_checkout_limits: 'Alert sent: checkout limits',
   security_alert_email_delivery: 'Alert sent: email delivery',
+  database_restored: 'Database restored: sessions ended, emails held, checkout paused',
 }
 const eventLabel = ({ event, outcome }) => {
   const label = EVENT_LABELS[event]
