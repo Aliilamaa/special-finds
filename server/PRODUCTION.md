@@ -1,6 +1,6 @@
 # Production operations
 
-Special Finds production is prepared for Cloudflare but has not been deployed. The staging Worker built before WP1 is still deployed with public ingress disabled (Step 0, 2026-10-21); its Container application was deleted on 2026-10-23 (see [Retiring a Container application](#retiring-a-container-application)). The WP1 staging configuration described under [Staging](#staging-wp1) is not deployed yet. The apex and `www` domains, DNS, production routes, production Worker, and production secrets remain intentionally untouched until the full audit and final security sweep are complete.
+Special Finds production is prepared for Cloudflare but has not been deployed. The staging Worker built before WP1 and its Container application were deleted on 2026-10-23 (see [Retiring a Container application](#retiring-a-container-application)); the WP1 staging configuration described under [Staging](#staging-wp1) is not deployed yet. The apex and `www` domains, DNS, production routes, production Worker, and production secrets remain intentionally untouched until the full audit and final security sweep are complete.
 
 ## Architecture
 
@@ -205,7 +205,10 @@ Rehearsed on 2026-10-23 with disposable resources and dummy credentials (see Rec
 **The pre-WP1 staging application** (`a037e644-4112-46a8-b9c4-50530c248871`) was deleted on 2026-10-23 at 21:53 UTC:
 - Before deletion: 0 live instances, one `inactive` instance record created 2026-10-23 04:36 UTC, and Worker secrets `DATABASE_URL`, `R2_*` and `RESEND_API_KEY`.
 - After deletion: `No containers found.` and `APPLICATION_NOT_FOUND`.
-- The Worker `special-finds-staging` and its version history still hold the old credentials (the retained Neon database, the production bucket and Resend). It must not get a Container application again until it is deleted and recreated, or until those credentials are rotated.
+- The Worker `special-finds-staging` was deleted on 2026-10-23 at 22:16 UTC, with the owner's approval. Its 10 versions and the old secrets went with it: the retained Neon database, the production bucket and Resend.
+- Preserved: the retained Neon project, both R2 buckets and `media.specialfindslb.com`.
+- Those credentials stay valid at the providers until rotated (register → Credential rotation before launch).
+- The recreated staging Worker must show only versions from its first deploy onward, holding staging values only.
 
 ## Launch checklist
 
@@ -222,7 +225,8 @@ Rehearsed on 2026-10-23 with disposable resources and dummy credentials (see Rec
 - [ ] Create the owner Admin with `npm run admin:create`; there is no default account.
 - [ ] Check both health endpoints through the Worker and confirm one Admin realtime socket.
 - [ ] Exercise login and Track Order rate-limit spoof cases through the Worker.
-- [ ] Move staging to its own Neon project, bucket and Access-gated host (WP1-B). The pre-WP1 Container application was deleted on 2026-10-23; its Worker still holds the production bucket keys, a Resend key and the retained database's connection string (see Retiring a Container application).
+- [ ] Move staging to its own Neon project, bucket and Access-gated host (WP1-B). The pre-WP1 Container application and Worker were deleted on 2026-10-23 (see Retiring a Container application).
+- [ ] Rotate the retained database, R2 and Resend credentials that the old staging Worker held, after checking each for other consumers (register → Credential rotation before launch).
 - [ ] Only then attach apex/`www` routes and make the approved DNS changes.
 
 ## Runbooks

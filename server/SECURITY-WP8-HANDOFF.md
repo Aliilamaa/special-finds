@@ -17,7 +17,7 @@ runbooks are in `server/PRODUCTION.md`.
 | Staging media hostname or bucket (D2) | Read and upload paths only | Uploads go only through the Admin API |
 | Local candidate stack (the reviewed patch on the tester's machine, test database) | Yes | For code-level and destructive tests that must not touch staging |
 | `specialfindslb.com`, `www.`, `media.`, the production Worker, the production Neon project | **No** | Production is not deployed. Even when it is, it stays out of scope unless approved separately |
-| The retained Neon project, the shared `special-finds-media` bucket, the pre-WP1 staging Worker (its Container application was deleted on 2026-10-23) | **No** | Never touch them, not even read-only |
+| The retained Neon project, the shared `special-finds-media` bucket | **No** | Never touch them, not even read-only. (The pre-WP1 staging Worker and its Container were deleted on 2026-10-23; the credentials they held are tracked for rotation in the register) |
 | Cloudflare, Neon, Resend and R2 platforms; other tenants; the owner's accounts | **No** | |
 
 The staging configuration must be the final one, not a temporary one (review note 4). Retest the Admin and auth
