@@ -1,6 +1,6 @@
 # Production operations
 
-Special Finds production is prepared for Cloudflare but has not been deployed. A staging Worker and Container built before WP1 are still deployed, with public ingress disabled (Step 0, 2026-10-21); the WP1 staging configuration described under [Staging](#staging-wp1) is not deployed yet. The apex and `www` domains, DNS, production routes, production Worker, and production secrets remain intentionally untouched until the full audit and final security sweep are complete.
+Special Finds production is prepared for Cloudflare but has not been deployed. The staging Worker built before WP1 is still deployed with public ingress disabled (Step 0, 2026-10-21); its Container application was deleted on 2026-10-23 (see [Retiring a Container application](#retiring-a-container-application)). The WP1 staging configuration described under [Staging](#staging-wp1) is not deployed yet. The apex and `www` domains, DNS, production routes, production Worker, and production secrets remain intentionally untouched until the full audit and final security sweep are complete.
 
 ## Architecture
 
@@ -26,7 +26,9 @@ The Worker in `cloudflare/worker.js` is only a deployment adapter. Express remai
 
 `wrangler.jsonc` has no route or custom domain and disables `workers.dev`. It declares one `BackendContainer` maximum and routes every request to the stable `primary` instance. This is deliberate: login and Track Order limits are in-process, as are the realtime registry and email dispatcher. Do not raise `max_instances` or choose multiple Container names until rate limiting uses shared storage and the other process-local behavior has been reviewed. This is an initial deployment constraint, not the permanent scaling design.
 
-The Container stays active between requests so the email outbox dispatcher can retry. Cloudflare can still restart it; the existing database claim/lease behavior and graceful shutdown remain authoritative.
+In production the Container stays active between requests so the email outbox dispatcher can retry. Staging sleeps after 15 idle minutes (no request and no open socket; a visible Admin tab's realtime socket keeps it awake) and the next request starts it again: on start the dispatcher sends whatever fell due meanwhile, and the in-memory limits and checkout-refusal tally start from zero, as after any restart (`production.test.js` "sleep cycle"). Cloudflare can still restart either; the existing database claim/lease behavior and graceful shutdown remain authoritative.
+
+A running Container keeps the configuration it started with. `BackendContainer` stores a hash of that configuration; when a Worker version with other values (a variable, `MAINTENANCE_MODE` or a secret) sends it a request, the object resets, stops the old instance (SIGTERM) and the next request starts one with the current values. That first request fails; the switch took 11–16 s in the rehearsal (Recovery below). Deploy each version to 100% of traffic: a percentage split between versions with different values would reset the object on alternating requests.
 
 ### Placement and database distance
 
@@ -37,7 +39,7 @@ npx wrangler containers list                     # application id
 npx wrangler containers instances <application-id>   # LOCATION column
 ```
 
-A deploy replaces the running instance; requests during that swap can wait several seconds.
+A deploy that changes the image replaces the running instance through a rollout; requests during that swap can wait several seconds. `wrangler containers instances` keeps one record per object across process restarts (same id and creation time), so it shows placement, not which process or configuration is running: ask `/api/v1/health/live`.
 
 ### Neon Free compute hours
 
@@ -188,13 +190,30 @@ A bootstrap that fails leaves the database unmarked (refused by everything) and 
 
 **Production (WP4)** uses the same commands with `DEPLOY_ENV=production` on a new, empty Neon project: the app then runs as `sf_runtime`, and startup refuses an unbootstrapped database, a role that differs from the matrix, or an unencrypted connection to a remote host.
 
+### Retiring a Container application
+
+Rehearsed on 2026-10-23 with disposable resources and dummy credentials (see Recovery for the setup):
+
+- `npx wrangler containers delete <application id>` sent SIGTERM to the running process within about 2 s (its realtime socket closed with the app's own 1001).
+- Afterwards the Worker could not start a Container at all: every request answered "There is no container application assigned to this Durable Object namespace". This held for 17 minutes, including:
+  - a secret change;
+  - a rollback to the first version, with its older code and credentials, through the Durable Object's code update.
+- `wrangler containers instances` then reports `APPLICATION_NOT_FOUND`. Only `wrangler deploy` creates an application again, with a new ID.
+- **A rollback restores that version's secrets, and a deploy after it carries them forward.** Once an application exists again, older credentials in a Worker's version history can start a Container (the new application's first instance came up with the rolled-back credential). Credentials that must never run again therefore need their Worker deleted (`wrangler delete`, which removes its versions and secrets), not redeployed, or rotation at the provider.
+- The application's images stay in the registry (`wrangler containers images list`) until deleted separately.
+
+**The pre-WP1 staging application** (`a037e644-4112-46a8-b9c4-50530c248871`) was deleted on 2026-10-23 at 21:53 UTC:
+- Before deletion: 0 live instances, one `inactive` instance record created 2026-10-23 04:36 UTC, and Worker secrets `DATABASE_URL`, `R2_*` and `RESEND_API_KEY`.
+- After deletion: `No containers found.` and `APPLICATION_NOT_FOUND`.
+- The Worker `special-finds-staging` and its version history still hold the old credentials (the retained Neon database, the production bucket and Resend). It must not get a Container application again until it is deleted and recreated, or until those credentials are rotated.
+
 ## Launch checklist
 
 - [ ] Complete the full system audit and final security sweep; fix and retest findings.
 - [ ] Build/test the image with Docker; verify live/readiness, WebSocket upgrade, and SIGTERM using isolated resources.
 - [x] Verify the Worker-to-Container forwarding topology in staging and commit numeric `TRUST_PROXY=1`.
 - [ ] Neon on Free (owner decision 2026-10-23): history window confirmed at its Free maximum (6 h, 1 GB of changes), the 7-day target deferred; Usage page checked weekly; TLS connection string.
-- [ ] Restore fence rehearsed on staging (`MAINTENANCE_MODE`), including the provider behaviour listed under Recovery.
+- [ ] Restore fence rehearsed on staging (`MAINTENANCE_MODE`); the provider behaviour was rehearsed on a disposable Worker on 2026-10-23 (Recovery).
 - [ ] Backups (D28): age identity created offline with a second copy; backup bucket with a lock rule and a bucket-scoped token; first `recovery backup` + `media-backup` run and copied; a restore into a new Neon database timed and recorded (the local drill passed 2026-10-22).
 - [ ] Run migrations separately and confirm the rerun applies zero.
 - [ ] Install all five runtime-only secrets through Cloudflare secret management.
@@ -203,7 +222,7 @@ A bootstrap that fails leaves the database unmarked (refused by everything) and 
 - [ ] Create the owner Admin with `npm run admin:create`; there is no default account.
 - [ ] Check both health endpoints through the Worker and confirm one Admin realtime socket.
 - [ ] Exercise login and Track Order rate-limit spoof cases through the Worker.
-- [ ] Retire the pre-WP1 staging Container and move staging to its own Neon project, bucket and Access-gated host (WP1-B). Until then it holds the production bucket, a Resend key and an unverified database connection.
+- [ ] Move staging to its own Neon project, bucket and Access-gated host (WP1-B). The pre-WP1 Container application was deleted on 2026-10-23; its Worker still holds the production bucket keys, a Resend key and the retained database's connection string (see Retiring a Container application).
 - [ ] Only then attach apex/`www` routes and make the approved DNS changes.
 
 ## Runbooks
@@ -245,12 +264,12 @@ npm run recovery -- media-backup --manifest D:\special-finds-backups\db\<name>.m
 - The Container opens no database connection, starts no email dispatcher or realtime, and refuses upgrades.
 - Static pages still load. The storefront shows its unavailable message.
 
-1. **Fence up.** Deploy with `MAINTENANCE_MODE` and `EMAIL_DELIVERY` set to `on` and `disabled` in `wrangler.jsonc` (or `npx wrangler deploy --var MAINTENANCE_MODE:on --var EMAIL_DELIVERY:disabled`), and record it in the release manifest.
+1. **Fence up.** Set `MAINTENANCE_MODE` and `EMAIL_DELIVERY` to `on` and `disabled` in `wrangler.jsonc` and deploy, and record it in the release manifest. (`npx wrangler deploy --var MAINTENANCE_MODE:on --var EMAIL_DELIVERY:disabled` works too, but the next deploy without the same `--var` lowers the fence again.)
 2. **Verify the fence before touching the database.**
-   - `GET /api/v1/health/live` answers `{"status":"ok","maintenance":true}`. An old instance answers without `maintenance`.
-   - Any other API path answers 503 `maintenance`.
-   - `npx wrangler containers instances <application id>` lists no instance from before the deploy.
-   - Wait until all three hold. Open Admin sockets end when the old instance stops (code 1001 in the rehearsal).
+   - Any other API path answers 503 `maintenance` (from the Worker, within seconds).
+   - Request `GET /api/v1/health/live` every few seconds until it answers `{"status":"ok","maintenance":true}`. The first request after the deploy fails (the Container's object resets); the old instance is then stopped and a fenced one starts. An old instance answers without `maintenance`. Rehearsed: 11 s.
+   - Open Admin sockets end when the object resets or the old instance stops (1006 or 1001 in the rehearsal).
+   - `wrangler containers instances` is not evidence here: its instance record outlives process restarts.
 3. Record the restore point and the reason.
 4. **Restore** (paths below). If the database changed, point the Container's `DATABASE_URL` at the restored one while still fenced.
 5. **Quarantine and verify, still fenced:**
@@ -277,12 +296,17 @@ npm run recovery -- media-backup --manifest D:\special-finds-backups\db\<name>.m
   - A full dispatcher cycle sent nothing.
 - **Counterfactual:** the same archive restored without the fence (on a scratch database) accepted the old session (200) and a new Order (201), and sent 6 emails.
 
-**Provider behaviour still to verify on staging before relying on this in production:**
-- How quickly a Worker deploy applies everywhere, and whether requests already in flight on the old version still reach the old Container.
-- That a Container rollout stops the old instance (the documentation describes SIGTERM, then up to 15 minutes before SIGKILL), and that sockets proxied through it close.
-- That `MAINTENANCE_MODE` reaches the new instance (the Worker passes it through `containerEnvironment`).
-- The exact `wrangler deploy --var` behaviour compared with editing `wrangler.jsonc`.
-- What `wrangler containers instances` shows during a rollout.
+**Rehearsed on Cloudflare on 2026-10-23** (a disposable Worker running this repository's Worker entry and `BackendContainer` with a dummy app image and dummy credentials, `workers.dev` behind a random path key; deleted afterwards). A watcher requested `/api/v1/health/live` and one API path every 10–15 s and held an Admin realtime socket:
+- **The Worker side applies within seconds.** The API answered 503 before Wrangler returned, and no API request passed the fence in any fenced window.
+- **Before the fix, the Container side did not.** A variable or secret change does not reach a running Container, and Durable Objects take a new Worker version deferred, up to 5 minutes (Wrangler's default `deferred 300s`; observed 4 min 50 s). Through a whole 4-minute fence window the old, unfenced instance kept answering the liveness probe and its socket stayed open.
+- **With the configuration check (`cloudflare/worker.js`),** the switch happens on the first request after the change:
+  - fence up with an open socket: socket closed and a fenced instance answering in 11 s;
+  - fence down: 15 s;
+  - a secret change (`wrangler secret put`): the socket closed and the new instance carried the new credential within 16 s;
+  - a code-only deploy with the same values kept the running instance.
+- **`--var`:** it sets the value for that version only; a later deploy without it uses the file's value again.
+- **Non-interactive shells:** Wrangler answers its own "cannot be undone" and rollback prompts with yes. Run destructive commands only by hand.
+- **Still to see on real staging:** a rollout that changes the image. The documentation describes SIGTERM, then up to 15 minutes before SIGKILL.
 
 **Restore paths.**
 

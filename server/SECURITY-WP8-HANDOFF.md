@@ -17,7 +17,7 @@ runbooks are in `server/PRODUCTION.md`.
 | Staging media hostname or bucket (D2) | Read and upload paths only | Uploads go only through the Admin API |
 | Local candidate stack (the reviewed patch on the tester's machine, test database) | Yes | For code-level and destructive tests that must not touch staging |
 | `specialfindslb.com`, `www.`, `media.`, the production Worker, the production Neon project | **No** | Production is not deployed. Even when it is, it stays out of scope unless approved separately |
-| The retained Neon project, the shared `special-finds-media` bucket, the pre-WP1 staging Container | **No** | Never touch them, not even read-only |
+| The retained Neon project, the shared `special-finds-media` bucket, the pre-WP1 staging Worker (its Container application was deleted on 2026-10-23) | **No** | Never touch them, not even read-only |
 | Cloudflare, Neon, Resend and R2 platforms; other tenants; the owner's accounts | **No** | |
 
 The staging configuration must be the final one, not a temporary one (review note 4). Retest the Admin and auth
@@ -182,8 +182,12 @@ configuration:
 - The checkout and login attempt limits live in memory in the single instance and reset when it restarts. The
   per-contact caps are in the database.
 - R2 has no write-only token. Backup copies rely on a bucket lock, which an account admin can remove.
-- Not yet verified from the providers' documentation:
-  - whether Access independent MFA is available on the Zero Trust Free plan;
-  - what happens to running instances when a Container application is deleted.
+- Not stated in the providers' documentation: whether Access independent MFA is available on the Zero Trust Free
+  plan (check the dashboard). Container application deletion was rehearsed instead on 2026-10-23: it stops the
+  running process, and no Container can start until a new `wrangler deploy` (`PRODUCTION.md` → Retiring a Container
+  application).
+- A Worker variable or secret change reaches the running Container only through the configuration check in
+  `cloudflare/worker.js`: the first request after the change fails, then the instance is replaced (11–16 s in the
+  rehearsal). Don't report that one failed request as new.
 - `wrangler dev` crashes on the owner's Windows machine (workerd). The Worker is verified by unit tests and dry
   runs.
