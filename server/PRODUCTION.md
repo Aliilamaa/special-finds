@@ -226,6 +226,7 @@ Rehearsed on 2026-10-23 with disposable resources and dummy credentials (see Rec
 - [ ] Check both health endpoints through the Worker and confirm one Admin realtime socket.
 - [ ] Exercise login and Track Order rate-limit spoof cases through the Worker.
 - [ ] Move staging to its own Neon project, bucket and Access-gated host (WP1-B). The pre-WP1 Container application and Worker were deleted on 2026-10-23 (see Retiring a Container application).
+- [ ] Enroll a second (backup) Access MFA authenticator; only Face ID on one phone is enrolled (2026-10-23).
 - [ ] Rotate the retained database, R2 and Resend credentials that the old staging Worker held, after checking each for other consumers (register → Credential rotation before launch).
 - [ ] Only then attach apex/`www` routes and make the approved DNS changes.
 
