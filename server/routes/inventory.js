@@ -1,8 +1,9 @@
 import { Router } from 'express'
+import { ROUTER_OPTIONS } from './options.js'
 import { validateAdjustment, validateInventoryList, validateMovementList, validateThreshold, validateVariantId } from '../validation/inventory.js'
 
 export function createInventoryRouter({ service }) {
-  const router = Router()
+  const router = Router(ROUTER_OPTIONS)
   const handle = (work) => async (req, res, next) => { try { await work(req, res) } catch (error) { next(error) } }
   router.get('/', handle(async (req, res) => res.json(await service.list(validateInventoryList(req.query)))))
   router.get('/summary', handle(async (_req, res) => res.json({ summary: await service.summary() })))

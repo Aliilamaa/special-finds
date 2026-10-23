@@ -1,22 +1,33 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
+import { buildTarget, renderHeaders } from './cloudflare/headers.js'
 
 const apiTarget = process.env.VITE_API_TARGET || 'http://localhost:3000'
 
-const productionOriginFallback = {
-  name: 'production-origin-fallback',
-  apply: 'build',
-  renderChunk(code) {
-    const hardened = code.replaceAll('http://localhost', 'https://specialfindslb.com')
-    return hardened === code ? null : { code: hardened, map: null }
-  },
+// `vite build` builds production and `vite build --mode staging` builds staging, each from its own
+// wrangler.jsonc variables (no fallback). It emits that environment's Cloudflare _headers and replaces React
+// Router's localhost URL, used only when no browser location exists, with the environment's own origin.
+function deploymentTarget() {
+  let target
+  return {
+    name: 'deployment-target',
+    apply: 'build',
+    configResolved(config) {
+      target = buildTarget(config.mode)
+    },
+    renderChunk(code) {
+      const hardened = code.replaceAll('http://localhost', target.appOrigin)
+      return hardened === code ? null : { code: hardened, map: null }
+    },
+    generateBundle() {
+      this.emitFile({ type: 'asset', fileName: '_headers', source: renderHeaders(target) })
+    },
+  }
 }
 
 // https://vite.dev/config/
 export default defineConfig({
-  // React Router carries a localhost URL used only when no browser location exists. Replace that
-  // unreachable browser fallback so the published production bundle contains no localhost target.
-  plugins: [react(), productionOriginFallback],
+  plugins: [react(), deploymentTarget()],
   build: {
     sourcemap: false,
   },

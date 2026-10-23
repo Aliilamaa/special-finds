@@ -255,19 +255,21 @@ test('reserved and available are derived and below-reserved acknowledgement is n
   assert.equal((await save(product.id, { ...payload, productSku: 'bad sku', acknowledgeStockBelowReserved: true })).status, 422)
 })
 
-test('a Product in an Order of any status hard-deletes; the order line keeps its snapshot with null live links', async () => {
+test('a Product in an Order of any status is archive-only (D26): delete is refused and the order line keeps its live links', async () => {
   const statuses = ['pending_confirmation','confirmed','out_for_delivery','cancelled','delivery_failed']
-  const snapshot = 'SELECT order_id,line_number,product_name,sku,options,quantity,unit_price_cents,sale_price_cents,line_total_cents,image_file_id,image_url,image_alt FROM order_items WHERE order_id=$1'
+  const snapshot = 'SELECT order_id,line_number,product_id,variant_id,product_name,sku,options,quantity,unit_price_cents,sale_price_cents,line_total_cents,image_file_id,image_url,image_alt FROM order_items WHERE order_id=$1'
   for (const [index, status] of statuses.entries()) {
     const product = await createDraft()
     const orderId = await addOrderItem(product, product.variants[0], { status, sequence: index + 1, quantity: 2 })
     const before = (await pool.query(snapshot, [orderId])).rows
-    assert.equal((await request('DELETE', `/api/v1/admin/products/${product.id}`)).status, 204, status)
-    assert.equal((await pool.query('SELECT count(*)::int AS count FROM products WHERE id=$1', [product.id])).rows[0].count, 0)
-    assert.equal((await pool.query('SELECT count(*)::int AS count FROM product_variants WHERE id=$1', [product.variants[0].id])).rows[0].count, 0)
+    const refused = await request('DELETE', `/api/v1/admin/products/${product.id}`)
+    assert.equal(refused.status, 409, status)
+    assert.equal((await refused.json()).error.code, 'product_ordered')
+    assert.equal((await pool.query('SELECT count(*)::int AS count FROM products WHERE id=$1', [product.id])).rows[0].count, 1)
+    assert.equal((await pool.query('SELECT count(*)::int AS count FROM product_variants WHERE id=$1', [product.variants[0].id])).rows[0].count, 1)
     assert.deepEqual((await pool.query(snapshot, [orderId])).rows, before)
     assert.equal(before[0].line_total_cents, 1600)
-    assert.deepEqual((await pool.query('SELECT product_id,variant_id FROM order_items WHERE order_id=$1', [orderId])).rows, [{ product_id: null, variant_id: null }])
+    assert.equal((await request('PATCH', `/api/v1/admin/products/${product.id}/status`, { body: { status: 'archived' } })).status, 200, 'archive is the way out')
     assert.deepEqual((await pool.query('SELECT status FROM orders WHERE id=$1', [orderId])).rows, [{ status }])
   }
 })
@@ -332,7 +334,7 @@ test('an option Product with several Variants and stock history deletes as one a
   assert.equal(await rows('media_files', 'id', file.id), 0)
 })
 
-test('deleting an ordered Product removes its live catalogue but keeps the Media its order lines snapshot', async () => {
+test('an ordered Product cannot be deleted (D26): its catalogue, stock history and Media stay, and Orders read the snapshot', async () => {
   const product = await createDraft(); const ordered = await upload(); const unused = await upload()
   const media = [ordered, unused].map((file, index) => ({ id: null, key: `m${index}`, mediaId: file.id, position: index + 1, isActive: true, description: null }))
   const variants = [{ ...simple().variants[0], id: product.variants[0].id, onHand: 3 }]
@@ -341,24 +343,25 @@ test('deleting an ordered Product removes its live catalogue but keeps the Media
   await pool.query("INSERT INTO stock_movements (variant_id,quantity_change,stock_after,reason,source,order_id,admin_id) VALUES ($1,-1,2,'order_dispatch','order',$2,$3)", [product.variants[0].id, orderId, adminId])
   assert.equal(await movementsOf([product.variants[0].id]), 2)
 
-  assert.equal((await request('DELETE', `/api/v1/admin/products/${product.id}`)).status, 204)
-  assert.equal(await rows('products', 'id', product.id), 0)
-  assert.equal(await movementsOf([product.variants[0].id]), 0)
-  assert.equal(await rows('sku_registry', 'sku_key', 'ordered-1'), 0)
-  assert.equal(await rows('product_media', 'product_id', product.id), 0)
-  // The order line's image stays servable; only the Media nothing references is removed, row and file.
-  assert.equal(await rows('media_files', 'id', ordered.id), 1)
-  assert.equal(existsSync(path.join(mediaDir, path.basename(ordered.url))), true)
+  const refused = await request('DELETE', `/api/v1/admin/products/${product.id}`)
+  assert.equal(refused.status, 409)
+  assert.equal((await refused.json()).error.code, 'product_ordered')
+  assert.equal(await rows('products', 'id', product.id), 1)
+  assert.equal(await movementsOf([product.variants[0].id]), 2, 'stock history kept')
+  assert.equal(await rows('sku_registry', 'sku_key', 'ordered-1'), 1)
+  assert.equal(await rows('product_media', 'product_id', product.id), 2)
+  for (const file of [ordered, unused]) {
+    assert.equal(await rows('media_files', 'id', file.id), 1)
+    assert.equal(existsSync(path.join(mediaDir, path.basename(file.url))), true)
+  }
   assert.equal((await fetch(`${baseUrl}${ordered.url}`)).status, 200)
-  assert.equal(await rows('media_files', 'id', unused.id), 0)
-  assert.equal(existsSync(path.join(mediaDir, path.basename(unused.url))), false)
   assert.deepEqual((await pool.query('SELECT image_file_id,image_url FROM order_items WHERE order_id=$1', [orderId])).rows, [{ image_file_id: ordered.id, image_url: `https://media.example${ordered.url}` }])
   await assert.rejects(pool.query('DELETE FROM media_files WHERE id=$1', [ordered.id]), (error) => error.code === '23001')
 
   // The Admin Order and Track Order read the snapshot alone.
   const order = (await request('GET', `/api/v1/admin/orders/${orderId}`).then((response) => response.json())).order
   assert.deepEqual(order.lines.map(({ productId, variantId, name, sku, options, quantity, unitCents, lineCents, image }) => ({ productId, variantId, name, sku, options, quantity, unitCents, lineCents, image })), [
-    { productId: null, variantId: null, name: 'Snapshot', sku: 'ORDER-SKU', options: [{ name: 'Color', value: 'Rose' }], quantity: 1, unitCents: 800, lineCents: 800, image: { src: `https://media.example${ordered.url}`, alt: '' } },
+    { productId: String(product.id), variantId: String(product.variants[0].id), name: 'Snapshot', sku: 'ORDER-SKU', options: [{ name: 'Color', value: 'Rose' }], quantity: 1, unitCents: 800, lineCents: 800, image: { src: `https://media.example${ordered.url}`, alt: '' } },
   ])
   const tracked = await request('POST', '/api/v1/storefront/track-order', { authenticated: false, body: { trackingId: 'SF-AAAAAA', phone: '71 234 567' } })
   assert.equal(tracked.status, 200)

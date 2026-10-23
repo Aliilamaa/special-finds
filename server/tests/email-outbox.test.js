@@ -13,6 +13,7 @@ import { createOrderService } from '../services/orderService.js'
 import { validateCheckout } from '../validation/orders.js'
 import { assertTestDatabase } from '../db/safety.js'
 import { resetTestDatabase } from './database.js'
+import { WITHOUT_ORDER_LIMITS } from './test-limits.js'
 
 const silent = { error() {}, warn() {} }
 let config, pool, sequence = 0
@@ -60,7 +61,7 @@ async function place({ adminEmail = 'admin-old@example.com', onEmailsEnqueued, v
     [adminEmail],
   )
   const item = await product(productOptions)
-  const service = createOrderService({ db: pool, baseUrl: '/media', onEmailsEnqueued })
+  const service = createOrderService({ db: pool, baseUrl: '/media', onEmailsEnqueued, ...WITHOUT_ORDER_LIMITS })
   const confirmation = await service.checkout(values ?? checkoutValues(item))
   const order = await one('SELECT id,* FROM orders WHERE tracking_id=$1', [confirmation.reference])
   return { service, item, confirmation, order }
@@ -95,10 +96,10 @@ test('Checkout atomically snapshots both recipients, versions and stable unique 
     EMAIL_MESSAGE.CUSTOMER_ACKNOWLEDGMENT, EMAIL_MESSAGE.ADMIN_NEW_ORDER,
   ])
   assert.deepEqual(rows.map(({ recipient_email }) => recipient_email), ['maya@gmail.com', 'admin-old@example.com'])
-  assert.deepEqual(rows.map(({ template_version }) => template_version), ['customer-order-ack:v1', 'admin-new-order:v1'])
-  assert.deepEqual(rows.map(({ idempotency_key }) => idempotency_key), [
-    `order:${order.id}:customer-order-ack:v1`, `order:${order.id}:admin-new-order:v1`,
-  ])
+  assert.deepEqual(rows.map(({ template_version }) => template_version), ['customer-order-ack:v2', 'admin-new-order:v1'])
+  // Row-unique random keys (security sweep B5.3): never derived from the Order id, so a restored or reused id cannot collide.
+  for (const { idempotency_key: key } of rows) assert.match(key, /^outbox:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  assert.notEqual(rows[0].idempotency_key, rows[1].idempotency_key)
   assert.ok(rows.every(({ order_id, order_reference }) => String(order_id) === String(order.id) && order_reference === confirmation.reference))
 
   await pool.query("UPDATE store_settings SET order_notification_email='admin-new@example.com'")
@@ -225,7 +226,9 @@ test('customer and Admin templates are complete, escaped, readable and privacy-s
   assert.match(admin.html, /Customer &amp; contact/)
   assert.match(admin.html, /href="https:\/\/shop\.example\/admin\/orders"/)
   for (const value of [customer.text, customer.html]) {
-    for (const expected of ['Maya', 'SF-ABC234', 'Rose Bag', 'Color', 'Rose', 'Qty 2', '$40.00 each', '$80.00', 'Free', 'Hamra', 'inside_beirut', 'Cash on delivery']) assert.match(value, new RegExp(expected.replace('$', '\\$'), 'i'))
+    for (const expected of ['SF-ABC234', 'Rose Bag', 'Color', 'Rose', 'Qty 2', '$40.00 each', '$80.00', 'Free', 'Inside Beirut', 'Cash on delivery']) assert.match(value, new RegExp(expected.replace('$', '\\$'), 'i'))
+    // T-C11: nothing the customer typed (name, email, phone, area, address, building, notes) reaches a customer email.
+    assert.doesNotMatch(value, /Maya|maya@|96170|Hamra|Main|Street|Building 2|Call|first|script|onerror/i)
     assert.match(value, /pending confirmation/i)
     assert.match(value, /https:\/\/shop\.example\/track-order/)
     assert.doesNotMatch(value, /private-admin|SECRET-WHISH|revenue|991/)
@@ -234,8 +237,7 @@ test('customer and Admin templates are complete, escaped, readable and privacy-s
     assert.doesNotMatch(value, /Order\s*#/, 'no internal Order number heading reaches the customer')
   }
   assert.doesNotMatch(customer.html, /<script>|<img|<b>/)
-  assert.match(customer.html, /&lt;script&gt;|&lt;img/)
-  assert.doesNotMatch(customer.text, /[\r\n]Street|[\r\n]first/)
+  assert.match(customer.html, /&lt;b&gt;Rose Bag/, 'store text is still escaped')
   for (const value of [admin.text, admin.html]) {
     for (const expected of ['#007', 'SF-ABC234', 'maya@gmail.com', '+96170123456', 'SKU', 'Rose Bag', 'Qty 2', '$80.00', 'Cash on delivery']) assert.ok(value.includes(expected), expected)
     assert.match(value, /pending confirmation/i)
@@ -352,7 +354,7 @@ test('initial emails are not duplicated by Order transitions and worker lifecycl
   const { service, order } = await place()
   const admin = (await one("INSERT INTO admins(username,email,name,password_hash) VALUES('mail_admin','mail-admin@example.com','Mail Admin','unused') RETURNING id")).id
   await service.transition(String(order.id), 'confirm', admin)
-  await service.markWhishPaid(String(order.id), { publicId: 'WH-MAIL-1' }, admin)
+  await assert.rejects(service.markWhishPaid(String(order.id), { publicId: 'WH-MAIL-1' }, admin), (error) => error.code === 'whish_disabled')
   await service.dispatch(String(order.id), admin)
   await service.deliveryFailed(String(order.id), admin)
   assert.equal((await outbox()).length, 2)
@@ -421,7 +423,7 @@ test('sync, async, retryable, permanent and timed-out transport failures never a
 })
 
 test('retry schedule is exact, stops at five attempts, caps at six hours and is not exceeded by lease reclaims', async () => {
-  const { order } = await place({ adminEmail: null })
+  await place({ adminEmail: null })
   let sends = 0
   const keys = new Set()
   const transport = { async send(message) { sends += 1; keys.add(message.idempotencyKey); throw new EmailTransportError('provider_busy') } }
@@ -440,7 +442,7 @@ test('retry schedule is exact, stops at five attempts, caps at six hours and is 
   assert.deepEqual(delays, [60, 120, 240, 480])
   for (let wake = 0; wake < 3; wake += 1) assert.equal((await dispatcher.runOnce()).claimed, 0)
   assert.equal(sends, 5)
-  assert.deepEqual([...keys], [`order:${order.id}:customer-order-ack:v1`])
+  assert.deepEqual([...keys], [(await one('SELECT idempotency_key FROM email_outbox')).idempotency_key])
 
   await pool.query("UPDATE email_outbox SET status='pending',attempt_count=9,next_attempt_at=clock_timestamp()")
   await createEmailDispatcher({ db: pool, transport, appOrigin: config.appOrigin, logger: silent, maxAttempts: 20 }).runOnce()
@@ -508,14 +510,16 @@ test('several dispatcher processes polling together deliver each logical message
   } finally { await Promise.all(pools.map((db) => db.end())) }
   assert.equal(sent.length, 8)
   assert.equal(new Set(sent.map(({ idempotencyKey }) => idempotencyKey)).size, 8)
-  assert.ok((await outbox()).every(({ status }) => status === 'sent'))
+  const rows = await outbox()
+  assert.ok(rows.every(({ status }) => status === 'sent'))
+  const byKey = new Map(rows.map((row) => [row.idempotency_key, row]))
   for (const message of sent) {
     assert.equal(typeof message.to, 'string')
     assert.doesNotMatch(message.to, /[,;\s]/)
     for (const field of ['cc', 'bcc', 'replyTo']) assert.equal(message[field], undefined)
-    assert.equal(message.to, message.idempotencyKey.includes('admin-new-order') ? 'admin-old@example.com' : 'maya@gmail.com')
+    assert.equal(message.to, byKey.get(message.idempotencyKey).message_type === 'admin_new_order' ? 'admin-old@example.com' : 'maya@gmail.com')
   }
-  assert.ok(orders.every((order) => sent.filter(({ idempotencyKey }) => idempotencyKey.startsWith(`order:${order.id}:`)).length === 2))
+  assert.ok(orders.every((order) => sent.filter(({ idempotencyKey }) => String(byKey.get(idempotencyKey).order_id) === String(order.id)).length === 2))
 })
 
 test('a new dispatcher instance finds pending rows after a restart, and sent rows are never sent again', async () => {
@@ -580,7 +584,7 @@ test('rows with an unknown message type or template version fail terminally with
     // Simulate corruption the schema forbids; everything rolls back below.
     await client.query('ALTER TABLE email_outbox DISABLE TRIGGER email_outbox_protect_identity')
     await client.query('ALTER TABLE email_outbox DROP CONSTRAINT email_outbox_template_check, DROP CONSTRAINT email_outbox_message_type_check')
-    await client.query("UPDATE email_outbox SET template_version='customer-order-ack:v2' WHERE message_type='customer_order_acknowledgment'")
+    await client.query("UPDATE email_outbox SET template_version='customer-order-ack:v9' WHERE message_type='customer_order_acknowledgment'")
     await client.query("UPDATE email_outbox SET message_type='mystery_type' WHERE message_type='admin_new_order'")
     const dispatcher = createEmailDispatcher({ db: client, transport: { async send() { sends += 1; return {} } }, appOrigin: config.appOrigin, logger: silent })
     assert.deepEqual(await dispatcher.runOnce(), { claimed: 2, sent: 0, retrying: 0, failed: 2 })
@@ -616,16 +620,14 @@ test('transport errors persist only safe codes, and logs carry no recipient, bod
 })
 
 test('each logical email goes to its snapshotted recipient and renders the immutable Order snapshot truthfully', async () => {
-  const { order } = await place()
+  await place()
   await pool.query("UPDATE products SET name='Renamed Bag',sku='NEW-SKU-1',base_price_cents=9999,base_sale_price_cents=NULL")
   await pool.query("UPDATE store_settings SET delivery_fee_inside_cents=0,order_notification_email='admin-new@example.com'")
   const sent = []
   await createEmailDispatcher({ db: pool, transport: { async send(message) { sent.push(message); return {} } }, appOrigin: 'https://shop.example', logger: silent }).runOnce()
-  const byKey = Object.fromEntries(sent.map((message) => [message.idempotencyKey, message]))
-  const customer = byKey[`order:${order.id}:customer-order-ack:v1`]
-  const admin = byKey[`order:${order.id}:admin-new-order:v1`]
-  assert.equal(customer.to, 'maya@gmail.com')
-  assert.equal(admin.to, 'admin-old@example.com')
+  const customer = sent.find((message) => message.to === 'maya@gmail.com')
+  const admin = sent.find((message) => message.to === 'admin-old@example.com')
+  assert.equal(sent.length, 2)
   for (const message of [customer, admin]) {
     const body = `${message.text}\n${message.html}`
     assert.match(body, /Snapshot Bag 1/)
@@ -637,7 +639,7 @@ test('each logical email goes to its snapshotted recipient and renders the immut
     assert.match(body, /Cash on delivery/)
     assert.doesNotMatch(body, /\b(confirmed|paid|shipped|delivered|whish)\b/i)
     assert.doesNotMatch(message.subject, /[\r\n]/)
-    assert.doesNotMatch(body, new RegExp(`claim|lease|provider|outbox|order:${order.id}:`, 'i'))
+    assert.doesNotMatch(body, /claim|lease|provider|outbox:/i)
   }
   assert.match(admin.text, /SKU: BAG-1/)
   assert.match(customer.subject, /^Special Finds order SF-[A-HJ-NP-Z2-9]{6} received$/)
@@ -650,7 +652,7 @@ test('each logical email goes to its snapshotted recipient and renders the immut
 test('concurrent identical Checkout replays create one Order and one email per recipient', async () => {
   await pool.query("UPDATE store_settings SET delivery_fee_inside_cents=500,order_notification_email='admin-old@example.com'")
   const values = checkoutValues(await product())
-  const service = createOrderService({ db: pool })
+  const service = createOrderService({ db: pool, ...WITHOUT_ORDER_LIMITS })
   const results = await Promise.all(Array.from({ length: 5 }, () => service.checkout(values)))
   assert.equal(new Set(results.map(({ reference }) => reference)).size, 1)
   assert.equal((await one('SELECT count(*)::int AS count FROM orders')).count, 1)
@@ -721,9 +723,10 @@ test('cancelling commits one customer email to the snapshot address, with a post
   let rows = (await outbox()).filter((row) => row.message_type === EMAIL_MESSAGE.CUSTOMER_CANCELLATION)
   assert.equal(rows.length, 1)
   assert.deepEqual(
-    [rows[0].recipient_email, rows[0].order_reference, rows[0].template_version, rows[0].idempotency_key, rows[0].status],
-    ['maya@gmail.com', order.tracking_id, 'customer-order-cancelled:v1', `order:${order.id}:customer-order-cancelled:v1`, 'pending'],
+    [rows[0].recipient_email, rows[0].order_reference, rows[0].template_version, rows[0].status],
+    ['maya@gmail.com', order.tracking_id, 'customer-order-cancelled:v2', 'pending'],
   )
+  assert.match(rows[0].idempotency_key, /^outbox:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
   // Cancelling again is refused before anything is written, so nothing is queued or woken twice.
   await assert.rejects(service.transition(String(order.id), 'cancel', admin), (error) => error.status === 409)
   await assert.rejects(service.transition(String(order.id), 'confirm', admin), (error) => error.status === 409)
@@ -756,7 +759,7 @@ test('a failed cancellation email insert rolls the whole cancellation back', asy
     return typeof value === 'function' ? value.bind(inner) : value
   } })
   const admin = (await one("INSERT INTO admins(username,email,name,password_hash) VALUES('fail_admin','fail-admin@example.com','Fail Admin','unused') RETURNING id")).id
-  await assert.rejects(createOrderService({ db: wrap(pool, false), baseUrl: '/media' }).transition(String(order.id), 'cancel', admin))
+  await assert.rejects(createOrderService({ db: wrap(pool, false), baseUrl: '/media', ...WITHOUT_ORDER_LIMITS }).transition(String(order.id), 'cancel', admin))
   const after = await business(order.id, item.variantId)
   assert.equal(after.order.status, 'pending_confirmation')
   assert.deepEqual([after.stock, after.history], [before.stock, before.history], 'the reservation and history are untouched')
@@ -773,13 +776,13 @@ test('the dispatcher sends the cancellation once with its stable key, and a sent
   await service.transition(String(order.id), 'cancel', admin)
   assert.deepEqual(await dispatcher.runOnce(), { claimed: 1, sent: 1, retrying: 0, failed: 0 })
   for (let wake = 0; wake < 3; wake += 1) assert.equal((await dispatcher.runOnce()).claimed, 0)
-  const cancellation = sent.find((message) => message.idempotencyKey.includes('customer-order-cancelled'))
-  assert.equal(cancellation.idempotencyKey, `order:${order.id}:customer-order-cancelled:v1`)
+  const row = (await outbox()).find((entry) => entry.message_type === EMAIL_MESSAGE.CUSTOMER_CANCELLATION)
+  const cancellation = sent.find((message) => message.idempotencyKey === row.idempotency_key)
   assert.equal(cancellation.to, 'maya@gmail.com')
   assert.match(cancellation.subject, /cancelled/i)
   assert.match(cancellation.html, /Your order has been cancelled/)
-  const row = (await outbox()).find((entry) => entry.message_type === EMAIL_MESSAGE.CUSTOMER_CANCELLATION)
-  assert.deepEqual([row.status, row.provider_message_id, row.attempt_count], ['sent', 'msg-2', 1])
+  const after = (await outbox()).find((entry) => entry.message_type === EMAIL_MESSAGE.CUSTOMER_CANCELLATION)
+  assert.deepEqual([after.status, after.provider_message_id, after.attempt_count], ['sent', 'msg-2', 1])
 })
 
 test('the cancellation template is complete, escaped, on brand, in HTML and text, and promises no refund', () => {
@@ -803,9 +806,10 @@ test('the cancellation template is complete, escaped, on brand, in HTML and text
     assert.match(value, /https:\/\/shop\.example\/track-order/)
     assert.doesNotMatch(value, /refund|reimburse|money back/i, 'no unsupported refund promise')
     assert.doesNotMatch(value, /SKU-1|\+96170123456/, 'no Admin-only detail')
+    assert.doesNotMatch(value, /Maya|maya@|Hamra|Main Street|script/i, 'T-C11: nothing the customer typed')
   }
   assert.doesNotMatch(email.html, /<script>|<b>/)
-  assert.match(email.html, /&lt;script&gt;/)
-  assert.match(email.text, /^Hi /)
+  assert.match(email.html, /&lt;b&gt;Rose Bag/)
+  assert.match(email.text, /^Hello,/)
   assert.doesNotMatch(email.text, /<(?:table|tr|td|p|h1|h2|a|br|img)/, 'the text part carries no template markup')
 })

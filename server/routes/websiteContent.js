@@ -1,8 +1,9 @@
 import { Router } from 'express'
+import { ROUTER_OPTIONS } from './options.js'
 import { validateContentSection, validateContentVersion } from '../validation/storeContent.js'
 
 export function createWebsiteContentRouter({ service }) {
-  const router = Router()
+  const router = Router(ROUTER_OPTIONS)
   router.get('/', async (_req, res, next) => {
     try {
       res.json({ content: await service.getCurrent() })

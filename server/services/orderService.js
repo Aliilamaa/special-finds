@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { ORDERS_PER_CONTACT_PER_DAY } from '../../shared/limits.js'
 import { withTransaction } from '../db/pool.js'
 import { variantPrice } from '../domain/product.js'
 import { enqueueCancellationEmail, enqueueOrderEmails, findOrderEmailStates } from '../repositories/emailOutboxRepository.js'
@@ -21,16 +22,19 @@ import {
   insertOrderNotification,
   insertPayment,
   insertStatusHistory,
+  lockAndCountContactOrders,
   lockCheckoutVariants,
   lockOrderVariants,
   lockProducts,
   markAllNotificationsRead,
   overviewFacts,
   revenueFacts,
+  setCheckoutPaused,
   setNotificationRead,
   updateOrderPayment,
   updateOrderStatus,
 } from '../repositories/orderRepository.js'
+import { insertSecurityEvent, SECURITY_EVENTS } from '../security/events.js'
 import { HttpError } from '../utils/http-error.js'
 
 const TRACKING_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -44,10 +48,11 @@ function trackingId() {
   return `SF-${[...bytes].map((byte) => TRACKING_CHARS[byte % TRACKING_CHARS.length]).join('')}`
 }
 
+// COD only at launch (owner decision D24, 2026-10-22): Whish payments are no longer recorded; existing Whish rows stay
+// readable. Cancel as spam sends the customer nothing (D10).
 const allowedActions = (order) => {
-  if (order.status === 'pending_confirmation') return ['confirm', 'cancel']
-  if (order.status === 'confirmed') return order.payment_status === 'unpaid'
-    ? ['out_for_delivery', 'mark_whish_paid'] : ['out_for_delivery']
+  if (order.status === 'pending_confirmation') return ['confirm', 'cancel', 'cancel_spam']
+  if (order.status === 'confirmed') return ['out_for_delivery']
   if (order.status === 'out_for_delivery') return ['delivery_failed']
   return []
 }
@@ -184,13 +189,33 @@ function translate(error) {
   return error
 }
 
-export function createOrderService({ db, baseUrl = '/media', onEmailsEnqueued, onOrderCreated }) {
+const paused = () => new HttpError(503, 'checkout_paused', 'Checkout is paused right now. Please try again later.')
+const contactLimit = () => new HttpError(429, 'order_limit_reached', 'This email or phone number has reached today’s order limit. Please contact Special Finds to order more.')
+
+// Post-commit and best-effort: an email wake or realtime invalidation never fails or delays the action.
+const fire = (hook) => { try { Promise.resolve(hook?.()).catch(() => {}) } catch { /* ignored */ } }
+
+/**
+ * `securityEvents` (createSecurityEvents) records what happens after a rollback (a refused checkout) or after commit
+ * (customer emails held by the budget); audits that belong to a change commit with it.
+ */
+export function createOrderService({ db, baseUrl = '/media', onEmailsEnqueued, onOrderCreated, securityEvents, ordersPerContactPerDay = ORDERS_PER_CONTACT_PER_DAY }) {
+  const record = (entry) => securityEvents?.record(entry)
   return Object.freeze({
-    async checkout(values) {
+    async checkout(values, { req } = {}) {
       try {
         const result = await withTransaction(db, async (client) => {
           const replay = await existingConfirmation(client, values.checkoutKey, values, baseUrl)
           if (replay) return { confirmation: replay, created: false }
+          // Kill switch and per-contact caps (B5.1): before any row lock, so a refused attempt blocks nobody.
+          const settings = await findStoreDeliverySettings(client)
+          if (settings.checkout_paused) throw paused()
+          const contact = await lockAndCountContactOrders(client, values.customer)
+          // An identical retry may have committed this very Order while this one waited on the contact lock: it is a
+          // replay (same payload binding), not a new Order, so it must not meet the cap.
+          const afterContactWait = await existingConfirmation(client, values.checkoutKey, values, baseUrl)
+          if (afterContactWait) return { confirmation: afterContactWait, created: false }
+          if (contact.by_email >= ordersPerContactPerDay || contact.by_phone >= ordersPerContactPerDay) throw contactLimit()
 
           const productIds = [...new Set(values.lines.map(({ productId }) => productId))].sort((a, b) => BigInt(a) < BigInt(b) ? -1 : 1)
           const variantIds = [...new Set(values.lines.map(({ variantId }) => variantId))].sort((a, b) => BigInt(a) < BigInt(b) ? -1 : 1)
@@ -205,7 +230,6 @@ export function createOrderService({ db, baseUrl = '/media', onEmailsEnqueued, o
           const byId = new Map(rows.map((row) => [String(row.variant_id), row]))
           const lines = values.lines.map((line) => quoteLine(byId.get(line.variantId) ?? {}, line, baseUrl))
           const subtotalCents = lines.reduce((sum, line) => sum + line.lineCents, 0)
-          const settings = await findStoreDeliverySettings(client)
           const deliveryFeeCents = deliveryFee(settings, values.delivery.zone)
           if (deliveryFeeCents == null) throw new HttpError(409, 'delivery_unavailable', 'Delivery is not configured for the selected zone.')
           const totalCents = subtotalCents + deliveryFeeCents
@@ -229,7 +253,7 @@ export function createOrderService({ db, baseUrl = '/media', onEmailsEnqueued, o
           for (let index = 0; index < lines.length; index += 1) await insertOrderItem(client, order.id, index + 1, lines[index])
           await insertStatusHistory(client, order.id, null, 'pending_confirmation')
           await insertOrderNotification(client, order.id)
-          await enqueueOrderEmails(client, {
+          const emails = await enqueueOrderEmails(client, {
             orderId: order.id,
             reference: order.tracking_id,
             customerEmail: order.customer_email,
@@ -238,16 +262,20 @@ export function createOrderService({ db, baseUrl = '/media', onEmailsEnqueued, o
           return {
             confirmation: await aggregate(client, order, baseUrl, { publicOnly: true, confirmation: true }),
             created: true,
+            orderId: order.id,
+            emails,
           }
         })
-        // Post-commit and best-effort: email wake and realtime invalidation never fail or delay Checkout.
         if (result.created) {
-          for (const hook of [onEmailsEnqueued, onOrderCreated]) {
-            try { Promise.resolve(hook?.()).catch(() => {}) } catch { /* ignored */ }
-          }
+          fire(onEmailsEnqueued)
+          fire(onOrderCreated)
+          if (result.emails.held) await record({ event: SECURITY_EVENTS.emailBudgetHeld, outcome: 'refused', orderId: result.orderId, req })
         }
         return result.confirmation
-      } catch (error) { throw translate(error) }
+      } catch (error) {
+        if (error?.code === 'order_limit_reached') await record({ event: SECURITY_EVENTS.orderLimitReached, outcome: 'refused', req })
+        throw translate(error)
+      }
     },
 
     async track({ trackingId: id, phone }) {
@@ -285,40 +313,73 @@ export function createOrderService({ db, baseUrl = '/media', onEmailsEnqueued, o
       }))
     },
 
-    async transition(id, action, adminId) {
-      let queued = 0
+    async transition(id, action, adminId, { req } = {}) {
+      let emails = { queued: 0, held: 0 }
       try {
-        queued = await withTransaction(db, async (client) => {
+        emails = await withTransaction(db, async (client) => {
           const order = await findOrderById(client, id, { lock: true })
           if (!order) throw notFound()
           const target = {
-            confirm: ['pending_confirmation', 'confirmed'], cancel: ['pending_confirmation', 'cancelled'],
+            confirm: ['pending_confirmation', 'confirmed'], cancel: ['pending_confirmation', 'cancelled'], 'cancel-spam': ['pending_confirmation', 'cancelled'],
           }[action]
           if (!target || order.status !== target[0]) throw transition()
           await updateOrderStatus(client, id, target[1])
           await insertStatusHistory(client, id, target[0], target[1], adminId)
+          // Cancel as spam: no customer email, an audit row instead (D10).
+          if (action === 'cancel-spam') {
+            await insertSecurityEvent(client, { event: SECURITY_EVENTS.orderSpamCancelled, outcome: 'success', adminId, orderId: id, req })
+            return { queued: 0, held: 0 }
+          }
           // The customer's cancellation email commits with the cancellation, to their checkout email snapshot.
           return action === 'cancel'
             ? enqueueCancellationEmail(client, { orderId: id, reference: order.tracking_id, customerEmail: order.customer_email })
-            : 0
+            : { queued: 0, held: 0 }
         })
       } catch (error) { throw translate(error) }
-      // Post-commit and best-effort, as at Checkout: the wake never fails or delays the action.
-      if (queued) { try { Promise.resolve(onEmailsEnqueued?.()).catch(() => {}) } catch { /* ignored */ } }
+      if (emails.queued) fire(onEmailsEnqueued)
+      if (emails.held) await record({ event: SECURITY_EVENTS.emailBudgetHeld, outcome: 'refused', orderId: id, req })
       return this.get(id)
     },
 
-    async markWhishPaid(id, { publicId }, adminId) {
+    /**
+     * Bulk cancel as spam (D10): every given Order must still be Pending, or nothing changes. Locks are taken in id
+     * order. No customer email; one audit row per Order.
+     */
+    async cancelSpam(orderIds, adminId, { req } = {}) {
+      const ids = [...orderIds].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1))
       try {
         await withTransaction(db, async (client) => {
-          const order = await findOrderById(client, id, { lock: true })
-          if (!order) throw notFound()
-          if (order.status !== 'confirmed' || order.payment_status !== 'unpaid') throw transition()
-          await insertPayment(client, { orderId: id, kind: 'payment', method: 'whish', amountCents: order.total_cents, whishPublicId: publicId, adminId })
-          await updateOrderPayment(client, id, 'paid', 'whish')
+          const orders = []
+          for (const id of ids) orders.push(await findOrderById(client, id, { lock: true }))
+          const blocked = ids.filter((id, index) => orders[index]?.status !== 'pending_confirmation')
+          if (blocked.length) {
+            throw new HttpError(409, 'orders_not_pending', 'Only Pending orders can be cancelled as spam. Refresh the list and try again.', { details: { orderIds: blocked } })
+          }
+          for (const id of ids) {
+            await updateOrderStatus(client, id, 'cancelled')
+            await insertStatusHistory(client, id, 'pending_confirmation', 'cancelled', adminId)
+            await insertSecurityEvent(client, { event: SECURITY_EVENTS.orderSpamCancelled, outcome: 'success', adminId, orderId: id, req })
+          }
         })
       } catch (error) { throw translate(error) }
-      return this.get(id)
+      return { cancelled: ids }
+    },
+
+    // COD only (D24): the manual Whish recording is refused; nothing is written.
+    async markWhishPaid() {
+      throw new HttpError(409, 'whish_disabled', 'This store accepts cash on delivery only; Whish payments are not recorded.')
+    },
+
+    // The checkout kill switch (B5.1), audited.
+    async checkoutStatus() {
+      return { paused: Boolean((await findStoreDeliverySettings(db)).checkout_paused) }
+    },
+    async setCheckoutPaused(paused, adminId, { req } = {}) {
+      return withTransaction(db, async (client) => {
+        const value = await setCheckoutPaused(client, paused)
+        await insertSecurityEvent(client, { event: SECURITY_EVENTS.checkoutPausedChanged, outcome: 'success', adminId, req })
+        return { paused: value }
+      })
     },
 
     async dispatch(id, adminId) {

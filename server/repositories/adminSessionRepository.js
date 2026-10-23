@@ -1,6 +1,6 @@
 import {
   SESSION_HARD_LIFETIME_SECONDS,
-  SESSION_IDLE_LIFETIME_DAYS,
+  SESSION_IDLE_LIFETIME_SECONDS,
   SESSION_REFRESH_MINUTES,
 } from '../security/session.js'
 
@@ -24,8 +24,8 @@ export async function deleteExpiredSessions(db) {
   await db.query(
     `DELETE FROM admin_sessions
      WHERE expires_at <= clock_timestamp()
-        OR last_seen_at < clock_timestamp() - ($1 * interval '1 day')`,
-    [SESSION_IDLE_LIFETIME_DAYS],
+        OR last_seen_at < clock_timestamp() - ($1 * interval '1 second')`,
+    [SESSION_IDLE_LIFETIME_SECONDS],
   )
 }
 
@@ -38,9 +38,9 @@ export async function findValidSession(db, tokenHash) {
      JOIN admins AS admin ON admin.id = session.admin_id
      WHERE session.token_hash = $1
        AND session.expires_at > clock_timestamp()
-       AND session.last_seen_at >= clock_timestamp() - ($2 * interval '1 day')
+       AND session.last_seen_at >= clock_timestamp() - ($2 * interval '1 second')
        AND admin.is_enabled = true`,
-    [tokenHash, SESSION_IDLE_LIFETIME_DAYS],
+    [tokenHash, SESSION_IDLE_LIFETIME_SECONDS],
   )
   return result.rows[0] ?? null
 }
@@ -55,7 +55,7 @@ export async function authenticateSession(db, tokenHash) {
        JOIN admins AS admin ON admin.id = session.admin_id
        WHERE session.token_hash = $1
          AND session.expires_at > clock_timestamp()
-         AND session.last_seen_at >= clock_timestamp() - ($2 * interval '1 day')
+         AND session.last_seen_at >= clock_timestamp() - ($2 * interval '1 second')
          AND admin.is_enabled = true
      ), refreshed AS (
        UPDATE admin_sessions AS session
@@ -69,7 +69,7 @@ export async function authenticateSession(db, tokenHash) {
      UNION ALL
      SELECT * FROM valid WHERE NOT EXISTS (SELECT 1 FROM refreshed)
      LIMIT 1`,
-    [tokenHash, SESSION_IDLE_LIFETIME_DAYS, SESSION_REFRESH_MINUTES],
+    [tokenHash, SESSION_IDLE_LIFETIME_SECONDS, SESSION_REFRESH_MINUTES],
   )
   return result.rows[0] ?? null
 }
@@ -82,4 +82,9 @@ export async function refreshSession(db, id) {
        AND last_seen_at < clock_timestamp() - ($2 * interval '1 minute')`,
     [id, SESSION_REFRESH_MINUTES],
   )
+}
+
+// Every other session of this Admin: an account change keeps only the session that made it.
+export async function deleteOtherSessionsForAdmin(db, adminId, keepTokenHash) {
+  await db.query('DELETE FROM admin_sessions WHERE admin_id = $1 AND token_hash IS DISTINCT FROM $2', [adminId, keepTokenHash])
 }

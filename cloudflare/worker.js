@@ -1,5 +1,5 @@
 import { Container, getContainer } from '@cloudflare/containers'
-import { containerEnvironment, routeRequest } from './router.js'
+import { containerEnvironment, routeDeployment } from './router.js'
 
 export class BackendContainer extends Container {
   defaultPort = 3000
@@ -21,7 +21,7 @@ export class BackendContainer extends Container {
 
 export default {
   fetch(request, env) {
-    return routeRequest(request, {
+    return routeDeployment(request, env, {
       assets: env.ASSETS,
       backend: getContainer(env.BACKEND_CONTAINER, 'primary'),
     })

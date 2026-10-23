@@ -339,7 +339,7 @@ test('below-Reserved acknowledgement changes stock only: orders, lines, statuses
   assert.equal((await getJson('/inventory/summary')).summary.restockNeeded, 1)
 })
 
-test('storefront reflects Inventory on the next normal read; hard delete takes Inventory history with it (010, 016)', async () => {
+test('storefront reflects Inventory on the next normal read; hard delete takes Inventory history with it (010); an ordered Product keeps it (D26)', async () => {
   const item = await simple({ stock: 1, threshold: 2 })
   const publicProduct = async (slug) => (await (await request('GET', `/products/${slug}`, { prefix: '/api/v1/storefront', session: null })).json()).product
   assert.deepEqual([(await publicProduct(item.slug)).availableQuantity, (await publicProduct(item.slug)).stockState], [1, 'low_stock'])
@@ -350,11 +350,12 @@ test('storefront reflects Inventory on the next normal read; hard delete takes I
   // Never ordered: deletes with its Inventory history.
   assert.equal((await request('DELETE', `/products/${item.productId}`)).status, 204)
   assert.equal((await one('SELECT count(*)::int AS n FROM stock_movements WHERE variant_id=$1', [item.variantId])).n, 0)
-  // Ordered: deletes too (016); the order line stays, its live links null.
+  // Ordered, even in a cancelled Order: archive-only (D26), so its Inventory history and the order line's links stay.
   const ordered = await simple({ name: 'Ordered', sku: 'ORD-1', stock: 4 })
   await adjust(ordered.variantId, { delta: 1, reason: 'received' })
   const orderId = await order(ordered.productId, ordered.variantId, 1, 'cancelled')
-  assert.equal((await request('DELETE', `/products/${ordered.productId}`)).status, 204)
-  assert.equal((await one('SELECT count(*)::int AS n FROM stock_movements WHERE variant_id=$1', [ordered.variantId])).n, 0)
-  assert.deepEqual(await one('SELECT product_id,variant_id,product_name FROM order_items WHERE order_id=$1', [orderId]), { product_id: null, variant_id: null, product_name: 'Snapshot' })
+  const movements = (await one('SELECT count(*)::int AS n FROM stock_movements WHERE variant_id=$1', [ordered.variantId])).n
+  assert.equal((await request('DELETE', `/products/${ordered.productId}`)).status, 409)
+  assert.equal((await one('SELECT count(*)::int AS n FROM stock_movements WHERE variant_id=$1', [ordered.variantId])).n, movements)
+  assert.deepEqual(await one('SELECT product_id::text,variant_id::text,product_name FROM order_items WHERE order_id=$1', [orderId]), { product_id: String(ordered.productId), variant_id: String(ordered.variantId), product_name: 'Snapshot' })
 })

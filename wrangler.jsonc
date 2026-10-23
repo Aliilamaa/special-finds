@@ -4,6 +4,17 @@
   "main": "cloudflare/worker.js",
   "compatibility_date": "2026-10-11",
   "workers_dev": false,
+  "preview_urls": false,
+  "build": {
+    "command": "npm run build && node cloudflare/check-dist.js production"
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false
+    }
+  },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
@@ -23,6 +34,11 @@
       "instance_type": "basic",
       "constraints": {
         "regions": ["EEUR"]
+      },
+      "observability": {
+        "logs": {
+          "enabled": true
+        }
       }
     }
   ],
@@ -42,6 +58,7 @@
   },
   "vars": {
     "NODE_ENV": "production",
+    "DEPLOY_ENV": "production",
     "APP_ORIGIN": "https://specialfindslb.com",
     "TRUST_PROXY": "1",
     "MEDIA_STORAGE": "r2",
@@ -49,22 +66,30 @@
     "R2_PUBLIC_BASE_URL": "https://media.specialfindslb.com",
     "EMAIL_DELIVERY": "resend",
     "RESEND_FROM_EMAIL": "orders@specialfindslb.com",
-    "RESEND_FROM_NAME": "Special Finds"
+    "RESEND_FROM_NAME": "Special Finds",
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": ""
   },
   "env": {
     "staging": {
       "name": "special-finds-staging",
-      "workers_dev": true,
+      "workers_dev": false,
+      "preview_urls": false,
+      "build": {
+        "command": "npm run build:staging && node cloudflare/check-dist.js staging"
+      },
+      "observability": {
+        "enabled": true,
+        "logs": {
+          "enabled": true,
+          "invocation_logs": false
+        }
+      },
       "assets": {
         "directory": "./dist",
         "binding": "ASSETS",
         "not_found_handling": "none",
-        "run_worker_first": [
-          "/api",
-          "/api/*",
-          "/media",
-          "/media/*"
-        ]
+        "run_worker_first": true
       },
       "containers": [
         {
@@ -74,6 +99,11 @@
           "instance_type": "basic",
           "constraints": {
             "regions": ["EEUR"]
+          },
+          "observability": {
+            "logs": {
+              "enabled": true
+            }
           }
         }
       ],
@@ -93,14 +123,16 @@
       },
       "vars": {
         "NODE_ENV": "production",
-        "APP_ORIGIN": "https://special-finds-staging.specialfindslb.workers.dev",
+        "DEPLOY_ENV": "staging",
+        "APP_ORIGIN": "https://staging.special-finds.invalid",
         "TRUST_PROXY": "1",
         "MEDIA_STORAGE": "r2",
-        "R2_BUCKET_NAME": "special-finds-media",
-        "R2_PUBLIC_BASE_URL": "https://media.specialfindslb.com",
-        "EMAIL_DELIVERY": "resend",
-        "RESEND_FROM_EMAIL": "orders@specialfindslb.com",
-        "RESEND_FROM_NAME": "Special Finds"
+        "R2_BUCKET_NAME": "special-finds-media-staging",
+        "R2_PUBLIC_BASE_URL": "https://media.staging.special-finds.invalid",
+        "EMAIL_DELIVERY": "sink",
+        "ACCESS_TEAM_DOMAIN": "",
+        "ACCESS_AUD": "",
+        "DATABASE_ALLOWED_HOSTS": ""
       }
     }
   }

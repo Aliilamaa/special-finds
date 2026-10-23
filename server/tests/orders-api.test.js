@@ -3,11 +3,11 @@ import { after, before, beforeEach, test } from 'node:test'
 import { createApp } from '../app.js'
 import { loadConfig } from '../config.js'
 import { createPool } from '../db/pool.js'
-import { renderOrderEmail } from '../email/templates.js'
-import { EMAIL_MESSAGE, findOrderEmailSnapshot } from '../repositories/emailOutboxRepository.js'
+import { findOrderEmailSnapshot } from '../repositories/emailOutboxRepository.js'
 import { assertTestDatabase } from '../db/safety.js'
 import { createSessionToken, hashSessionToken } from '../security/session.js'
 import { resetTestDatabase } from './database.js'
+import { WITHOUT_ORDER_LIMITS } from './test-limits.js'
 
 const silent = { error() {} }
 let adminId, baseUrl, config, cookie, pool, server, sequence = 0
@@ -47,7 +47,7 @@ before(async () => {
   config = loadConfig(process.env)
   pool = createPool(config, silent)
   await assertTestDatabase(pool)
-  const app = createApp({ db: pool, config, logger: silent })
+  const app = createApp({ db: pool, config, logger: silent, ...WITHOUT_ORDER_LIMITS })
   server = await new Promise((resolve, reject) => { const listening = app.listen(0, '127.0.0.1', () => resolve(listening)); listening.once('error', reject) })
   baseUrl = `http://127.0.0.1:${server.address().port}`
 })
@@ -225,22 +225,22 @@ test('COD dispatch and failure atomically move stock and append one payment plus
   ])
 })
 
-test('Whish recognizes revenue once; dispatch and failure move stock without reversal', async () => {
+test('COD only (D24): recording a Whish payment is refused and writes nothing; the Order stays payable by COD', async () => {
   const item = await product()
   const order = (await (await publicPost('/orders', checkoutBody(item))).json()).order
   const orderId = await orderIdFor(order)
   await admin('POST', `/orders/${orderId}/confirm`, {})
-  assert.equal((await admin('POST', `/orders/${orderId}/mark-whish-paid`, { publicId: '' })).status, 422)
-  let response = await admin('POST', `/orders/${orderId}/mark-whish-paid`, { publicId: '  WH-123  ' })
-  let detail = (await response.json()).order
-  assert.deepEqual([detail.status, detail.paymentStatus, detail.paymentMethod, detail.whishPublicId], ['confirmed', 'paid', 'whish', 'WH-123'])
-  assert.equal((await admin('POST', `/orders/${orderId}/mark-whish-paid`, { publicId: 'WH-123' })).status, 409)
-  await admin('POST', `/orders/${orderId}/out-for-delivery`, {})
-  response = await admin('POST', `/orders/${orderId}/delivery-failed`, {})
-  detail = (await response.json()).order
-  assert.deepEqual([detail.status, detail.paymentStatus, detail.whishPublicId], ['delivery_failed', 'paid', 'WH-123'])
-  assert.deepEqual((await pool.query('SELECT kind,method,amount_cents FROM payment_transactions')).rows, [{ kind: 'payment', method: 'whish', amount_cents: 4500 }])
-  assert.equal((await one('SELECT stock FROM product_variants WHERE id=$1', [item.variantId])).stock, 3)
+  const detail = await (await admin('GET', `/orders/${orderId}`)).json()
+  assert.deepEqual(detail.order.allowedActions, ['out_for_delivery'], 'no Whish action is offered')
+  for (const body of [{ publicId: 'WH-123' }, { publicId: '' }, {}]) {
+    const refused = await admin('POST', `/orders/${orderId}/mark-whish-paid`, body)
+    assert.equal(refused.status, 409)
+    assert.equal((await refused.json()).error.code, 'whish_disabled')
+  }
+  assert.equal((await one('SELECT count(*)::int AS count FROM payment_transactions')).count, 0)
+  assert.deepEqual(await one('SELECT payment_status, payment_method FROM orders WHERE id=$1', [orderId]), { payment_status: 'unpaid', payment_method: 'cod' })
+  assert.equal((await admin('POST', `/orders/${orderId}/out-for-delivery`, {})).status, 200)
+  assert.deepEqual((await pool.query('SELECT kind,method,amount_cents FROM payment_transactions')).rows, [{ kind: 'payment', method: 'cod', amount_cents: 4500 }])
 })
 
 test('below-reserved stock blocks dispatch with no side effects until stock is restored', async () => {
@@ -440,7 +440,7 @@ test('hostile text is parameterized and remains plain snapshot data; public resp
   const orderId = await orderIdFor(placed)
   await admin('POST', `/orders/${orderId}/confirm`, {})
   const whish = await admin('POST', `/orders/${orderId}/mark-whish-paid`, { publicId: "WH-1'); DROP TABLE orders;--<script>" })
-  assert.equal(whish.status, 200)
+  assert.equal(whish.status, 409, 'COD only (D24)')
   const tracked = await publicPost('/track-order', { trackingId: placed.reference, phone: '70 123 456' })
   const publicText = JSON.stringify(await tracked.json())
   assert.doesNotMatch(publicText, /WH-1|payment|revenue|admin|checkoutKey|customer_email|recipientMasked|lastFailure|providerMessageId|email_outbox|attempts/i)
@@ -461,7 +461,7 @@ test('all Step 5 Admin surfaces reject bad session states and production origin 
   for (const path of paths) assert.equal((await request('GET', `/admin${path}`, { session: cookie })).status, 401, `disabled ${path}`)
   await pool.query('UPDATE admins SET is_enabled=true WHERE id=$1', [adminId])
 
-  const production = createApp({ db: pool, config: { ...config, nodeEnv: 'production' }, logger: silent })
+  const production = createApp({ db: pool, config: { ...config, nodeEnv: 'production' }, logger: silent, ...WITHOUT_ORDER_LIMITS })
   const productionServer = await new Promise((resolve) => { const listening = production.listen(0, '127.0.0.1', () => resolve(listening)) })
   const url = `http://127.0.0.1:${productionServer.address().port}/api/v1`
   try {
@@ -612,7 +612,7 @@ test('Order snapshots, status history and finance ledger reject direct mutation'
   assert.equal((await one('SELECT amount_cents FROM payment_transactions WHERE order_id=$1', [orderId])).amount_cents, 4500)
 })
 
-test('a Product in order history hard-deletes while every Order surface keeps its snapshot', async () => {
+test('a Product in order history can only be archived (D26); delete is refused and changes nothing, Orders keep their snapshot', async () => {
   const item = await product({ name: 'Gone Bag', sku: 'GONE-1', stock: 5 })
   const kept = await product({ name: 'Kept Bag', sku: 'KEPT-1' })
   const place = async (lines) => {
@@ -630,7 +630,6 @@ test('a Product in order history hard-deletes while every Order surface keeps it
   const pending = await place([item]); const toCancel = await place([item])
 
   const ok = async (response) => { assert.equal(response.status, 200); return response.json() }
-  const withoutLinks = (value) => JSON.parse(JSON.stringify(value, (key, field) => key === 'productId' || key === 'variantId' ? undefined : field))
   const facts = async () => ({
     detail: (await ok(await admin('GET', `/orders/${delivered.id}`))).order,
     tracked: (await ok(await publicPost('/track-order', { trackingId: delivered.order.reference, phone: '70 123 456' }))).order,
@@ -649,48 +648,33 @@ test('a Product in order history hard-deletes while every Order surface keeps it
   const { slug } = await one('SELECT slug FROM products WHERE id=$1', [item.productId])
   assert.equal((await request('GET', `/storefront/products/${slug}`)).status, 200)
 
-  assert.equal((await admin('DELETE', `/products/${item.productId}`)).status, 204)
-  assert.equal((await one('SELECT count(*)::int AS count FROM products WHERE id=$1', [item.productId])).count, 0)
-  assert.equal((await one('SELECT count(*)::int AS count FROM product_variants WHERE product_id=$1', [item.productId])).count, 0)
-  assert.equal((await one('SELECT count(*)::int AS count FROM stock_movements WHERE variant_id=$1', [item.variantId])).count, 0)
-  assert.equal((await one('SELECT count(*)::int AS count FROM sku_registry WHERE sku_key=$1', ['gone-1'])).count, 0)
-  assert.equal((await one('SELECT count(*)::int AS count FROM products WHERE id=$1', [kept.productId])).count, 1)
+  // Archive-only once ever ordered (owner decision D26): the delete is refused before anything changes.
+  const refused = await admin('DELETE', `/products/${item.productId}`)
+  assert.equal(refused.status, 409)
+  assert.equal((await refused.json()).error.code, 'product_ordered')
+  assert.deepEqual(await facts(), before)
+  for (const table of ['products', 'product_variants']) assert.equal((await one(`SELECT count(*)::int AS count FROM ${table} WHERE ${table === 'products' ? 'id' : 'product_id'}=$1`, [item.productId])).count, 1, table)
+  assert.equal((await one('SELECT count(*)::int AS count FROM sku_registry WHERE sku_key=$1', ['gone-1'])).count, 1)
+
+  // Archive takes it off the storefront; every Order surface keeps its snapshot and live links.
+  assert.equal((await admin('PATCH', `/products/${item.productId}/status`, { status: 'archived' })).status, 200)
   assert.equal((await request('GET', `/storefront/products/${slug}`)).status, 404)
-
   const after = await facts()
-  // Only the deleted Product's live links changed: every snapshot column, Order, history, payment and email is identical.
-  const strip = (rows) => rows.map(({ product_id: _p, variant_id: _v, ...rest }) => rest)
-  assert.deepEqual(strip(after.items), strip(before.items))
-  for (const row of after.items) {
-    const gone = before.items.find(({ id: itemId }) => itemId === row.id).product_id === item.productId
-    assert.deepEqual([row.product_id, row.variant_id], gone ? [null, null] : [kept.productId, kept.variantId])
-  }
-  for (const key of ['orders', 'history', 'payments', 'outbox', 'email', 'transactions', 'list']) assert.deepEqual(after[key], before[key], key)
-  assert.deepEqual(withoutLinks(after.detail), withoutLinks(before.detail))
-  assert.deepEqual(withoutLinks(after.tracked), withoutLinks(before.tracked))
-  assert.deepEqual(withoutLinks(after.revenue), withoutLinks(before.revenue))
-  const goneLine = after.detail.lines.find(({ name }) => name === 'Gone Bag')
-  assert.deepEqual([goneLine.productId, goneLine.variantId, goneLine.sku, goneLine.unitCents, goneLine.lineCents], [null, null, 'GONE-1', 4000, 4000])
-  assert.equal(after.detail.lines.find(({ name }) => name === 'Kept Bag').productId, kept.productId)
-  assert.equal(after.revenue.topProducts.find(({ name }) => name === 'Gone Bag').productId, null)
-  assert.match(renderOrderEmail({ messageType: EMAIL_MESSAGE.CUSTOMER_ACKNOWLEDGMENT, snapshot: after.email, appOrigin: config.appOrigin }).html, /Gone Bag/)
+  for (const key of Object.keys(before)) assert.deepEqual(after[key], before[key], key)
+  assert.ok(after.items.every((row) => row.product_id !== null))
 
-  // Open Orders of the deleted Product still finish: no live stock to move, the ledger is exact.
+  // Open Orders of the archived Product still finish with exact stock and ledger effects.
   let response = await admin('POST', `/orders/${toCancel.id}/cancel`, {})
   assert.equal(response.status, 200)
-  assert.equal((await one("SELECT count(*)::int AS count FROM email_outbox WHERE order_id=$1 AND message_type='customer_order_cancelled'", [toCancel.id])).count, 1)
   for (const action of ['confirm', 'out-for-delivery', 'delivery-failed']) {
     response = await admin('POST', `/orders/${pending.id}/${action}`, {})
     assert.equal(response.status, 200, action)
   }
   assert.deepEqual((await pool.query('SELECT kind,amount_cents FROM payment_transactions WHERE order_id=$1 ORDER BY id', [pending.id])).rows, [{ kind: 'payment', amount_cents: 4500 }, { kind: 'reversal', amount_cents: -4500 }])
-  assert.equal((await one('SELECT count(*)::int AS count FROM stock_movements WHERE order_id=$1', [pending.id])).count, 0)
-
-  // The links are the only thing that may change, and only once the Product is gone.
-  await assert.rejects(pool.query('UPDATE order_items SET product_id=NULL,variant_id=NULL WHERE product_id=$1', [kept.productId]), (error) => error.code === '55000')
-  await assert.rejects(pool.query("UPDATE order_items SET product_name='Changed' WHERE product_id IS NULL"), (error) => error.code === '55000')
-  await assert.rejects(pool.query('DELETE FROM order_items WHERE product_id IS NULL'), (error) => error.code === '55000')
-  await assert.rejects(pool.query('UPDATE order_items SET variant_id=NULL WHERE product_id=$1', [kept.productId]), (error) => error.code === '23514' || error.code === '55000')
+  assert.deepEqual((await pool.query('SELECT reason, quantity_change FROM stock_movements WHERE order_id=$1 ORDER BY id', [pending.id])).rows, [{ reason: 'order_dispatch', quantity_change: -1 }, { reason: 'delivery_failed_return', quantity_change: 1 }])
+  // A Product never ordered still hard-deletes.
+  const fresh = await product({ name: 'Never Ordered', sku: 'FRESH-1' })
+  assert.equal((await admin('DELETE', `/products/${fresh.productId}`)).status, 204)
 })
 
 test('the notification list keeps every unread entry plus the 50 newest, so it never grows with history', async () => {
@@ -723,7 +707,7 @@ test('Today, period filters and revenue days are Beirut days even in a GMT sessi
       [crypto.randomUUID()],
     )
     await pool.query(`INSERT INTO payment_transactions(order_id,kind,method,amount_cents,admin_id,occurred_at) VALUES ($1,'payment','cod',1000,$2,${earlyToday})`, [order.id, adminId])
-    const service = createOrderService({ db: gmt })
+    const service = createOrderService({ db: gmt, ...WITHOUT_ORDER_LIMITS })
     const today = await service.list({ page: 1, pageSize: 10, search: '', status: '', payment: '', period: '1' })
     assert.deepEqual(today.items.map(({ id }) => id), [String(order.id)])
     const ledger = await service.transactions({ page: 1, pageSize: 10, search: '', period: '1', status: '' })

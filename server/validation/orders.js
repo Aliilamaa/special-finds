@@ -1,4 +1,5 @@
 import { checkCustomerEmail } from '../../shared/customer-email.js'
+import { ORDER_LINE_QUANTITY_MAX, ORDER_LINES_MAX } from '../../shared/limits.js'
 import { normalizePhone } from '../../shared/phone.js'
 import { HttpError } from '../utils/http-error.js'
 
@@ -11,7 +12,8 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
 const PHONE_MESSAGE = 'Enter a valid phone number for the chosen country.'
 const ZONES = new Set(['inside_beirut', 'outside_beirut'])
 const STATUSES = new Set(['pending_confirmation', 'confirmed', 'out_for_delivery', 'delivery_failed', 'cancelled'])
-const ACTIONS = new Set(['confirm', 'cancel', 'out-for-delivery', 'delivery-failed'])
+const ACTIONS = new Set(['confirm', 'cancel', 'cancel-spam', 'out-for-delivery', 'delivery-failed'])
+const SPAM_CANCEL_MAX = 100
 
 const object = (value) => value && typeof value === 'object' && !Array.isArray(value)
 const invalid = (fields) => new HttpError(422, 'validation_error', 'The request contains invalid fields.', { fields })
@@ -61,14 +63,15 @@ export function validateCheckout(body) {
   const building = text(delivery.building, 'delivery.building', fields, 120, { optional: true })
   const notes = text(delivery.notes, 'delivery.notes', fields, 500, { optional: true })
 
-  if (!Array.isArray(body.lines) || body.lines.length < 1 || body.lines.length > 100) fields.lines = 'Add 1 to 100 cart lines.'
+  // Order shape caps (B5.1/D01): enforced here whatever the cart allowed.
+  if (!Array.isArray(body.lines) || body.lines.length < 1 || body.lines.length > ORDER_LINES_MAX) fields.lines = `Add 1 to ${ORDER_LINES_MAX} different items.`
   const seen = new Set()
   const lines = Array.isArray(body.lines) ? body.lines.map((line, index) => {
     const prefix = `lines.${index}.`
     if (!only(line, ['productId', 'variantId', 'quantity', 'expectedRegularCents', 'expectedUnitCents'], fields, prefix)) return null
     const productId = id(line.productId, `${prefix}productId`, fields)
     const variantId = id(line.variantId, `${prefix}variantId`, fields)
-    if (!Number.isSafeInteger(line.quantity) || line.quantity < 1 || line.quantity > 10_000) fields[`${prefix}quantity`] = 'Enter a whole quantity from 1 to 10000.'
+    if (!Number.isSafeInteger(line.quantity) || line.quantity < 1 || line.quantity > ORDER_LINE_QUANTITY_MAX) fields[`${prefix}quantity`] = `Choose 1 to ${ORDER_LINE_QUANTITY_MAX} of each item.`
     const expectedRegularCents = cents(line.expectedRegularCents, `${prefix}expectedRegularCents`, fields)
     const expectedUnitCents = cents(line.expectedUnitCents, `${prefix}expectedUnitCents`, fields)
     if (Number.isSafeInteger(expectedRegularCents) && Number.isSafeInteger(expectedUnitCents) && expectedUnitCents > expectedRegularCents) fields[`${prefix}expectedUnitCents`] = 'The expected price is invalid.'
@@ -165,4 +168,24 @@ export function validateNotificationRead(body) {
   if (typeof body.read !== 'boolean') fields.read = 'Choose true or false.'
   if (Object.keys(fields).length) throw invalid(fields)
   return body.read
+}
+
+/** Bulk cancel-as-spam (owner decision D10): 1 to SPAM_CANCEL_MAX distinct Order ids. */
+export function validateSpamCancel(body) {
+  const fields = {}
+  if (!only(body, ['orderIds'], fields)) throw invalid(fields)
+  const ids = Array.isArray(body.orderIds) ? body.orderIds.map((value, index) => id(value, `orderIds.${index}`, fields)) : []
+  if (!Array.isArray(body.orderIds) || ids.length < 1 || ids.length > SPAM_CANCEL_MAX || new Set(ids).size !== ids.length) {
+    fields.orderIds = `Choose 1 to ${SPAM_CANCEL_MAX} different Orders.`
+  }
+  if (Object.keys(fields).length) throw invalid(fields)
+  return { orderIds: ids }
+}
+
+export function validateCheckoutStatus(body) {
+  const fields = {}
+  if (!only(body, ['paused'], fields)) throw invalid(fields)
+  if (typeof body.paused !== 'boolean') fields.paused = 'Choose whether checkout is paused.'
+  if (Object.keys(fields).length) throw invalid(fields)
+  return body.paused
 }

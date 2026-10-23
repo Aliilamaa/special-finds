@@ -49,7 +49,7 @@ test('test configuration requires a database name ending in _test', () => {
 
 test('production requires an HTTPS application origin', () => {
   assert.throws(
-    () => loadConfig({ ...SAFE_ENV, NODE_ENV: 'production', APP_ORIGIN: 'http://admin.example.com' }),
+    () => loadConfig({ ...SAFE_ENV, NODE_ENV: 'production', DEPLOY_ENV: 'production', APP_ORIGIN: 'http://admin.example.com' }),
     /must use https in production/,
   )
   assert.equal(
@@ -61,6 +61,7 @@ test('production requires an HTTPS application origin', () => {
 // --- Step 8: production configuration contract ---
 const PRODUCTION_ENV = {
   NODE_ENV: 'production',
+  DEPLOY_ENV: 'production',
   APP_ORIGIN: 'https://shop.example',
   DATABASE_URL: 'postgresql://sf_app:prod-db-password-xyz@db.example:5432/special_finds?sslmode=verify-full',
   TRUST_PROXY: '1',
@@ -185,4 +186,91 @@ test('development and test need no Resend, proxy or storage settings and default
     assert.equal(config.mediaStorage, 'local')
   }
   assert.throws(() => loadConfig({ ...SAFE_ENV, EMAIL_DELIVERY: 'resend' }), /RESEND_API_KEY/, 'enabling Resend outside production still needs a key')
+})
+
+// --- WP1: explicit deployment identity (CONFIG) ---
+const STAGING_ENV = {
+  NODE_ENV: 'production',
+  DEPLOY_ENV: 'staging',
+  APP_ORIGIN: 'https://staging.special-finds.invalid',
+  DATABASE_URL: 'postgresql://sf_runtime:staging-db-password-xyz@ep-staging-1.eu-central-1.aws.neon.tech/neondb?sslmode=verify-full',
+  DATABASE_ALLOWED_HOSTS: 'ep-staging-1.eu-central-1.aws.neon.tech',
+  TRUST_PROXY: '1',
+  ...Object.fromEntries(Object.entries(R2_ENV).filter(([name]) => name.startsWith('R2_'))),
+  MEDIA_STORAGE: 'r2',
+  R2_BUCKET_NAME: 'special-finds-media-staging',
+  R2_PUBLIC_BASE_URL: 'https://media.staging.special-finds.invalid',
+  EMAIL_DELIVERY: 'sink',
+}
+
+test('a complete staging configuration loads with the sink and no Resend key; production is unchanged', () => {
+  const staging = loadConfig(STAGING_ENV)
+  assert.deepEqual([staging.nodeEnv, staging.deployEnv, staging.email.delivery, staging.email.resendApiKey], ['production', 'staging', 'sink', undefined])
+  assert.equal(loadConfig({ ...STAGING_ENV, EMAIL_DELIVERY: 'disabled' }).email.delivery, 'disabled')
+  assert.equal(loadConfig({ ...STAGING_ENV, DATABASE_ALLOWED_HOSTS: ' Other.example , EP-STAGING-1.eu-central-1.aws.neon.tech ' }).deployEnv, 'staging')
+  assert.equal(loadConfig(PRODUCTION_ENV).deployEnv, 'production')
+  assert.deepEqual({ ...loadConfig(PRODUCTION_ENV).email }, { delivery: 'resend', fromEmail: 'orders@shop.example', fromName: 'Special Finds', from: 'Special Finds <orders@shop.example>' })
+  assert.equal(loadConfig(SAFE_ENV).deployEnv, 'test', 'development and test default to their NODE_ENV')
+  assert.equal(loadConfig({ ...SAFE_ENV, NODE_ENV: 'development' }).deployEnv, 'development')
+})
+
+test('outside production, Resend delivers only to an exact allowlist from a non-production sender', () => {
+  const resend = { EMAIL_DELIVERY: 'resend', RESEND_API_KEY: 're_STAGINGkey123456', RESEND_FROM_EMAIL: 'qa@staging-mail.example', EMAIL_RECIPIENT_ALLOWLIST: ' Owner@Example.com, qa@example.com ' }
+  for (const env of [{ ...STAGING_ENV, ...resend }, { ...SAFE_ENV, ...resend }]) {
+    assert.deepEqual(loadConfig(env).email.recipientAllowlist, ['owner@example.com', 'qa@example.com'])
+  }
+  assert.equal(loadConfig({ ...STAGING_ENV, ...resend, RESEND_FROM_EMAIL: 'qa@staging.specialfindslb.com' }).email.fromEmail, 'qa@staging.specialfindslb.com', 'a staging sending subdomain is not production')
+})
+
+test('every unsafe deployment combination refuses to start, naming no secret', () => {
+  const cases = [
+    [PRODUCTION_ENV, { DEPLOY_ENV: '' }, /DEPLOY_ENV must be set explicitly in production/],
+    [PRODUCTION_ENV, { DEPLOY_ENV: 'prod' }, /DEPLOY_ENV must be one of/],
+    [PRODUCTION_ENV, { DEPLOY_ENV: 'development' }, /DEPLOY_ENV=development requires NODE_ENV=development/],
+    [SAFE_ENV, { DEPLOY_ENV: 'staging' }, /DEPLOY_ENV=staging requires NODE_ENV=production/],
+    [SAFE_ENV, { DEPLOY_ENV: 'production' }, /DEPLOY_ENV=production requires NODE_ENV=production/],
+    [{ ...SAFE_ENV, NODE_ENV: 'development' }, { DEPLOY_ENV: 'test' }, /DEPLOY_ENV=test requires NODE_ENV=test/],
+    // Production resources outside production.
+    [STAGING_ENV, { APP_ORIGIN: 'https://specialfindslb.com' }, /APP_ORIGIN must not be a production host/],
+    [STAGING_ENV, { APP_ORIGIN: 'https://www.specialfindslb.com' }, /APP_ORIGIN must not be a production host/],
+    [{ ...SAFE_ENV, NODE_ENV: 'development' }, { APP_ORIGIN: 'https://specialfindslb.com' }, /APP_ORIGIN must not be a production host/],
+    [STAGING_ENV, { R2_BUCKET_NAME: 'special-finds-media' }, /must not be production resources/],
+    [STAGING_ENV, { R2_PUBLIC_BASE_URL: 'https://media.specialfindslb.com' }, /must not be production resources/],
+    [SAFE_ENV, { ...R2_ENV, NODE_ENV: 'test', DEPLOY_ENV: '', DATABASE_URL: SAFE_ENV.DATABASE_URL }, /must not be production resources/],
+    // Email.
+    [STAGING_ENV, { EMAIL_DELIVERY: 'resend', RESEND_API_KEY: 're_STAGINGkey123456', RESEND_FROM_EMAIL: 'qa@staging-mail.example' }, /EMAIL_RECIPIENT_ALLOWLIST must list/],
+    [SAFE_ENV, { EMAIL_DELIVERY: 'resend', RESEND_API_KEY: 're_STAGINGkey123456', RESEND_FROM_EMAIL: 'qa@staging-mail.example' }, /EMAIL_RECIPIENT_ALLOWLIST must list/],
+    [STAGING_ENV, { EMAIL_DELIVERY: 'resend', RESEND_API_KEY: 're_STAGINGkey123456', RESEND_FROM_EMAIL: 'qa@staging-mail.example', EMAIL_RECIPIENT_ALLOWLIST: 'owner@example.com, not-an-address' }, /EMAIL_RECIPIENT_ALLOWLIST must list/],
+    [STAGING_ENV, { EMAIL_DELIVERY: 'resend', RESEND_API_KEY: 're_STAGINGkey123456', RESEND_FROM_EMAIL: 'orders@specialfindslb.com', EMAIL_RECIPIENT_ALLOWLIST: 'owner@example.com' }, /non-production sender domain/],
+    [STAGING_ENV, { RESEND_API_KEY: 're_STAGINGkey123456' }, /RESEND_API_KEY must not be set when EMAIL_DELIVERY=sink/],
+    [PRODUCTION_ENV, { EMAIL_DELIVERY: 'sink', RESEND_API_KEY: '' }, /EMAIL_DELIVERY must be one of: disabled, resend/],
+    [PRODUCTION_ENV, { EMAIL_RECIPIENT_ALLOWLIST: 'owner@example.com' }, /EMAIL_RECIPIENT_ALLOWLIST must not be set in production/],
+    // Database host.
+    [STAGING_ENV, { DATABASE_ALLOWED_HOSTS: '' }, /DATABASE_ALLOWED_HOSTS/],
+    [STAGING_ENV, { DATABASE_ALLOWED_HOSTS: 'ep-other.eu-central-1.aws.neon.tech' }, /DATABASE_ALLOWED_HOSTS/],
+    [STAGING_ENV, { DATABASE_URL: 'postgresql://sf_runtime:staging-db-password-xyz@localhost:5432/neondb', DATABASE_ALLOWED_HOSTS: 'localhost' }, /never loopback/],
+    [STAGING_ENV, { DATABASE_URL: 'postgresql://sf_runtime:staging-db-password-xyz@ep-staging-1.eu-central-1.aws.neon.tech/neondb' }, /sslmode/],
+    [SAFE_ENV, { TEST_DATABASE_URL: 'postgresql://sf_test:local-only@db.example:5432/special_finds_test' }, /TEST_DATABASE_URL must be on this machine/],
+    [{ ...SAFE_ENV, NODE_ENV: 'development' }, { DATABASE_URL: 'postgresql://sf_dev:local-only@ep-staging-1.eu-central-1.aws.neon.tech/special_finds_dev?sslmode=require' }, /DATABASE_URL must be on this machine/],
+    // Inherited libpq-style variables would fill in whatever the URL leaves out.
+    [STAGING_ENV, { PGPASSWORD: 'staging-db-password-xyz' }, /PGPASSWORD/],
+    [PRODUCTION_ENV, { PGHOST: 'db.example', PGSSLMODE: 'disable' }, /PGHOST, PGSSLMODE/],
+  ]
+  for (const [base, change, expected] of cases) {
+    assert.throws(() => loadConfig({ ...base, ...change }), (error) => error instanceof ConfigError && expected.test(error.message) && !/password-xyz|STAGINGkey|local-only/.test(error.message), JSON.stringify(change))
+  }
+  for (const env of [{ ...SAFE_ENV, PGPASSWORD: 'x' }, { ...SAFE_ENV, NODE_ENV: 'development', DATABASE_URL: 'postgresql://sf_dev:local-only@host.docker.internal:5432/special_finds_dev' }]) {
+    assert.doesNotThrow(() => loadConfig(env), 'development and test may inherit PG* variables and reach the host from wrangler dev')
+  }
+})
+
+test('the shipped example environments load under the deployment rules they document', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const { parseEnv } = await import('node:util')
+  for (const file of ['.env.example', '.dev.vars.example']) {
+    const env = parseEnv(await readFile(new URL(`../../${file}`, import.meta.url), 'utf8'))
+    const config = loadConfig(env)
+    assert.equal(config.deployEnv, 'development', file)
+    assert.equal(config.mediaStorage, 'local', file)
+  }
 })

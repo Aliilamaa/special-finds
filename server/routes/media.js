@@ -1,10 +1,11 @@
 import express, { Router } from 'express'
+import { ROUTER_OPTIONS } from './options.js'
 import { pipeline } from 'node:stream/promises'
 import { MAX_UPLOAD_BYTES } from '../../shared/limits.js'
 import { HttpError } from '../utils/http-error.js'
 
 export function createMediaUploadRouter({ service }) {
-  const router = Router()
+  const router = Router(ROUTER_OPTIONS)
   router.post('/', express.raw({ type: () => true, limit: MAX_UPLOAD_BYTES }), async (req, res, next) => {
     try {
       if (!req.get('content-type')) {
@@ -22,7 +23,7 @@ export function createMediaUploadRouter({ service }) {
 }
 
 export function createPublicMediaRouter({ service, storage }) {
-  const router = Router()
+  const router = Router(ROUTER_OPTIONS)
   router.get('/:key', async (req, res, next) => {
     try {
       const media = await service.find(req.params.key)

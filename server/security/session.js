@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto'
 
-export const SESSION_HARD_LIFETIME_SECONDS = 30 * 24 * 60 * 60
-export const SESSION_IDLE_LIFETIME_DAYS = 7
+// Security sweep B2.1: idle at most 12 h, absolute at most 7 d (with Access and its MFA in front on production).
+export const SESSION_HARD_LIFETIME_SECONDS = 7 * 24 * 60 * 60
+export const SESSION_IDLE_LIFETIME_SECONDS = 12 * 60 * 60
 export const SESSION_REFRESH_MINUTES = 5
 
 export function sessionCookie(config) {

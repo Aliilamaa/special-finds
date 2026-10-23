@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
-import { containerEnvironment, routeRequest } from '../../cloudflare/router.js'
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, UnsecuredJWT } from 'jose'
+import { accessIdentityAllowed } from '../../cloudflare/access.js'
+import { checkDist } from '../../cloudflare/check-dist.js'
+import { buildTarget, renderHeaders } from '../../cloudflare/headers.js'
+import { containerEnvironment, routeDeployment, routeRequest } from '../../cloudflare/router.js'
 
 const rootFile = (path) => new URL(`../../${path}`, import.meta.url)
 
@@ -150,7 +158,7 @@ test('raw Admin media upload bytes reach the backend unchanged', async () => {
   assert.deepEqual(new Uint8Array(await forwarded.arrayBuffer()), bytes)
 })
 
-test('realtime upgrade is passed to the same backend without Worker-side auth', async () => {
+test('production: the realtime upgrade passes to the same backend without Worker-side auth (WP2 adds it)', async () => {
   const upgradeResponse = { status: 101, webSocket: { accepted: true } }
   const adapter = adapters({ backendResponse: upgradeResponse })
   const request = new Request('https://specialfindslb.com/api/v1/admin/realtime', {
@@ -194,10 +202,11 @@ test('no forwarding identity is invented when Cloudflare client IP is absent', a
   assert.equal(adapter.calls.backend[0].headers.has('x-forwarded-for'), false)
 })
 
-test('Container environment has the explicit runtime contract and no test database', () => {
-  const expected = {
+test('Container environment is the explicit runtime contract: no test database, Resend values only when delivering', () => {
+  const base = {
     APP_ORIGIN: 'https://specialfindslb.com',
     DATABASE_URL: 'postgresql://example.invalid/app',
+    DEPLOY_ENV: 'production',
     EMAIL_DELIVERY: 'resend',
     MEDIA_STORAGE: 'r2',
     NODE_ENV: 'production',
@@ -206,21 +215,34 @@ test('Container environment has the explicit runtime contract and no test databa
     R2_BUCKET_NAME: 'special-finds-media',
     R2_PUBLIC_BASE_URL: 'https://media.specialfindslb.com',
     R2_SECRET_ACCESS_KEY: 'secret',
-    RESEND_API_KEY: 're_placeholder',
-    RESEND_FROM_EMAIL: 'orders@specialfindslb.com',
-    RESEND_FROM_NAME: 'Special Finds',
     TRUST_PROXY: '1',
   }
-  const result = containerEnvironment({ ...expected, TEST_DATABASE_URL: 'must-not-pass' })
-  assert.deepEqual(result, { ...expected, PORT: '3000' })
+  const resend = { RESEND_API_KEY: 're_placeholder', RESEND_FROM_EMAIL: 'orders@specialfindslb.com', RESEND_FROM_NAME: 'Special Finds' }
+  const result = containerEnvironment({ ...base, ...resend, TEST_DATABASE_URL: 'must-not-pass', ACCESS_AUD: 'worker-only' })
+  assert.deepEqual(result, { ...base, ...resend, PORT: '3000' })
   assert.equal('TEST_DATABASE_URL' in result, false)
-  assert.throws(() => containerEnvironment({ ...expected, TRUST_PROXY: '' }), /TRUST_PROXY/)
+  for (const name of ['TRUST_PROXY', 'DEPLOY_ENV', 'DATABASE_URL']) assert.throws(() => containerEnvironment({ ...base, [name]: '' }), new RegExp(name))
+
+  // A sink deployment never receives a Resend key, even one still bound to the Worker; staging needs its host allowlist.
+  const staging = { ...base, DEPLOY_ENV: 'staging', EMAIL_DELIVERY: 'sink', DATABASE_ALLOWED_HOSTS: 'ep-staging.example.neon.tech' }
+  assert.deepEqual(containerEnvironment({ ...staging, ...resend }), { ...staging, PORT: '3000' })
+  assert.throws(() => containerEnvironment({ ...staging, DATABASE_ALLOWED_HOSTS: '' }), /DATABASE_ALLOWED_HOSTS/)
+  assert.equal(containerEnvironment({ ...staging, EMAIL_RECIPIENT_ALLOWLIST: 'owner@example.com' }).EMAIL_RECIPIENT_ALLOWLIST, 'owner@example.com')
 })
 
 test('Wrangler config is non-secret, route-free, single-instance, and SPA-safe', async () => {
   const config = JSON.parse(await readFile(rootFile('wrangler.jsonc'), 'utf8'))
   assert.equal(config.workers_dev, false)
+  assert.equal(config.preview_urls, false)
   assert.equal('routes' in config, false)
+  // Every deploy rebuilds dist/ for production and refuses an artifact built for anything else.
+  assert.equal(config.build.command, 'npm run build && node cloudflare/check-dist.js production')
+  assert.equal(config.vars.DEPLOY_ENV, 'production')
+  // WP5/B6.4: Worker and Container logs on, Worker invocation logs off (they would record request URLs, R16).
+  for (const environment of [config, config.env.staging]) {
+    assert.deepEqual(environment.observability, { enabled: true, logs: { enabled: true, invocation_logs: false } })
+    assert.deepEqual(environment.containers[0].observability, { logs: { enabled: true } })
+  }
   assert.equal(config.containers[0].max_instances, 1)
   assert.equal(config.containers[0].image, './Dockerfile')
   // Unconstrained, staging started in Newark (~85 ms per query to Neon Frankfurt); EEUR measured Berlin (~13 ms).
@@ -236,31 +258,38 @@ test('Wrangler config is non-secret, route-free, single-instance, and SPA-safe',
   }
 })
 
-test('Wrangler staging is isolated, production-like, and workers.dev-only', async () => {
+test('Wrangler staging has no public URL, runs the Worker first on every path, sinks email and uses only placeholder origins', async () => {
   const config = JSON.parse(await readFile(rootFile('wrangler.jsonc'), 'utf8'))
   const staging = config.env.staging
   assert.equal(staging.name, 'special-finds-staging')
-  assert.equal(staging.workers_dev, true)
+  assert.equal(staging.workers_dev, false)
+  assert.equal(staging.preview_urls, false)
   assert.equal('routes' in staging, false)
   assert.equal('route' in staging, false)
-  assert.deepEqual(staging.assets, config.assets)
+  assert.equal(staging.build.command, 'npm run build:staging && node cloudflare/check-dist.js staging')
+  // The Access gate must see assets and app routes too, not only /api and /media.
+  assert.deepEqual(staging.assets, { ...config.assets, run_worker_first: true })
   assert.deepEqual(staging.containers, config.containers)
   assert.deepEqual(staging.exports, config.exports)
   assert.equal(staging.durable_objects.bindings[0].name, 'BACKEND_CONTAINER')
   assert.equal(staging.durable_objects.bindings[0].class_name, 'BackendContainer')
   assert.equal('script_name' in staging.durable_objects.bindings[0], false)
+  // Build-only placeholders (.invalid never resolves): WP1-B's configuration commit replaces them, and until then
+  // check-dist refuses to deploy staging.
   assert.deepEqual(staging.vars, {
     NODE_ENV: 'production',
-    APP_ORIGIN: 'https://special-finds-staging.specialfindslb.workers.dev',
+    DEPLOY_ENV: 'staging',
+    APP_ORIGIN: 'https://staging.special-finds.invalid',
     TRUST_PROXY: '1',
     MEDIA_STORAGE: 'r2',
-    R2_BUCKET_NAME: 'special-finds-media',
-    R2_PUBLIC_BASE_URL: 'https://media.specialfindslb.com',
-    EMAIL_DELIVERY: 'resend',
-    RESEND_FROM_EMAIL: 'orders@specialfindslb.com',
-    RESEND_FROM_NAME: 'Special Finds',
+    R2_BUCKET_NAME: 'special-finds-media-staging',
+    R2_PUBLIC_BASE_URL: 'https://media.staging.special-finds.invalid',
+    EMAIL_DELIVERY: 'sink',
+    ACCESS_TEAM_DOMAIN: '',
+    ACCESS_AUD: '',
+    DATABASE_ALLOWED_HOSTS: '',
   })
-  for (const name of ['DATABASE_URL', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'RESEND_API_KEY']) {
+  for (const name of ['DATABASE_URL', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'RESEND_API_KEY', 'RESEND_FROM_EMAIL', 'ACCESS_ALLOWED_EMAILS', 'ACCESS_SERVICE_CLIENT_ID']) {
     assert.equal(name in staging.vars, false, name)
   }
 })
@@ -281,7 +310,11 @@ test('Docker runtime is lockfile-built, production-only, non-root, and exec-form
 })
 
 test('static headers enforce CSP, SPA freshness, and immutable hashed assets', async () => {
-  const headers = await readFile(rootFile('public/_headers'), 'utf8')
+  const headers = renderHeaders(buildTarget('production'))
+  // public/_headers as last committed (44b7a60, sha256 de7f4b0e…) with one change, WP5's base-uri 'none' (R18).
+  assert.equal(createHash('sha256').update(headers.replace("base-uri 'none'", "base-uri 'self'")).digest('hex'), 'de7f4b0e7a0dfce83223264b870d1b1e241148fd52eba4efb66a28d12dc0520c')
+  assert.equal(createHash('sha256').update(headers).digest('hex'), '1c91c71f6c366afa740accd5e3397466f5e85ee2096a9339a14226c39c8cbc1b')
+  assert.match(headers, /base-uri 'none'/)
   assert.match(headers, /Content-Security-Policy:/)
   assert.match(headers, /script-src 'self'/)
   assert.doesNotMatch(headers, /unsafe-eval|default-src \*/)
@@ -302,4 +335,251 @@ test('Worker uses one named Container and its WebSocket-capable fetch method', a
   assert.match(worker, /defaultPort = 3000/)
   assert.match(worker, /pingEndpoint = 'localhost\/api\/v1\/health\/live'/)
   assert.doesNotMatch(worker, /containerFetch|new WebSocket|Authorization/)
+  assert.match(worker, /routeDeployment\(request, env,/)
+  assert.doesNotMatch(await readFile(rootFile('cloudflare/access.js'), 'utf8'), /Authorization/)
+})
+
+// --- WP1: the staging Access gate (STAGING-IDENTITY) ---
+
+const TEAM = 'specialfinds.cloudflareaccess.com'
+const AUD = 'a1b2c3d4'.repeat(8)
+const STAGING_HOST = 'https://staging.special-finds.invalid'
+const STAGING = {
+  DEPLOY_ENV: 'staging',
+  APP_ORIGIN: STAGING_HOST,
+  ACCESS_TEAM_DOMAIN: TEAM,
+  ACCESS_AUD: AUD,
+  ACCESS_ALLOWED_EMAILS: 'owner@example.com, second@example.com',
+  ACCESS_SERVICE_CLIENT_ID: 'harness-client.access',
+}
+const HUMAN = { sub: '7335d417-61da-459d-899c-0a01c76a2f94', email: 'Owner@Example.com', type: 'app' }
+const MACHINE = { sub: '', common_name: 'harness-client.access', type: 'app' }
+const signing = await generateKeyPair('RS256')
+const keys = createLocalJWKSet({ keys: [{ ...await exportJWK(signing.publicKey), kid: 'access-1', alg: 'RS256' }] })
+const now = () => Math.floor(Date.now() / 1000)
+
+async function accessToken(claims, { key = signing.privateKey, alg = 'RS256', issuer = `https://${TEAM}`, audience = AUD, expires = now() + 300 } = {}) {
+  let jwt = new SignJWT(claims).setProtectedHeader({ alg, kid: 'access-1' }).setIssuedAt()
+  if (issuer) jwt = jwt.setIssuer(issuer)
+  if (audience) jwt = jwt.setAudience(audience)
+  if (expires) jwt = jwt.setExpirationTime(expires)
+  return jwt.sign(key)
+}
+
+async function staged(path, { token, env = STAGING, origin = STAGING_HOST, headers = {}, keySet = keys } = {}) {
+  const adapter = adapters()
+  const request = new Request(`${origin}${path}`, {
+    headers: { ...(token ? { 'Cf-Access-Jwt-Assertion': token } : {}), 'Cf-Access-Client-Id': 'id', 'Cf-Access-Client-Secret': 'secret', Cookie: 'sf_admin=session', ...headers },
+  })
+  const response = await routeDeployment(request, env, adapter, { keys: keySet })
+  return { response, adapter, forwarded: [...adapter.calls.assets, ...adapter.calls.backend] }
+}
+const UPGRADE = { Connection: 'Upgrade', Upgrade: 'websocket', Origin: STAGING_HOST }
+
+test('staging: an allowlisted human or the service token reaches assets, app routes, API and realtime, without Access headers', async () => {
+  for (const claims of [HUMAN, MACHINE]) {
+    const token = await accessToken(claims)
+    for (const [path, headers] of [['/'], ['/shop'], ['/assets/index-abc123.js'], ['/api/v1/health/live'], ['/api/v1/admin/realtime', UPGRADE]]) {
+      const { response, forwarded } = await staged(path, { token, headers })
+      assert.notEqual(response.status, 403, `${claims.sub || 'machine'} ${path}`)
+      assert.ok(forwarded.length >= 1, path)
+      for (const request of forwarded) {
+        for (const name of ['cf-access-jwt-assertion', 'cf-access-client-id', 'cf-access-client-secret']) assert.equal(request.headers.has(name), false, `${path} ${name}`)
+        assert.equal(request.headers.get('cookie'), 'sf_admin=session', 'the app session still decides Admin access')
+      }
+    }
+    const upgrade = await staged('/api/v1/admin/realtime', { token, headers: UPGRADE })
+    assert.equal(upgrade.adapter.calls.backend[0].headers.get('upgrade'), 'websocket')
+  }
+})
+
+test('staging refuses a missing, malformed, forged or unacceptable token with 403 before anything is routed', async () => {
+  const other = await generateKeyPair('RS256')
+  const elliptic = await generateKeyPair('ES256')
+  const cases = {
+    missing: undefined,
+    malformed: 'not.a.token',
+    'bad signature': await accessToken(HUMAN, { key: other.privateKey }),
+    'not RS256': await accessToken(HUMAN, { key: elliptic.privateKey, alg: 'ES256' }),
+    unsigned: new UnsecuredJWT(HUMAN).setIssuer(`https://${TEAM}`).setAudience(AUD).setExpirationTime(now() + 300).encode(),
+    'wrong issuer': await accessToken(HUMAN, { issuer: 'https://other.cloudflareaccess.com' }),
+    'no issuer': await accessToken(HUMAN, { issuer: null }),
+    'wrong audience': await accessToken(HUMAN, { audience: 'b'.repeat(64) }),
+    'missing exp': await accessToken(HUMAN, { expires: null }),
+    expired: await accessToken(HUMAN, { expires: now() - 120 }),
+    'future nbf': await accessToken({ ...HUMAN, nbf: now() + 3600 }),
+    'unlisted email': await accessToken({ ...HUMAN, email: 'intruder@example.com' }),
+    'human without email': await accessToken({ sub: HUMAN.sub }),
+    'human with common_name': await accessToken({ ...HUMAN, common_name: MACHINE.common_name }),
+    'machine with another client': await accessToken({ ...MACHINE, common_name: 'other-client.access' }),
+    'machine carrying an email': await accessToken({ ...MACHINE, email: 'owner@example.com' }),
+  }
+  for (const [name, token] of Object.entries(cases)) {
+    for (const [path, headers] of [['/'], ['/assets/index-abc123.js'], ['/api/v1/health'], ['/api/v1/admin/realtime', UPGRADE]]) {
+      const { response, forwarded } = await staged(path, { token, headers })
+      assert.equal(response.status, 403, `${name} ${path}`)
+      assert.equal(response.headers.get('cache-control'), 'no-store')
+      assert.equal(forwarded.length, 0, `${name} ${path}: nothing reaches assets or the backend`)
+    }
+  }
+})
+
+test('staging: a foreign host is 404; missing configuration or unreachable team keys are 503; nothing is forwarded', async () => {
+  const token = await accessToken(HUMAN)
+  const foreign = await staged('/api/v1/health', { token, origin: 'https://special-finds-staging.example.workers.dev' })
+  assert.deepEqual([foreign.response.status, foreign.forwarded.length], [404, 0])
+
+  const config = JSON.parse(await readFile(rootFile('wrangler.jsonc'), 'utf8'))
+  const broken = [
+    ...['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD', 'ACCESS_ALLOWED_EMAILS', 'ACCESS_SERVICE_CLIENT_ID', 'APP_ORIGIN'].map((name) => ({ ...STAGING, [name]: '' })),
+    { ...STAGING, ACCESS_TEAM_DOMAIN: `https://${TEAM}` },
+    { ...STAGING, ACCESS_TEAM_DOMAIN: 'specialfinds.example.com' },
+    { ...config.env.staging.vars }, // the committed placeholders: Access values are still empty
+  ]
+  for (const env of broken) {
+    const { response, forwarded } = await staged('/', { token, env, origin: env.APP_ORIGIN || STAGING_HOST })
+    assert.deepEqual([response.status, forwarded.length], [503, 0], JSON.stringify(env))
+  }
+  const unreachable = await staged('/', { token, keySet: async () => { throw new TypeError('fetch failed') } })
+  assert.deepEqual([unreachable.response.status, unreachable.forwarded.length], [503, 0])
+})
+
+test('the identity policy admits a service token only on staging', () => {
+  const policy = { allowedEmails: ['owner@example.com'], serviceClientId: MACHINE.common_name }
+  assert.equal(accessIdentityAllowed(MACHINE, { ...policy, deployEnv: 'staging' }), true)
+  assert.equal(accessIdentityAllowed(MACHINE, { ...policy, deployEnv: 'production' }), false)
+  assert.equal(accessIdentityAllowed(HUMAN, { ...policy, deployEnv: 'production' }), true)
+})
+
+test('production: the public storefront needs no Access; an unknown deployment serves nothing', async () => {
+  for (const [path, served] of [['/', 'assets'], ['/shop', 'assets'], ['/track-order', 'assets'], ['/api/v1/health', 'backend'], ['/api/v1/storefront/products', 'backend']]) {
+    const adapter = adapters()
+    const response = await routeDeployment(new Request(`https://specialfindslb.com${path}`), { DEPLOY_ENV: 'production' }, adapter)
+    assert.equal(response.status, path.startsWith('/api') ? 207 : 200, path)
+    assert.ok(adapter.calls[served].length >= 1, path) // an app route is a miss, then the index.html fallback
+    assert.equal(adapter.calls[served === 'assets' ? 'backend' : 'assets'].length, 0, path)
+  }
+  for (const DEPLOY_ENV of [undefined, '', 'prod', 'Staging']) {
+    const adapter = adapters()
+    const response = await routeDeployment(new Request('https://specialfindslb.com/'), { DEPLOY_ENV }, adapter)
+    assert.deepEqual([response.status, adapter.calls.assets.length + adapter.calls.backend.length], [503, 0], String(DEPLOY_ENV))
+  }
+})
+
+// --- WP2: the production Admin surface (security sweep B1.3; T-L07, T-B08 at the Worker) ---
+
+const PRODUCTION = { DEPLOY_ENV: 'production', APP_ORIGIN: 'https://specialfindslb.com', ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD, ACCESS_ALLOWED_EMAILS: 'owner@example.com' }
+async function production(path, { token, host = 'https://specialfindslb.com', env = PRODUCTION, headers = {} } = {}) {
+  const adapter = adapters()
+  const request = new Request(`${host}${path}`, { headers: { ...(token ? { 'Cf-Access-Jwt-Assertion': token } : {}), Cookie: 'sf_admin=session', ...headers } })
+  const response = await routeDeployment(request, env, adapter, { keys })
+  return { response, forwarded: [...adapter.calls.assets, ...adapter.calls.backend] }
+}
+const ADMIN_SURFACE = [['/api/v1/admin/orders'], ['/api/v1/admin'], ['/api/v1/auth/login'], ['/api/v1/auth'], ['/api/v1/admin/realtime', UPGRADE], ['/admin'], ['/admin/orders'], ['/Admin/Login'], ['/ADMIN']]
+
+test('production Admin and auth paths, realtime and the /admin app need a valid human Access token', async () => {
+  const human = await accessToken(HUMAN)
+  for (const [path, headers] of ADMIN_SURFACE) {
+    const allowed = await production(path, { token: human, headers })
+    assert.ok(allowed.forwarded.length >= 1 && allowed.response.status !== 403, `${path} with a valid token`)
+    for (const request of allowed.forwarded) assert.equal(request.headers.has('cf-access-jwt-assertion'), false, path)
+    for (const [name, token] of [['none'], ['machine', await accessToken(MACHINE)], ['expired', await accessToken(HUMAN, { expires: now() - 120 })], ['unlisted', await accessToken({ ...HUMAN, email: 'intruder@example.com' })]]) {
+      const refused = await production(path, { token, headers })
+      assert.deepEqual([refused.response.status, refused.forwarded.length], [403, 0], `${path} with ${name}`)
+    }
+  }
+})
+
+test('production serves its Admin surface only on its own host, and fails closed without Access settings', async () => {
+  const human = await accessToken(HUMAN)
+  for (const host of ['https://www.specialfindslb.com', 'https://special-finds.example.workers.dev']) {
+    for (const [path] of ADMIN_SURFACE) {
+      const { response, forwarded } = await production(path, { token: human, host })
+      assert.deepEqual([response.status, forwarded.length], [404, 0], `${host}${path}`)
+    }
+  }
+  for (const missing of ['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD', 'ACCESS_ALLOWED_EMAILS', 'APP_ORIGIN']) {
+    const env = { ...PRODUCTION, [missing]: '' }
+    const admin = await production('/api/v1/admin/orders', { token: human, env })
+    assert.deepEqual([admin.response.status, admin.forwarded.length], [503, 0], missing)
+    const shop = await production('/api/v1/storefront', { env })
+    assert.equal(shop.response.status, 207, `${missing}: the storefront stays up`)
+  }
+  // Production needs no service-token setting and accepts no service token.
+  assert.equal((await production('/api/v1/auth/me', { token: await accessToken(HUMAN), env: { ...PRODUCTION, ACCESS_SERVICE_CLIENT_ID: '' } })).response.status, 207)
+})
+
+test('T-B08 at the Worker: case, slash, empty-segment and version variants of API paths are a no-store 404 everywhere', async () => {
+  const variants = ['/api/v1/AUTH/login', '/api/v1/auth/login/', '/api/v1/Admin/orders', '/api/v1/admin//orders', '/API/v1/auth/login', '/api/V1/admin/orders',
+    '/api/v1/auth/%6cogin', '/api/v1/admin/orders%2F1', '/api', '/api/', '/api/v2/admin/orders', '/api/v1/', '/api/v1/admin/realtime/']
+  const human = await accessToken(HUMAN)
+  for (const env of [PRODUCTION, { DEPLOY_ENV: 'development' }, STAGING]) {
+    for (const path of variants) {
+      const host = env === STAGING ? STAGING_HOST : 'https://specialfindslb.com'
+      const adapter = adapters()
+      const response = await routeDeployment(new Request(`${host}${path}`, { headers: { 'Cf-Access-Jwt-Assertion': human } }), env, adapter, { keys })
+      assert.deepEqual([response.status, adapter.calls.backend.length + adapter.calls.assets.length], [404, 0], `${env.DEPLOY_ENV} ${path}`)
+      assert.equal(response.headers.get('cache-control'), 'no-store')
+    }
+  }
+  // Dot segments arrive resolved (URL parsing), so they reach the same gate as the canonical path.
+  const resolved = await production('/api/v1/admin/%2e%2e/auth/login')
+  assert.deepEqual([resolved.response.status, resolved.forwarded.length], [403, 0])
+})
+
+// --- WP1: per-environment builds and the deploy-time artifact check (BUILD) ---
+
+test('staging headers use only its own placeholder origins', () => {
+  const headers = renderHeaders(buildTarget('staging'))
+  assert.match(headers, /img-src 'self' https:\/\/media\.staging\.special-finds\.invalid data: blob:; connect-src 'self' wss:\/\/staging\.special-finds\.invalid;/)
+  assert.doesNotMatch(headers, /specialfindslb/)
+})
+
+test('a build target has no fallback: a missing, empty, non-https or production staging origin fails the build', async () => {
+  const config = JSON.parse(await readFile(rootFile('wrangler.jsonc'), 'utf8'))
+  const cases = [['APP_ORIGIN', undefined], ['APP_ORIGIN', ''], ['R2_PUBLIC_BASE_URL', '  '], ['R2_PUBLIC_BASE_URL', 'http://media.staging.special-finds.invalid'],
+    ['APP_ORIGIN', 'https://specialfindslb.com'], ['APP_ORIGIN', 'https://www.specialfindslb.com'], ['R2_PUBLIC_BASE_URL', 'https://media.specialfindslb.com']]
+  for (const [name, value] of cases) {
+    const changed = structuredClone(config)
+    if (value === undefined) delete changed.env.staging.vars[name]
+    else changed.env.staging.vars[name] = value
+    assert.throws(() => buildTarget('staging', changed), Error, `${name}=${value}`)
+  }
+  for (const mode of ['development', 'test', 'env']) assert.throws(() => buildTarget(mode, config), /No build environment/)
+})
+
+test('checkDist refuses an artifact built for the other environment, local origins, and outside tests the placeholders', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sf-check-dist-'))
+  const build = async (name, headers, script) => {
+    const dist = path.join(root, name)
+    await mkdir(path.join(dist, 'assets'), { recursive: true })
+    await writeFile(path.join(dist, '_headers'), headers)
+    await writeFile(path.join(dist, 'index.html'), '<!doctype html><script type="module" src="/assets/index.js"></script>')
+    await writeFile(path.join(dist, 'assets', 'index.js'), script)
+    return dist
+  }
+  try {
+    const production = await build('production', renderHeaders(buildTarget('production')), 'const fallback="https://specialfindslb.com"')
+    const staging = await build('staging', renderHeaders(buildTarget('staging')), `const fallback="${STAGING_HOST}"`)
+    const local = await build('local', renderHeaders(buildTarget('production')), 'const fallback="http://localhost"')
+    assert.deepEqual(await checkDist('production', { dist: production, deployment: false }), [])
+    // A deployment also needs the environment's Access settings (empty in the committed config until WP2's owner setup).
+    assert.deepEqual(await checkDist('production', { dist: production }), ['production has no ACCESS_TEAM_DOMAIN or ACCESS_AUD in wrangler.jsonc'])
+    const configured = JSON.parse(await readFile(rootFile('wrangler.jsonc'), 'utf8'))
+    Object.assign(configured.vars, { ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD })
+    assert.deepEqual(await checkDist('production', { dist: production, config: configured }), [])
+    assert.deepEqual(await checkDist('staging', { dist: staging, deployment: false }), [])
+    assert.deepEqual(await checkDist('staging', { dist: production, deployment: false }), [`${production}/_headers is not the staging headers`, `${path.join('assets', 'index.js')} contains https://specialfindslb.com`])
+    assert.deepEqual(await checkDist('production', { dist: staging, deployment: false }), [`${staging}/_headers is not the production headers`, `${path.join('assets', 'index.js')} contains ${STAGING_HOST}`])
+    assert.deepEqual(await checkDist('production', { dist: local, deployment: false }), [`${path.join('assets', 'index.js')} contains http://localhost`])
+    assert.match((await checkDist('staging', { dist: staging })).join(), /placeholder \.invalid origins/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+  // The deploy hook itself: staging is refused while its origins are placeholders, and an unknown environment always.
+  for (const environment of ['staging', 'development']) {
+    const result = spawnSync(process.execPath, ['cloudflare/check-dist.js', environment], { encoding: 'utf8' })
+    assert.equal(result.status, 1, environment)
+    assert.match(result.stderr, /Refusing to deploy/, environment)
+  }
 })

@@ -170,7 +170,8 @@ test('an R2 write failure is safe and creates no media row or association', asyn
   const body = await response.text()
   assert.equal(response.status, 500)
   assert.doesNotMatch(body, new RegExp(secretMarker))
-  assert.deepEqual(logEvents, [{ requestId: logEvents[0].requestId, code: 'internal_error', status: 500 }])
+  // The error class and code only (security sweep R13), never the message.
+  assert.deepEqual(logEvents, [{ requestId: logEvents[0].requestId, code: 'internal_error', status: 500, errorClass: 'Error', errorCode: undefined }])
   assert.doesNotMatch(JSON.stringify(logEvents), new RegExp(secretMarker))
   assert.equal((await pool.query('SELECT count(*)::int AS count FROM media_files')).rows[0].count, 0)
   assert.equal((await pool.query('SELECT count(*)::int AS count FROM product_media')).rows[0].count, 0)

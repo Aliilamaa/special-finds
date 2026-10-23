@@ -1,8 +1,9 @@
 import { Router } from 'express'
+import { ROUTER_OPTIONS } from './options.js'
 import { HttpError } from '../utils/http-error.js'
 
 export function createHealthRouter({ db }) {
-  const router = Router()
+  const router = Router(ROUTER_OPTIONS)
 
   // Liveness: the process answers. Readiness (below): it can also reach PostgreSQL.
   router.get('/live', (_req, res) => res.json({ status: 'ok' }))

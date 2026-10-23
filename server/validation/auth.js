@@ -71,15 +71,26 @@ export function validatePasswordReset(body) {
   return { token, password }
 }
 
+// Step-up (R05): the current password accompanies every account change; it is checked by the service, not here.
+export function currentPasswordField(body, fields) {
+  const value = body?.currentPassword
+  if (typeof value !== 'string' || !value || value.length > PASSWORD_MAX_LENGTH) {
+    fields.currentPassword = 'Enter your current password.'
+    return null
+  }
+  return value
+}
+
 export function validateAccountUpdate(body) {
   const fields = {}
   const username = objectBody(body) ? validateUsername(body.username) : null
   const email = objectBody(body) ? validateEmail(body.email) : null
   if (!username) fields.username = 'Use 3 to 32 letters, numbers, underscores, or hyphens.'
   if (!email) fields.email = 'Enter a valid email address.'
-  if (!objectBody(body) || Object.keys(body).some((key) => !['username', 'email'].includes(key))) fields.request = 'Send only username and email.'
+  const currentPassword = currentPasswordField(objectBody(body) ? body : null, fields)
+  if (!objectBody(body) || Object.keys(body).some((key) => !['username', 'email', 'currentPassword'].includes(key))) fields.request = 'Send only username, email and current password.'
   if (Object.keys(fields).length) throw new HttpError(422, 'validation_error', 'The request contains invalid fields.', { fields })
-  return { username, email }
+  return { username, email, currentPassword }
 }
 
 export function validateAdminInput({ username, email, name, password }) {

@@ -232,7 +232,7 @@ test('missing, random, malformed, revoked, hard-expired, idle-expired, and disab
   cookie = cookieFrom(await login()).header
   await pool.query(
     `UPDATE admin_sessions
-     SET created_at = now() - interval '31 days', expires_at = now() - interval '1 day'`,
+     SET created_at = now() - interval '8 days', expires_at = now() - interval '1 day'`,
   )
   assert.equal((await getWithCookie('/api/v1/auth/me', cookie)).status, 401)
   await assertAdminUnauthorized(cookie)
@@ -251,13 +251,15 @@ test('missing, random, malformed, revoked, hard-expired, idle-expired, and disab
 test('near-boundary sessions remain valid but expired sessions cannot be refreshed', async () => {
   await createTestAdmin()
   let cookie = cookieFrom(await login()).header
-  await pool.query("UPDATE admin_sessions SET last_seen_at = now() - interval '6 days 23 hours'")
+  await pool.query("UPDATE admin_sessions SET last_seen_at = now() - interval '11 hours 59 minutes'") // idle limit: 12 h (B2.1)
   assert.equal((await getWithCookie('/api/v1/auth/me', cookie)).status, 200)
+  await pool.query("UPDATE admin_sessions SET last_seen_at = now() - interval '12 hours 1 minute'")
+  assert.equal((await getWithCookie('/api/v1/auth/me', cookie)).status, 401, 'idle past 12 h')
 
   cookie = cookieFrom(await login()).header
   await pool.query(
     `UPDATE admin_sessions
-     SET created_at = now() - interval '31 days',
+     SET created_at = now() - interval '8 days',
          last_seen_at = now() - interval '10 minutes',
          expires_at = now() - interval '1 millisecond'`,
   )
@@ -399,7 +401,7 @@ test('current Admin can update username and email without changing identity, rol
   const admin = await createTestAdmin()
   const cookie = cookieFrom(await login()).header
   assert.equal((await put('/admin/account', { username: 'owner_admin', email: 'owner@specialfinds.test' })).status, 401)
-  const response = await put('/admin/account', { username: ' Owner_Admin ', email: 'OWNER@specialfinds.test' }, cookie)
+  const response = await put('/admin/account', { username: ' Owner_Admin ', email: 'OWNER@specialfinds.test', currentPassword: 'test passphrase 123' }, cookie)
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), { admin: { id: String(admin.id), username: 'owner_admin', name: 'Khadija Eldor', email: 'owner@specialfinds.test' } })
   const stored = (await pool.query('SELECT id,username,email,name,password_hash,is_enabled FROM admins')).rows
@@ -414,13 +416,13 @@ test('Account & Security validates exact fields and preserves case-insensitive u
   await createTestAdmin()
   await createTestAdmin({ username: 'other', email: 'other@example.com' })
   const cookie = cookieFrom(await login()).header
-  let response = await put('/admin/account', { username: 'other', email: 'khadija@example.com' }, cookie)
+  let response = await put('/admin/account', { username: 'other', email: 'khadija@example.com', currentPassword: 'test passphrase 123' }, cookie)
   assert.equal(response.status, 409)
   assert.deepEqual((await response.json()).error.fields, { username: 'Choose a different username.' })
-  response = await put('/admin/account', { username: 'valid-owner', email: 'OTHER@example.com' }, cookie)
+  response = await put('/admin/account', { username: 'valid-owner', email: 'OTHER@example.com', currentPassword: 'test passphrase 123' }, cookie)
   assert.equal(response.status, 409)
   assert.deepEqual((await response.json()).error.fields, { email: 'Choose a different email address.' })
-  assert.equal((await put('/admin/account', { username: 'valid-owner', email: 'valid@example.com', password: 'forbidden' }, cookie)).status, 422)
+  assert.equal((await put('/admin/account', { username: 'valid-owner', email: 'valid@example.com', currentPassword: 'test passphrase 123', password: 'forbidden' }, cookie)).status, 422)
 })
 
 test('password reset request is enumeration-safe, stores only a hash, and sends the branded expiring link only for the Admin', async () => {

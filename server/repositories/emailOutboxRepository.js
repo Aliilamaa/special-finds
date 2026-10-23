@@ -1,48 +1,112 @@
+import { randomUUID } from 'node:crypto'
+import { CUSTOMER_EMAILS_PER_DAY } from '../../shared/limits.js'
+
 export const EMAIL_MESSAGE = Object.freeze({
   CUSTOMER_ACKNOWLEDGMENT: 'customer_order_acknowledgment',
   ADMIN_NEW_ORDER: 'admin_new_order',
   CUSTOMER_CANCELLATION: 'customer_order_cancelled',
 })
 
+// Customer templates v2 carry no customer-entered text (security sweep B5.2, owner decision 2026-10-22).
 export const EMAIL_TEMPLATE_VERSION = Object.freeze({
-  [EMAIL_MESSAGE.CUSTOMER_ACKNOWLEDGMENT]: 'customer-order-ack:v1',
+  [EMAIL_MESSAGE.CUSTOMER_ACKNOWLEDGMENT]: 'customer-order-ack:v2',
   [EMAIL_MESSAGE.ADMIN_NEW_ORDER]: 'admin-new-order:v1',
-  [EMAIL_MESSAGE.CUSTOMER_CANCELLATION]: 'customer-order-cancelled:v1',
+  [EMAIL_MESSAGE.CUSTOMER_CANCELLATION]: 'customer-order-cancelled:v2',
 })
 
-const KEY_NAMES = Object.freeze({
-  [EMAIL_MESSAGE.CUSTOMER_ACKNOWLEDGMENT]: 'customer-order-ack',
-  [EMAIL_MESSAGE.ADMIN_NEW_ORDER]: 'admin-new-order',
-  [EMAIL_MESSAGE.CUSTOMER_CANCELLATION]: 'customer-order-cancelled',
-})
+// Unsent mail older than this is never sent automatically: Resend keeps an idempotency key for 24 hours (B5.3).
+export const EMAIL_MAX_AGE_HOURS = 24
+const BUDGET_LOCK = 734_221_100
 
-async function enqueue(db, { orderId, reference, messageType, recipient }) {
-  const templateVersion = EMAIL_TEMPLATE_VERSION[messageType]
-  const idempotencyKey = `order:${orderId}:${KEY_NAMES[messageType]}:v1`
+/**
+ * One outbox row. Its idempotency key is random per row (B5.3), so an Order id reused after a restore can never
+ * collide with an earlier Order's key. A second row of the same type for an Order is dropped (unique per Order).
+ */
+async function enqueue(db, { orderId, reference, messageType, recipient, status = 'pending' }) {
   return (await db.query(
     `INSERT INTO email_outbox (
-       order_id,order_reference,message_type,recipient_email,template_version,idempotency_key
-     ) VALUES ($1,$2,$3,$4,$5,$6)
-     ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`,
-    [orderId, reference, messageType, recipient, templateVersion, idempotencyKey],
+       order_id,order_reference,message_type,recipient_email,template_version,idempotency_key,status
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7)
+     ON CONFLICT DO NOTHING RETURNING id`,
+    [orderId, reference, messageType, recipient, EMAIL_TEMPLATE_VERSION[messageType], `outbox:${randomUUID()}`, status],
   )).rowCount
 }
 
-export async function enqueueOrderEmails(db, { orderId, reference, customerEmail, adminEmail }) {
-  let inserted = await enqueue(db, {
-    orderId, reference, recipient: customerEmail, messageType: EMAIL_MESSAGE.CUSTOMER_ACKNOWLEDGMENT,
-  })
-  if (adminEmail) {
-    inserted += await enqueue(db, {
-      orderId, reference, recipient: adminEmail, messageType: EMAIL_MESSAGE.ADMIN_NEW_ORDER,
-    })
-  }
-  return inserted
+/**
+ * The customer-email budget (B5.1): past CUSTOMER_EMAILS_PER_DAY customer messages in 24 hours, new ones are held
+ * for review instead of queued. Serialised per database (advisory lock until the caller's transaction ends), so
+ * parallel checkouts cannot overshoot it.
+ */
+async function customerEmailStatus(db) {
+  await db.query('SELECT pg_advisory_xact_lock($1)', [BUDGET_LOCK])
+  const { count } = (await db.query(
+    `SELECT count(*)::int AS count FROM email_outbox
+     WHERE message_type <> 'admin_new_order' AND created_at > clock_timestamp() - interval '24 hours'`,
+  )).rows[0]
+  return count >= CUSTOMER_EMAILS_PER_DAY ? 'held' : 'pending'
 }
 
-/** In the cancellation's own transaction: one per Order (stable key), to the customer email snapshot. */
+/** Returns { queued, held }: rows ready to send, and customer rows held by the budget. The Admin email is never held. */
+export async function enqueueOrderEmails(db, { orderId, reference, customerEmail, adminEmail }) {
+  const status = await customerEmailStatus(db)
+  const customer = await enqueue(db, { orderId, reference, recipient: customerEmail, messageType: EMAIL_MESSAGE.CUSTOMER_ACKNOWLEDGMENT, status })
+  const admin = adminEmail ? await enqueue(db, { orderId, reference, recipient: adminEmail, messageType: EMAIL_MESSAGE.ADMIN_NEW_ORDER }) : 0
+  return { queued: (status === 'pending' ? customer : 0) + admin, held: status === 'held' ? customer : 0 }
+}
+
+/** In the cancellation's own transaction: one per Order, to the customer email snapshot, within the budget. */
 export async function enqueueCancellationEmail(db, { orderId, reference, customerEmail }) {
-  return enqueue(db, { orderId, reference, recipient: customerEmail, messageType: EMAIL_MESSAGE.CUSTOMER_CANCELLATION })
+  const status = await customerEmailStatus(db)
+  const inserted = await enqueue(db, { orderId, reference, recipient: customerEmail, messageType: EMAIL_MESSAGE.CUSTOMER_CANCELLATION, status })
+  return { queued: status === 'pending' ? inserted : 0, held: status === 'held' ? inserted : 0 }
+}
+
+/**
+ * Unsent rows older than EMAIL_MAX_AGE_HOURS become expired and are never sent. A row a dispatcher is still sending
+ * (live lease) is left to finish. Returns how many expired.
+ */
+export async function expireStaleEmails(db) {
+  return (await db.query(
+    `UPDATE email_outbox SET status='expired',claim_token=NULL,lease_expires_at=NULL
+     WHERE created_at < clock_timestamp() - ($1 * interval '1 hour')
+       AND (status='pending' OR (status='processing' AND lease_expires_at<=clock_timestamp()))`,
+    [EMAIL_MAX_AGE_HOURS],
+  )).rowCount
+}
+
+// Whether any message has waited more than an hour (a B6.4 signal).
+export async function hasDelayedEmail(db) {
+  return (await db.query(
+    "SELECT EXISTS (SELECT 1 FROM email_outbox WHERE status IN ('pending','processing') AND created_at < clock_timestamp() - interval '1 hour') AS delayed",
+  )).rows[0].delayed
+}
+
+// All rows of a status, or only the given ids among them.
+const selected = (ids) => (ids ? 'AND id = ANY($1::bigint[])' : 'AND $1::bigint[] IS NULL')
+
+/** Operator quarantine (B5.3): pending and processing rows (or the given ids among them) become held. */
+export async function holdEmails(db, ids = null) {
+  return (await db.query(
+    `UPDATE email_outbox SET status='held',claim_token=NULL,lease_expires_at=NULL
+     WHERE status IN ('pending','processing') ${selected(ids)} RETURNING id`, [ids],
+  )).rows.map((row) => String(row.id))
+}
+
+/** After review: held rows go back to pending, unless older than the cutoff, which expires them instead. */
+export async function releaseEmails(db, ids = null) {
+  return (await db.query(
+    `UPDATE email_outbox
+     SET status=CASE WHEN created_at < clock_timestamp() - ($2 * interval '1 hour') THEN 'expired' ELSE 'pending' END,
+         next_attempt_at=clock_timestamp()
+     WHERE status='held' ${selected(ids)} RETURNING id,status`, [ids, EMAIL_MAX_AGE_HOURS],
+  )).rows.map((row) => ({ id: String(row.id), status: row.status }))
+}
+
+/** After review: held rows that must never go out. */
+export async function cancelEmails(db, ids = null) {
+  return (await db.query(
+    `UPDATE email_outbox SET status='cancelled' WHERE status='held' ${selected(ids)} RETURNING id`, [ids],
+  )).rows.map((row) => String(row.id))
 }
 
 export async function claimDueEmails(db, { limit, leaseSeconds, claimToken }) {

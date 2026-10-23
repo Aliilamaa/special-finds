@@ -69,12 +69,69 @@ export function renderPasswordResetEmail({ resetUrl }) {
   return { subject, text, html }
 }
 
+const SIGNED_OUT = 'Other signed-in Admin sessions were signed out and any unused password-reset link was cancelled.'
+const IF_NOT_YOU = 'If you did not make this change, treat the Admin account as compromised: block it in Cloudflare Access, then reset the password with the operator command (admin:create) and review recent security events.'
+const SECURITY_NOTICES = Object.freeze({
+  account_changed: {
+    title: 'Admin account details changed',
+    body: 'The username or email of your Special Finds Admin account was changed.',
+    next: [SIGNED_OUT, IF_NOT_YOU],
+  },
+  password_changed: {
+    title: 'Admin password changed',
+    body: 'The password of your Special Finds Admin account was changed through a reset link.',
+    next: ['Every Admin session was signed out.', IF_NOT_YOU],
+  },
+  notification_email_changed: {
+    title: 'New-order email changed',
+    body: 'The email address that receives new-order notifications for Special Finds was changed. This address no longer receives them.',
+    next: [SIGNED_OUT, IF_NOT_YOU],
+  },
+  // Security sweep B6.4 threshold alerts (server/security/events.js SECURITY_SIGNALS).
+  alert_failed_sign_ins: {
+    title: 'Repeated failed Admin sign-ins',
+    body: 'At least 10 failed Admin sign-ins, password confirmations or password-reset attempts happened within an hour.',
+    next: ['Review the security events on the Admin overview.', 'If they are not yours: keep Cloudflare Access limited to your own identity, reset the Admin password, and sign out of all devices.'],
+  },
+  alert_checkout_limits: {
+    title: 'Checkout limits are being hit',
+    body: 'At least 20 checkout attempts were refused by a limit within an hour. This can be someone trying to place many orders.',
+    next: ['Review new Pending orders. Cancel fake ones as spam (no email is sent to the address they used).', 'If it continues, pause checkout in Store Details until it stops.'],
+  },
+  alert_email_delivery: {
+    title: 'Order emails need attention',
+    body: 'An order email failed, expired unsent, has waited over an hour, or was held because the daily customer-email limit was reached.',
+    next: ['Open the affected Orders in Admin and check their email status.', 'Held emails stay unsent until they are reviewed and released; emails older than 24 hours are never sent.'],
+  },
+})
+
+/**
+ * A security notice or alert to the Admin (security sweep R05, B6.4): fixed, store-controlled text only, never a
+ * token, link or value entered by anyone. `at` is the time of the change or alert.
+ */
+export function renderSecurityNotice(kind, { at = new Date() } = {}) {
+  const notice = SECURITY_NOTICES[kind]
+  if (!notice) throw new TypeError(`Unknown security notice ${kind}.`)
+  const when = `${at.toISOString().replace('T', ' ').slice(0, 16)} UTC`
+  const subject = `Special Finds: ${notice.title}`
+  const text = `${notice.body}\n\nWhen: ${when}\n\n${notice.next.join('\n\n')}`
+  const paragraphs = notice.next.map((line, index) => `<p style="margin:0${index < notice.next.length - 1 ? ' 0 12px' : ''};${font};color:${index ? COLORS.text : COLORS.muted};font-size:14px;line-height:1.55">${line}</p>`).join('')
+  const html = shell(`<tr><td style="${cell};padding-top:30px;padding-bottom:30px;border-top:1px solid ${COLORS.line}"><h1 style="margin:0 0 16px;${font};color:${COLORS.text};font-size:28px;line-height:1.2">${notice.title}</h1><p style="margin:0 0 12px;${font};color:${COLORS.muted};font-size:16px;line-height:1.55">${notice.body}</p><p style="margin:0;${font};color:${COLORS.muted};font-size:14px;line-height:1.55">When: ${when}</p></td></tr>${section(paragraphs)}`)
+  return { subject, text, html }
+}
+
+// Customer emails carry store-controlled content only (security sweep B5.2): no name, address, area, building or
+// notes typed at checkout, so nobody can put their own words in front of a recipient through this sender. The
+// store's new-order email and the confirmation page keep every detail.
+const ZONE_LABELS = { inside_beirut: 'Inside Beirut', outside_beirut: 'Outside Beirut' }
+const zoneLabel = (order) => ZONE_LABELS[order.delivery_zone] ?? 'Delivery'
+
 function customerTemplate(snapshot, appOrigin) {
   const { order, items } = snapshot
   const trackUrl = `${appOrigin}/track-order`
   const reference = clean(order.tracking_id)
   const subject = `Special Finds order ${reference} received`
-  const text = `Hi ${clean(order.customer_name)},
+  const text = `Hello,
 
 We received your Special Finds order ${reference}. It is pending confirmation.
 Tracking reference: ${reference}
@@ -83,13 +140,12 @@ ${textItems(items)}
 
 ${totalsText(order)}
 
-Delivery to:
-${deliveryText(order)}
+Delivery zone: ${zoneLabel(order)}
 
 Payment: Cash on delivery
 
 Track your order at ${trackUrl} using your tracking reference and phone number.`
-  const html = shell(`<tr><td style="${cell};padding-top:30px;padding-bottom:26px;border-top:1px solid ${COLORS.line}"><h1 style="margin:0 0 16px;${font};color:${COLORS.text};font-size:32px;line-height:1.15">Thank you for your order</h1><p style="margin:0 0 6px;${font};color:${COLORS.text};font-size:17px;line-height:1.55">Hello ${escapeHtml(order.customer_name)},</p><p style="margin:0 0 20px;${font};color:${COLORS.muted};font-size:16px;line-height:1.55">We&rsquo;ve received your order and will keep you updated.</p>${customerMeta(order)}</td></tr>${section(`${heading('Your items')}<table role="presentation" width="100%" cellspacing="0" cellpadding="0">${htmlItems(items)}</table>`)}${section(`${heading('Order totals')}${totalsHtml(order)}<div style="height:14px"></div>${facts(order)}`)}${section(`${heading('Delivery details')}<p style="margin:0;${font};color:${COLORS.text};font-size:15px;line-height:1.55">${escapeHtml(deliveryText(order)).replaceAll('\n', '<br>')}</p>`)}${section(`${heading('Follow your order')}<p style="margin:0;${font};color:${COLORS.muted};font-size:15px;line-height:1.5">Use the reference above and your checkout phone number to track your order.</p>${button(trackUrl, 'Track your order')}`)}`)
+  const html = shell(`<tr><td style="${cell};padding-top:30px;padding-bottom:26px;border-top:1px solid ${COLORS.line}"><h1 style="margin:0 0 16px;${font};color:${COLORS.text};font-size:32px;line-height:1.15">Thank you for your order</h1><p style="margin:0 0 6px;${font};color:${COLORS.text};font-size:17px;line-height:1.55">Hello,</p><p style="margin:0 0 20px;${font};color:${COLORS.muted};font-size:16px;line-height:1.55">We&rsquo;ve received your order and will keep you updated.</p>${customerMeta(order)}</td></tr>${section(`${heading('Your items')}<table role="presentation" width="100%" cellspacing="0" cellpadding="0">${htmlItems(items)}</table>`)}${section(`${heading('Order totals')}${totalsHtml(order)}<div style="height:14px"></div>${facts(order)}`)}${section(`${heading('Delivery')}<p style="margin:0;${font};color:${COLORS.text};font-size:15px;line-height:1.55">${zoneLabel(order)}</p>`)}${section(`${heading('Follow your order')}<p style="margin:0;${font};color:${COLORS.muted};font-size:15px;line-height:1.5">Use the reference above and your checkout phone number to track your order.</p>${button(trackUrl, 'Track your order')}`)}`)
   return { subject, text, html }
 }
 
@@ -128,7 +184,7 @@ function cancellationTemplate(snapshot, appOrigin) {
   const trackUrl = `${appOrigin}/track-order`
   const reference = clean(order.tracking_id)
   const subject = `Special Finds order ${reference} cancelled`
-  const text = `Hi ${clean(order.customer_name)},
+  const text = `Hello,
 
 Your order has been cancelled.
 Order ${reference}
@@ -143,7 +199,7 @@ Payment: Cash on delivery. ${paymentNote(order)}
 
 You can see this order's status at ${trackUrl} with your tracking reference and phone number.`
   const status = `<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td style="padding:5px 0;${font};color:${COLORS.muted};font-size:14px">Status</td><td align="right" style="padding:5px 0;${font};color:${COLORS.text};font-size:14px">Cancelled</td></tr><tr><td style="padding:5px 0;${font};color:${COLORS.muted};font-size:14px">Payment method</td><td align="right" style="padding:5px 0;${font};color:${COLORS.text};font-size:14px">Cash on delivery</td></tr></table><p style="margin:12px 0 0;${font};color:${COLORS.muted};font-size:14px;line-height:1.5">${escapeHtml(paymentNote(order))}</p>`
-  const html = shell(`<tr><td style="${cell};padding-top:30px;padding-bottom:26px;border-top:1px solid ${COLORS.line}"><h1 style="margin:0 0 16px;${font};color:${COLORS.text};font-size:32px;line-height:1.15">Your order has been cancelled</h1><p style="margin:0 0 6px;${font};color:${COLORS.text};font-size:17px;line-height:1.55">Hello ${escapeHtml(order.customer_name)},</p><p style="margin:0 0 20px;${font};color:${COLORS.muted};font-size:16px;line-height:1.55">Your order has been cancelled and won&rsquo;t be delivered.</p>${customerMeta(order)}</td></tr>${section(`${heading('Order summary')}<table role="presentation" width="100%" cellspacing="0" cellpadding="0">${htmlItems(items)}</table>`)}${section(`${heading('Order totals')}${totalsHtml(order)}<div style="height:14px"></div>${status}`)}${section(`${heading('Order status')}<p style="margin:0;${font};color:${COLORS.muted};font-size:15px;line-height:1.5">Use the reference above and your checkout phone number to see this order&rsquo;s status.</p>${button(trackUrl, 'View order status')}`)}`)
+  const html = shell(`<tr><td style="${cell};padding-top:30px;padding-bottom:26px;border-top:1px solid ${COLORS.line}"><h1 style="margin:0 0 16px;${font};color:${COLORS.text};font-size:32px;line-height:1.15">Your order has been cancelled</h1><p style="margin:0 0 6px;${font};color:${COLORS.text};font-size:17px;line-height:1.55">Hello,</p><p style="margin:0 0 20px;${font};color:${COLORS.muted};font-size:16px;line-height:1.55">Your order has been cancelled and won&rsquo;t be delivered.</p>${customerMeta(order)}</td></tr>${section(`${heading('Order summary')}<table role="presentation" width="100%" cellspacing="0" cellpadding="0">${htmlItems(items)}</table>`)}${section(`${heading('Order totals')}${totalsHtml(order)}<div style="height:14px"></div>${status}`)}${section(`${heading('Order status')}<p style="margin:0;${font};color:${COLORS.muted};font-size:15px;line-height:1.5">Use the reference above and your checkout phone number to see this order&rsquo;s status.</p>${button(trackUrl, 'View order status')}`)}`)
   return { subject, text, html }
 }
 

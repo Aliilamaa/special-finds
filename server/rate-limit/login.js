@@ -17,6 +17,13 @@ export function createLoginRateLimiter({ limit = 10, windowMs = 15 * 60 * 1000, 
       entries.set(key, entry)
       return 0
     },
+    // True once per window, at the first refusal: a hammered limit records one event, not one per request.
+    reportable(key) {
+      const entry = entries.get(key)
+      if (!entry || entry.count < limit || entry.reported || entry.resetAt <= Date.now()) return false
+      entry.reported = true
+      return true
+    },
     reset(key) {
       entries.delete(key)
     },

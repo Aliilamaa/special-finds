@@ -1,8 +1,10 @@
 import pg from 'pg'
+import { verifyConnection } from './safety.js'
 
 const { Pool } = pg
 
-export function createPool(config, logger = console) {
+// mode 'bootstrap' is requested only in code, by the staging bootstrap script (safety.js verifyConnection).
+export function createPool(config, logger = console, { mode = 'ordinary' } = {}) {
   const pool = new Pool({
     connectionString: config.databaseUrl,
     max: config.pgPoolMax,
@@ -11,6 +13,7 @@ export function createPool(config, logger = console) {
     idleTimeoutMillis: 240_000,
     connectionTimeoutMillis: 5_000,
     application_name: 'special-finds-api',
+    onConnect: (client) => verifyConnection(client, { databaseUrl: config.databaseUrl, deployEnv: config.deployEnv, mode }),
   })
 
   pool.on('error', () => logger.error('Unexpected idle PostgreSQL connection error.'))

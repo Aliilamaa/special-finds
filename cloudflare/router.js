@@ -1,3 +1,6 @@
+import { CANONICAL_API_PATH, DEPLOY_ENVIRONMENTS, isApiPath } from '../shared/vocabulary.js'
+import { accessGate, refuse } from './access.js'
+
 const API_PREFIX = '/api'
 const LOCAL_MEDIA_PREFIX = '/media'
 
@@ -16,29 +19,30 @@ function containerRequest(request) {
   return new Request(request, { headers })
 }
 
-export function containerEnvironment(env) {
-  const names = [
-    'APP_ORIGIN',
-    'DATABASE_URL',
-    'EMAIL_DELIVERY',
-    'MEDIA_STORAGE',
-    'NODE_ENV',
-    'R2_ACCOUNT_ID',
-    'R2_ACCESS_KEY_ID',
-    'R2_BUCKET_NAME',
-    'R2_PUBLIC_BASE_URL',
-    'R2_SECRET_ACCESS_KEY',
-    'RESEND_API_KEY',
-    'RESEND_FROM_EMAIL',
-    'RESEND_FROM_NAME',
-    'TRUST_PROXY',
-  ]
+const REQUIRED_CONTAINER_BINDINGS = [
+  'APP_ORIGIN',
+  'DATABASE_URL',
+  'DEPLOY_ENV',
+  'EMAIL_DELIVERY',
+  'MEDIA_STORAGE',
+  'NODE_ENV',
+  'R2_ACCOUNT_ID',
+  'R2_ACCESS_KEY_ID',
+  'R2_BUCKET_NAME',
+  'R2_PUBLIC_BASE_URL',
+  'R2_SECRET_ACCESS_KEY',
+  'TRUST_PROXY',
+]
 
-  return Object.fromEntries(names.map((name) => {
-    const value = env[name]
-    if (typeof value !== 'string' || !value.trim()) throw new Error(`Missing Container runtime binding: ${name}.`)
-    return [name, value]
-  }).concat([['PORT', '3000']]))
+// The explicit Container contract; server/config.js stays the one validator of the values. Resend settings
+// reach the Container only when it delivers through Resend, so a sink deployment never holds a key.
+export function containerEnvironment(env) {
+  const present = (name) => typeof env[name] === 'string' && env[name].trim() !== ''
+  const required = [...REQUIRED_CONTAINER_BINDINGS, ...(env.DEPLOY_ENV === 'staging' ? ['DATABASE_ALLOWED_HOSTS'] : [])]
+  const optional = ['EMAIL_RECIPIENT_ALLOWLIST', ...(env.EMAIL_DELIVERY === 'resend' ? ['RESEND_API_KEY', 'RESEND_FROM_EMAIL', 'RESEND_FROM_NAME'] : [])]
+  const missing = required.find((name) => !present(name))
+  if (missing) throw new Error(`Missing Container runtime binding: ${missing}.`)
+  return Object.fromEntries([...required, ...optional.filter(present)].map((name) => [name, env[name]]).concat([['PORT', '3000']]))
 }
 
 const notFound = () => new Response('Not found', {
@@ -62,4 +66,25 @@ export async function routeRequest(request, { assets, backend }) {
   if (response.status !== 404) return response
   if (isStaticPath(pathname)) return notFound()
   return assets.fetch(new Request(new URL('/', request.url), request))
+}
+
+// The Admin surface on production (security sweep B1.3): the Admin and auth APIs, realtime included, and the /admin
+// app, whose path is matched case-insensitively because the SPA router is.
+const isAdminSurface = (pathname) => isPath(pathname, '/api/v1/admin') || isPath(pathname, '/api/v1/auth') || isPath(pathname.toLowerCase(), '/admin')
+
+/**
+ * The Worker entry. An unknown deployment serves nothing. A non-canonical API path is a 404 before anything else
+ * (R29). Staging then passes its Access gate on every path; production on its Admin surface, which is also served
+ * only on its own host (human identities only).
+ */
+export async function routeDeployment(request, env, adapters, { keys } = {}) {
+  if (!DEPLOY_ENVIRONMENTS.includes(env.DEPLOY_ENV)) return refuse(503)
+  const { pathname } = new URL(request.url)
+  if (isApiPath(pathname) && !CANONICAL_API_PATH.test(pathname)) return notFound()
+  if (env.DEPLOY_ENV === 'staging' || (env.DEPLOY_ENV === 'production' && isAdminSurface(pathname))) {
+    const gated = await accessGate(request, env, { keys })
+    if (gated instanceof Response) return gated
+    return routeRequest(gated, adapters)
+  }
+  return routeRequest(request, adapters)
 }

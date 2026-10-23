@@ -1,7 +1,7 @@
 export async function findStoreSettings(db) {
   const result = await db.query(
     `SELECT support_email, business_phone, instagram_url, order_notification_email,
-            free_delivery, delivery_fee_inside_cents, delivery_fee_outside_cents, updated_at
+            free_delivery, delivery_fee_inside_cents, delivery_fee_outside_cents, checkout_paused, updated_at
      FROM store_settings
      WHERE id = 1`,
   )
@@ -20,7 +20,7 @@ export async function updateStoreSettings(db, values) {
          delivery_fee_outside_cents = $7
      WHERE id = 1
      RETURNING support_email, business_phone, instagram_url, order_notification_email,
-               free_delivery, delivery_fee_inside_cents, delivery_fee_outside_cents, updated_at`,
+               free_delivery, delivery_fee_inside_cents, delivery_fee_outside_cents, checkout_paused, updated_at`,
     [
       values.supportEmail,
       values.businessPhone,
@@ -32,4 +32,8 @@ export async function updateStoreSettings(db, values) {
     ],
   )
   return result.rows[0]
+}
+
+export async function lockStoreSettings(db) {
+  return (await db.query('SELECT order_notification_email FROM store_settings WHERE id = 1 FOR UPDATE')).rows[0]
 }

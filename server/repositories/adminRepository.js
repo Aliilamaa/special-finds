@@ -70,3 +70,17 @@ export async function updateAdminPassword(db, id, passwordHash) {
 export async function updateLastLogin(db, id) {
   await db.query('UPDATE admins SET last_login_at = clock_timestamp() WHERE id = $1', [id])
 }
+
+export async function findAdminById(db, id) {
+  const result = await db.query(
+    `SELECT id, username, email, name, password_hash, is_enabled
+     FROM admins
+     WHERE id = $1`,
+    [id],
+  )
+  return result.rows[0] ?? null
+}
+
+export async function findEnabledAdminEmails(db) {
+  return (await db.query('SELECT email FROM admins WHERE is_enabled ORDER BY id')).rows.map((row) => row.email)
+}

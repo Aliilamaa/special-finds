@@ -1,4 +1,4 @@
-import { NODE_ENVIRONMENTS } from '../shared/vocabulary.js'
+import { DEPLOY_ENVIRONMENTS, NODE_ENVIRONMENTS, PRODUCTION_BUCKET, PRODUCTION_HOSTS } from '../shared/vocabulary.js'
 import { normalizeEmailAddress } from '../shared/email.js'
 import path from 'node:path'
 
@@ -51,7 +51,38 @@ function oneOf(env, name, allowed, fallback, { requiredInProduction, nodeEnv }) 
 }
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
+// Development and test databases live on this machine; `wrangler dev` reaches it from its Container.
+const LOCAL_DATABASE_HOSTS = new Set([...LOOPBACK, 'host.docker.internal'])
 const VERIFIED_TLS = new Set(['require', 'verify-ca', 'verify-full'])
+// The NODE_ENV each deployment environment runs under.
+const DEPLOY_NODE_ENV = { production: 'production', staging: 'production', development: 'development', test: 'test' }
+
+const list = (value) => (value ?? '').split(',').map((entry) => entry.trim()).filter(Boolean)
+
+function deployEnvironment(env, nodeEnv) {
+  const value = env.DEPLOY_ENV?.trim()
+  if (!value && nodeEnv === 'production') throw new ConfigError('DEPLOY_ENV must be set explicitly in production (production or staging).')
+  const deployEnv = value || nodeEnv
+  if (!DEPLOY_ENVIRONMENTS.includes(deployEnv)) throw new ConfigError(`DEPLOY_ENV must be one of: ${DEPLOY_ENVIRONMENTS.join(', ')}.`)
+  if (DEPLOY_NODE_ENV[deployEnv] !== nodeEnv) throw new ConfigError(`DEPLOY_ENV=${deployEnv} requires NODE_ENV=${DEPLOY_NODE_ENV[deployEnv]}.`)
+  // pg reads PGHOST, PGPASSWORD, PGSSLMODE... for anything the URL leaves out, so a deployment's connection
+  // must come from DATABASE_URL alone. (PG_POOL_MAX is ours.)
+  if (nodeEnv === 'production') {
+    const inherited = Object.keys(env).filter((name) => /^PG[A-Z]/.test(name))
+    if (inherited.length) throw new ConfigError(`Remove the inherited PostgreSQL variables ${inherited.join(', ')}: DATABASE_URL must be the only connection setting.`)
+  }
+  return deployEnv
+}
+
+// Staging reaches only hosts the operator listed; development and test only this machine.
+function checkDatabaseHost(url, name, deployEnv, env) {
+  if (deployEnv === 'staging' && (LOOPBACK.has(url.hostname) || !list(env.DATABASE_ALLOWED_HOSTS?.toLowerCase()).includes(url.hostname))) {
+    throw new ConfigError(`${name} must use a host listed in DATABASE_ALLOWED_HOSTS (never loopback) in staging.`)
+  }
+  if ((deployEnv === 'development' || deployEnv === 'test') && !LOCAL_DATABASE_HOSTS.has(url.hostname)) {
+    throw new ConfigError(`${name} must be on this machine (localhost, or host.docker.internal for wrangler dev) in ${deployEnv}.`)
+  }
+}
 
 // Production must point at its own database, over verified TLS unless it is on this machine.
 function checkProductionDatabase(url) {
@@ -71,9 +102,14 @@ function withSecrets(object, values) {
   return Object.freeze(object)
 }
 
-function emailConfig(env, nodeEnv) {
-  const delivery = oneOf(env, 'EMAIL_DELIVERY', ['disabled', 'resend'], 'disabled', { requiredInProduction: true, nodeEnv })
-  if (delivery === 'disabled') return Object.freeze({ delivery })
+// sink: every send succeeds without a provider. Outside production, real delivery reaches only allowlisted
+// recipients from a non-production sender; production refuses both the sink and an allowlist.
+function emailConfig(env, nodeEnv, deployEnv) {
+  const production = deployEnv === 'production'
+  const delivery = oneOf(env, 'EMAIL_DELIVERY', production ? ['disabled', 'resend'] : ['disabled', 'resend', 'sink'], 'disabled', { requiredInProduction: true, nodeEnv })
+  if (production && env.EMAIL_RECIPIENT_ALLOWLIST?.trim()) throw new ConfigError('EMAIL_RECIPIENT_ALLOWLIST must not be set in production.')
+  if (delivery === 'sink' && env.RESEND_API_KEY?.trim()) throw new ConfigError('RESEND_API_KEY must not be set when EMAIL_DELIVERY=sink.')
+  if (delivery !== 'resend') return Object.freeze({ delivery })
   const apiKey = env.RESEND_API_KEY?.trim()
   if (!apiKey || !/^re_[A-Za-z0-9_]{8,200}$/.test(apiKey)) throw new ConfigError('RESEND_API_KEY must be a Resend API key (re_...) when EMAIL_DELIVERY=resend.')
   const fromEmail = normalizeEmailAddress(env.RESEND_FROM_EMAIL ?? '')
@@ -81,7 +117,16 @@ function emailConfig(env, nodeEnv) {
   const fromName = env.RESEND_FROM_NAME?.trim() || 'Special Finds'
   // Kept out of the From header's quoting rules entirely: letters, digits, spaces and . & ' - only.
   if (!/^[\p{L}\p{N} .&'-]{1,64}$/u.test(fromName)) throw new ConfigError("RESEND_FROM_NAME must be 1-64 letters, digits, spaces or . & ' -.")
-  return withSecret({ delivery, fromEmail, fromName, from: `${fromName} <${fromEmail}>` }, 'resendApiKey', apiKey)
+  const email = { delivery, fromEmail, fromName, from: `${fromName} <${fromEmail}>` }
+  if (!production) {
+    if (PRODUCTION_HOSTS.includes(fromEmail.split('@')[1])) throw new ConfigError('RESEND_FROM_EMAIL must use a non-production sender domain outside production.')
+    const recipients = list(env.EMAIL_RECIPIENT_ALLOWLIST).map(normalizeEmailAddress)
+    if (!recipients.length || recipients.includes(null)) {
+      throw new ConfigError('EMAIL_RECIPIENT_ALLOWLIST must list the exact allowed addresses, comma-separated, when EMAIL_DELIVERY=resend outside production.')
+    }
+    email.recipientAllowlist = Object.freeze(recipients)
+  }
+  return withSecret(email, 'resendApiKey', apiKey)
 }
 
 function mediaBaseUrl(value = '/media') {
@@ -118,6 +163,7 @@ export function loadConfig(env = process.env) {
   if (!NODE_ENVIRONMENTS.includes(nodeEnv)) {
     throw new ConfigError(`NODE_ENV must be one of: ${NODE_ENVIRONMENTS.join(', ')}.`)
   }
+  const deployEnv = deployEnvironment(env, nodeEnv)
 
   const appOriginUrl = parseUrl(required(env, 'APP_ORIGIN'), 'APP_ORIGIN', ['http:', 'https:'])
   if (appOriginUrl.pathname !== '/' || appOriginUrl.search || appOriginUrl.hash || appOriginUrl.username || appOriginUrl.password) {
@@ -143,6 +189,7 @@ export function loadConfig(env = process.env) {
     testDatabaseUrl = parseUrl(testValue, 'TEST_DATABASE_URL', ['postgres:', 'postgresql:'])
   }
   if (nodeEnv === 'production') checkProductionDatabase(developmentDatabaseUrl)
+  checkDatabaseHost(nodeEnv === 'test' ? testDatabaseUrl : developmentDatabaseUrl, nodeEnv === 'test' ? 'TEST_DATABASE_URL' : 'DATABASE_URL', deployEnv, env)
 
   const mediaStorage = oneOf(env, 'MEDIA_STORAGE', ['local', 'r2'], 'local', { requiredInProduction: true, nodeEnv })
   const mediaDir = env.MEDIA_DIR?.trim()
@@ -150,6 +197,12 @@ export function loadConfig(env = process.env) {
     throw new ConfigError('MEDIA_DIR must be an absolute path on persistent storage in production.')
   }
   const r2 = mediaStorage === 'r2' ? r2Config(env) : null
+  if (deployEnv !== 'production') {
+    if (PRODUCTION_HOSTS.includes(appOriginUrl.hostname)) throw new ConfigError('APP_ORIGIN must not be a production host outside production.')
+    if (r2 && (r2.bucketName === PRODUCTION_BUCKET || PRODUCTION_HOSTS.includes(new URL(r2.publicBaseUrl).hostname))) {
+      throw new ConfigError('R2_BUCKET_NAME and R2_PUBLIC_BASE_URL must not be production resources outside production.')
+    }
+  }
   // Reverse proxies in front of Node (Cloudflare, the host's load balancer) as a hop count, never "true",
   // so a client cannot choose its own rate-limit IP through X-Forwarded-For.
   if (nodeEnv === 'production' && !env.TRUST_PROXY?.trim()) {
@@ -158,6 +211,7 @@ export function loadConfig(env = process.env) {
 
   return Object.freeze({
     nodeEnv,
+    deployEnv,
     port: parseInteger(env.PORT, 'PORT', 3000, { min: 1, max: 65535 }),
     appOrigin: appOriginUrl.origin,
     databaseUrl: (nodeEnv === 'test' ? testDatabaseUrl : developmentDatabaseUrl).href,
@@ -169,7 +223,7 @@ export function loadConfig(env = process.env) {
     mediaDir: path.resolve(mediaDir || 'server/uploads'),
     mediaBaseUrl: mediaBaseUrl(env.MEDIA_BASE_URL),
     r2,
-    email: emailConfig(env, nodeEnv),
+    email: emailConfig(env, nodeEnv, deployEnv),
   })
 }
 

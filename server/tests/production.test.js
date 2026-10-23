@@ -16,6 +16,7 @@ import { createLoginRateLimiter } from '../rate-limit/login.js'
 import { configuredTransport, startServer } from '../runtime.js'
 import { createSessionToken, hashSessionToken } from '../security/session.js'
 import { resetTestDatabase } from './database.js'
+import { WITHOUT_ORDER_LIMITS } from './test-limits.js'
 
 const silent = { error() {}, warn() {}, info() {} }
 const KEY = 're_TESTONLYkey000000'
@@ -116,7 +117,7 @@ test('Resend failures map to safe retryable or permanent codes and never carry p
 })
 
 test('through the real dispatcher: retries keep the same Idempotency-Key, success stores the Resend id, and nothing leaks', async () => {
-  const service = (await import('../services/orderService.js')).createOrderService({ db: pool })
+  const service = (await import('../services/orderService.js')).createOrderService({ db: pool, ...WITHOUT_ORDER_LIMITS })
   const { validateCheckout } = await import('../validation/orders.js')
   await service.checkout(validateCheckout(checkoutBody(await product())))
   const { calls, fetchImpl } = fakeResend({ status: 503, body: { name: 'service_unavailable' } }, { body: { id: 'resend-msg-42' } })
@@ -138,10 +139,10 @@ test('through the real dispatcher: retries keep the same Idempotency-Key, succes
 
 test('configuredTransport is Resend only when enabled; disabled delivery never marks anything sent', async () => {
   assert.equal(configuredTransport({ email: { delivery: 'disabled' } }), null)
-  const resendConfig = loadConfig({ ...process.env, EMAIL_DELIVERY: 'resend', RESEND_API_KEY: KEY, RESEND_FROM_EMAIL: 'orders@shop.example' })
+  const resendConfig = loadConfig({ ...process.env, EMAIL_DELIVERY: 'resend', RESEND_API_KEY: KEY, RESEND_FROM_EMAIL: 'orders@shop.example', EMAIL_RECIPIENT_ALLOWLIST: 'maya@gmail.com' })
   assert.equal(typeof configuredTransport(resendConfig).send, 'function')
 
-  const runtime = await startServer({ config, logger: silent, port: 0, host: '127.0.0.1' })
+  const runtime = await startServer({ config, logger: silent, port: 0, host: '127.0.0.1', appOptions: WITHOUT_ORDER_LIMITS })
   try {
     assert.equal(runtime.emailDispatcher, null)
     const base = `http://127.0.0.1:${runtime.server.address().port}/api/v1`
@@ -157,7 +158,7 @@ test('runtime with a transport: one dispatcher, woken by Checkout, and a clean o
   let release
   const gate = new Promise((resolve) => { release = resolve })
   const transport = { async send(email) { sent.push(email.idempotencyKey); if (sent.length === 2) await gate; return { providerMessageId: `fake-${sent.length}` } } }
-  const runtime = await startServer({ config, logger: silent, transport, port: 0, host: '127.0.0.1' })
+  const runtime = await startServer({ config, logger: silent, transport, port: 0, host: '127.0.0.1', appOptions: WITHOUT_ORDER_LIMITS })
   const port = runtime.server.address().port
   const base = `http://127.0.0.1:${port}/api/v1`
   runtime.emailDispatcher.start()                         // a second start is a no-op
@@ -197,7 +198,7 @@ test('a failed listen releases everything and rethrows', async () => {
 test('the real entry point refuses unsafe production configuration without printing secrets', () => {
   const unsafe = {
     PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
-    NODE_ENV: 'production', APP_ORIGIN: 'https://shop.example', PORT: '3999',
+    NODE_ENV: 'production', DEPLOY_ENV: 'production', APP_ORIGIN: 'https://shop.example', PORT: '3999',
     DATABASE_URL: 'postgresql://sf_app:Sup3rS3cretPass@db.example:5432/special_finds?sslmode=verify-full',
     TRUST_PROXY: '1', MEDIA_STORAGE: 'local', MEDIA_DIR: '/srv/media',
     EMAIL_DELIVERY: 'resend', RESEND_API_KEY: 're_LIVElookingKEY123', RESEND_FROM_EMAIL: 'not-an-address',
@@ -236,7 +237,7 @@ test('API responses are no-store, liveness needs no database, readiness does, me
 
 test('TRUST_PROXY: 0 ignores forwarded addresses; a hop count lets distinct clients have distinct limits', async () => {
   async function attempts(trustProxy, forwarded) {
-    const app = createApp({ db: pool, config: { ...config, trustProxy }, logger: silent, trackRateLimiter: createLoginRateLimiter({ limit: 1 }) })
+    const app = createApp({ db: pool, config: { ...config, trustProxy }, logger: silent, ...WITHOUT_ORDER_LIMITS, trackRateLimiter: createLoginRateLimiter({ limit: 1 }) })
     const server = await new Promise((resolve) => { const listening = app.listen(0, '127.0.0.1', () => resolve(listening)) })
     try {
       const statuses = []
@@ -249,8 +250,8 @@ test('TRUST_PROXY: 0 ignores forwarded addresses; a hop count lets distinct clie
   assert.deepEqual(await attempts(1, ['198.51.100.9, 203.0.113.1', '198.51.100.8, 203.0.113.1']), [404, 429], 'only the hop the proxy appended is trusted')
 })
 
-test('Whish stays manual and Admin-only: Public ID required, revenue once, stock moves only on dispatch', async () => {
-  const runtime = await startServer({ config, logger: silent, port: 0, host: '127.0.0.1' })
+test('COD only (D24): Whish recording is refused for the Admin too; COD revenue and stock still move only on dispatch', async () => {
+  const runtime = await startServer({ config, logger: silent, port: 0, host: '127.0.0.1', appOptions: WITHOUT_ORDER_LIMITS })
   const base = `http://127.0.0.1:${runtime.server.address().port}/api/v1`
   try {
     const item = await product()
@@ -263,18 +264,18 @@ test('Whish stays manual and Admin-only: Public ID required, revenue once, stock
     const stock = async () => one('SELECT stock,reserved::int AS reserved FROM product_variants JOIN variant_stock ON variant_stock.variant_id=product_variants.id WHERE product_variants.id=$1', [item.variantId])
 
     assert.equal((await post(base, `/admin/orders/${id}/mark-whish-paid`, { publicId: 'WH-1' })).status, 401, 'no customer or anonymous path')
-    assert.equal((await asAdmin('mark-whish-paid', { publicId: 'WH-1' })).status, 409, 'not before Confirm')
+    assert.equal((await asAdmin('mark-whish-paid', { publicId: 'WH-1' })).status, 409, 'refused before Confirm')
     assert.equal((await asAdmin('confirm', {})).status, 200)
-    assert.equal((await asAdmin('mark-whish-paid', {})).status, 422, 'Public ID required')
-    assert.equal((await asAdmin('mark-whish-paid', { publicId: 'WH-PROD-1' })).status, 200)
-    assert.deepEqual(await stock(), { stock: 3, reserved: 1 }, 'payment moves no stock')
-    assert.equal((await one("SELECT count(*)::int AS n FROM stock_movements")).n, 0)
-    assert.equal((await asAdmin('mark-whish-paid', { publicId: 'WH-PROD-2' })).status, 409, 'a second payment is refused')
+    assert.equal((await asAdmin('mark-whish-paid', { publicId: 'WH-PROD-1' })).status, 409, 'refused after Confirm')
+    assert.deepEqual(await stock(), { stock: 3, reserved: 1 })
+    assert.equal((await one('SELECT count(*)::int AS n FROM payment_transactions')).n, 0)
     assert.equal((await asAdmin('out-for-delivery', {})).status, 200)
     assert.deepEqual(await stock(), { stock: 2, reserved: 0 }, 'dispatch moves the stock')
     assert.equal((await asAdmin('delivery-failed', {})).status, 200)
     assert.deepEqual(await stock(), { stock: 3, reserved: 0 }, 'delivery failure restores it')
-    assert.deepEqual((await pool.query('SELECT kind,method,amount_cents,whish_public_id FROM payment_transactions')).rows, [{ kind: 'payment', method: 'whish', amount_cents: 4500, whish_public_id: 'WH-PROD-1' }], 'revenue once, kept after failure')
+    assert.deepEqual((await pool.query('SELECT kind,method,amount_cents,whish_public_id FROM payment_transactions ORDER BY id')).rows, [
+      { kind: 'payment', method: 'cod', amount_cents: 4500, whish_public_id: null }, { kind: 'reversal', method: 'cod', amount_cents: -4500, whish_public_id: null },
+    ], 'COD paid at dispatch, reversed on failure')
     const tracked = await (await post(base, '/storefront/track-order', { trackingId: order.reference, phone: '70 123 456' })).text()
     assert.doesNotMatch(tracked, /WH-PROD|whish/i, 'the Public ID is never public')
   } finally { await runtime.close() }
@@ -284,18 +285,20 @@ test('Whish stays manual and Admin-only: Public ID required, revenue once, stock
 
 const MEDIA_ROOT = path.join(os.tmpdir(), `sf-prod-media-${process.pid}`)
 const PRODUCTION = {
-  NODE_ENV: 'production', APP_ORIGIN: 'https://shop.example', PORT: '3999',
+  NODE_ENV: 'production', DEPLOY_ENV: 'production', APP_ORIGIN: 'https://shop.example', PORT: '3999',
   DATABASE_URL: 'postgresql://sf_app:Sup3rS3cretPass@db.example:5432/special_finds?sslmode=verify-full',
   TRUST_PROXY: '1', MEDIA_STORAGE: 'local', MEDIA_DIR: MEDIA_ROOT,
   EMAIL_DELIVERY: 'resend', RESEND_API_KEY: KEY, RESEND_FROM_EMAIL: 'orders@shop.example',
 }
-// The real production config object, pointed at the isolated test database only.
-const productionConfig = (overrides = {}) => ({ ...loadConfig({ ...PRODUCTION, ...overrides }), databaseUrl: config.databaseUrl })
+// The real production config object (NODE_ENV=production behaviour: cookies, links, email, storage), pointed at the
+// isolated test database, which it names as such: production proper runs only on a bootstrapped database as the
+// restricted runtime role, which the Docker suites test (staging-runtime-role.test.js).
+const productionConfig = (overrides = {}) => ({ ...loadConfig({ ...PRODUCTION, ...overrides }), databaseUrl: config.databaseUrl, deployEnv: 'test' })
 const SITE = { Origin: 'https://shop.example' }
 async function startProduction({ overrides, answers = [{ body: { id: 'resend-ok' } }], ...options } = {}) {
   const prodConfig = productionConfig(overrides)
   const resend = fakeResend(...answers)
-  const runtime = await startServer({ config: prodConfig, logger: silent, transport: configuredTransport(prodConfig, { fetchImpl: resend.fetchImpl }), port: 0, host: '127.0.0.1', ...options })
+  const runtime = await startServer({ config: prodConfig, logger: silent, transport: configuredTransport(prodConfig, { fetchImpl: resend.fetchImpl }), port: 0, host: '127.0.0.1', appOptions: WITHOUT_ORDER_LIMITS, ...options })
   return { runtime, resend, base: `http://127.0.0.1:${runtime.server.address().port}`, config: prodConfig }
 }
 const prodPost = (base, path, body, headers = {}) => fetch(`${base}/api/v1${path}`, { method: 'POST', headers: { ...SITE, 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) })
@@ -341,17 +344,13 @@ test('production with EMAIL_DELIVERY=disabled: no dispatcher, a startup warning,
     await sleep(300)
     assert.deepEqual(await one('SELECT status,attempt_count,sent_at FROM email_outbox'), { status: 'pending', attempt_count: 0, sent_at: null })
   } finally { await runtime.close() }
-  // The real entry point, with a local production-named database: it starts and says so plainly.
-  const { spawn } = await import('node:child_process')
-  const child = spawn(process.execPath, ['server/server.js'], { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...PRODUCTION, PORT: '3998', DATABASE_URL: 'postgresql://nobody:Sup3rS3cretPass@localhost:5432/special_finds_absent', EMAIL_DELIVERY: 'disabled', RESEND_API_KEY: '' } })
-  let output = ''
-  child.stdout.on('data', (chunk) => { output += chunk }); child.stderr.on('data', (chunk) => { output += chunk })
-  try {
-    assert.ok(await until(() => /Order emails are disabled/.test(output), 10_000), output)
-    assert.match(output, /listening on port 3998 \(production\)/)
-    assert.match(output, /Order email delivery: disabled\. Media storage: local\./)
-    assert.doesNotMatch(output, /Sup3rS3cretPass|special_finds_absent|re_/)
-  } finally { child.kill() }
+  // The real entry point: production starts only once its database role is verified, so an unreachable database
+  // means no listening port (the Docker suite shows it starting on a bootstrapped one, with this warning).
+  const { spawnSync } = await import('node:child_process')
+  const result = spawnSync(process.execPath, ['server/server.js'], { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...PRODUCTION, PORT: '3998', DATABASE_URL: 'postgresql://nobody:Sup3rS3cretPass@localhost:5432/special_finds_absent', EMAIL_DELIVERY: 'disabled', RESEND_API_KEY: '' }, encoding: 'utf8', timeout: 30_000 })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /Server failed to start\./)
+  assert.doesNotMatch(`${result.stdout}${result.stderr}`, /Sup3rS3cretPass|special_finds_absent|re_|listening/)
 })
 
 test('Resend failures through the production runtime keep Step 6 semantics and never touch the Order', async () => {
@@ -407,7 +406,7 @@ test('production login sets a __Host- cookie: Secure, HttpOnly, SameSite=Strict,
 
 test('proxy topologies: direct, one hop and two hops never let a client pick its rate-limit identity', async () => {
   async function trackStatuses(trustProxy, requests) {
-    const app = createApp({ db: pool, config: { ...config, trustProxy }, logger: silent, trackRateLimiter: createLoginRateLimiter({ limit: 1 }) })
+    const app = createApp({ db: pool, config: { ...config, trustProxy }, logger: silent, ...WITHOUT_ORDER_LIMITS, trackRateLimiter: createLoginRateLimiter({ limit: 1 }) })
     const server = await new Promise((resolve) => { const listening = app.listen(0, '127.0.0.1', () => resolve(listening)) })
     try {
       const out = []
@@ -423,7 +422,7 @@ test('proxy topologies: direct, one hop and two hops never let a client pick its
   ]), [404, 429, 404])
 
   // Login behind one proxy: a hostile address exhausting its bucket does not lock out another visitor.
-  const app = createApp({ db: pool, config: { ...config, trustProxy: 1 }, logger: silent, authRateLimiter: createLoginRateLimiter({ limit: 2 }) })
+  const app = createApp({ db: pool, config: { ...config, trustProxy: 1 }, logger: silent, ...WITHOUT_ORDER_LIMITS, authRateLimiter: createLoginRateLimiter({ limit: 2 }) })
   const server = await new Promise((resolve) => { const listening = app.listen(0, '127.0.0.1', () => resolve(listening)) })
   try {
     const login = (ip, username) => post(`http://127.0.0.1:${server.address().port}/api/v1`, '/auth/login', { username, password: 'wrong-password-123' }, { 'X-Forwarded-For': ip })
@@ -538,7 +537,7 @@ test('shutdown under load: a stalled request, a live socket and an in-flight sen
   let release
   const gate = new Promise((resolve) => { release = resolve })
   const transport = { async send() { await gate; return { providerMessageId: 'late' } } }
-  const runtime = await startServer({ config, logger: silent, transport, port: 0, host: '127.0.0.1', shutdownGraceMs: 300 })
+  const runtime = await startServer({ config, logger: silent, transport, port: 0, host: '127.0.0.1', appOptions: WITHOUT_ORDER_LIMITS, shutdownGraceMs: 300 })
   const port = runtime.server.address().port
   assert.equal((await post(`http://127.0.0.1:${port}/api/v1`, '/storefront/orders', checkoutBody(await product()))).status, 201)
   assert.ok(await until(async () => (await one("SELECT count(*)::int AS n FROM email_outbox WHERE status='processing'")).n === 1))
@@ -558,7 +557,7 @@ test('shutdown under load: a stalled request, a live socket and an in-flight sen
   assert.equal((await one('SELECT count(*)::int AS n FROM orders')).n, 1, 'the stalled request created nothing')
 })
 
-test('Whish under attack: anonymous, tampered, concurrent and repeated payments cannot double revenue', async () => {
+test('COD only (D24) under attack: anonymous, cross-site, tampered and concurrent Whish requests all fail and record nothing', async () => {
   const { runtime, base } = await startProduction()
   try {
     const cookie = await adminSession()
@@ -569,11 +568,10 @@ test('Whish under attack: anonymous, tampered, concurrent and repeated payments 
     assert.equal((await prodPost(base, `/admin/orders/${id}/mark-whish-paid`, { publicId: 'WH-A' })).status, 401)
     assert.equal((await pay({ publicId: 'WH-A' }, { Origin: 'https://evil.example' })).status, 403)
     assert.equal((await prodPost(base, `/admin/orders/${id}/confirm`, {}, { Cookie: cookie })).status, 200)
-    for (const body of [{ publicId: 'WH-A', amountCents: 1 }, { publicId: 'WH-A', status: 'paid' }, { publicId: ['WH-A'] }, { publicId: 'x'.repeat(65) }, {}]) assert.equal((await pay(body)).status, 422, JSON.stringify(body))
+    for (const body of [{ publicId: 'WH-A', amountCents: 1 }, { publicId: 'WH-A', status: 'paid' }, { publicId: ['WH-A'] }, { publicId: 'x'.repeat(65) }, {}]) assert.equal((await pay(body)).status, 409, JSON.stringify(body))
     const results = await Promise.all(Array.from({ length: 6 }, (_, index) => pay({ publicId: `WH-RACE-${index}` })))
-    assert.deepEqual(results.map((response) => response.status).sort(), [200, 409, 409, 409, 409, 409])
-    assert.equal((await one('SELECT count(*)::int AS n, sum(amount_cents)::int AS total FROM payment_transactions')).total, 4500)
-    assert.equal((await one('SELECT count(*)::int AS n FROM payment_transactions')).n, 1)
+    assert.deepEqual(results.map((response) => response.status), Array(6).fill(409))
+    assert.equal((await one('SELECT count(*)::int AS n FROM payment_transactions')).n, 0)
     assert.equal((await one('SELECT count(*)::int AS n FROM stock_movements')).n, 0)
     const publicText = `${await (await prodPost(base, '/storefront/track-order', { trackingId: order.reference, phone: '70 123 456' })).text()}${await (await fetch(`${base}/api/v1/storefront/products`)).text()}`
     assert.doesNotMatch(publicText, /WH-RACE|whish|payment_transactions|admin/i)

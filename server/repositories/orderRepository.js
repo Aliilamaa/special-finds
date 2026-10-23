@@ -72,7 +72,30 @@ export async function lockCheckoutVariants(db, variantIds) {
 }
 
 export async function findStoreDeliverySettings(db) {
-  return (await db.query('SELECT free_delivery, delivery_fee_inside_cents, delivery_fee_outside_cents, order_notification_email FROM store_settings WHERE id=1')).rows[0]
+  return (await db.query('SELECT free_delivery, delivery_fee_inside_cents, delivery_fee_outside_cents, order_notification_email, checkout_paused FROM store_settings WHERE id=1')).rows[0]
+}
+
+/**
+ * The per-contact order caps (security sweep B5.1): orders placed with this email and with this phone in the last
+ * 24 hours. Each contact gets a transaction advisory lock first, taken in a fixed order, so two parallel checkouts
+ * for the same contact are counted one after the other and cannot both slip under the cap. No row is locked.
+ */
+export async function lockAndCountContactOrders(db, { email, phone }) {
+  const keys = (await db.query(
+    "SELECT hashtextextended('order-contact:' || value, 0) AS key FROM unnest(ARRAY['email:' || order_contact_email($1), 'phone:' || $2::text]) AS value ORDER BY 1",
+    [email, phone],
+  )).rows.map((row) => row.key)
+  for (const key of keys) await db.query('SELECT pg_advisory_xact_lock($1::bigint)', [key])
+  return (await db.query(
+    // One mailbox counts once (022): case, +tags and Gmail dots share an allowance.
+    `SELECT (SELECT count(*)::int FROM orders WHERE order_contact_email(customer_email) = order_contact_email($1) AND placed_at > clock_timestamp() - interval '24 hours') AS by_email,
+            (SELECT count(*)::int FROM orders WHERE customer_phone = $2 AND placed_at > clock_timestamp() - interval '24 hours') AS by_phone`,
+    [email, phone],
+  )).rows[0]
+}
+
+export async function setCheckoutPaused(db, paused) {
+  return (await db.query('UPDATE store_settings SET checkout_paused = $1 WHERE id = 1 RETURNING checkout_paused', [paused])).rows[0].checkout_paused
 }
 
 export async function insertOrder(db, values, trackingId) {

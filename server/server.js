@@ -1,4 +1,5 @@
 import { ConfigError, getConfig } from './config.js'
+import { DatabaseSafetyError } from './db/safety.js'
 import { startServer } from './runtime.js'
 
 async function start() {
@@ -30,6 +31,6 @@ async function start() {
 }
 
 start().catch((error) => {
-  console.error(error instanceof ConfigError ? error.message : 'Server failed to start.')
+  console.error(error instanceof ConfigError || error instanceof DatabaseSafetyError ? error.message : 'Server failed to start.')
   process.exitCode = 1
 })

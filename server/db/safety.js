@@ -28,3 +28,40 @@ export async function assertResetDatabase(db, nodeEnv) {
   }
   return name
 }
+
+// Every new physical connection proves where it landed before the pool hands it out. pg-pool awaits this
+// as onConnect and discards the connection when it throws.
+// - The server's database and session user must be the ones the pool's own URL names (an application_name
+//   proves nothing: every tool sets the same one).
+// - A deployment_environment marker, written only by the bootstrap, must match DEPLOY_ENV when present; staging and
+//   production require one (they run as the restricted runtime role a bootstrap creates). A missing or empty marker
+//   table means "no marker".
+// - Bootstrap mode (code-only, bootstrap-environment.js) targets a staging or production database with no marker yet.
+// Deployments that run as the bootstrapped runtime role (security sweep B3, WP1/WP4).
+export const BOOTSTRAPPED = new Set(['staging', 'production'])
+
+export async function verifyConnection(client, { databaseUrl, deployEnv, mode = 'ordinary' }) {
+  const url = new URL(databaseUrl)
+  const expected = { database: decodeURIComponent(url.pathname.slice(1)), login: decodeURIComponent(url.username) }
+  if (!expected.database || !expected.login) throw new DatabaseSafetyError('The database URL must name its user and database.')
+
+  // Table names resolve when a statement is parsed, so the marker is read in a second statement only
+  // once it is known to exist; if it vanishes in between, that query's error rejects the connection.
+  const identity = (await client.query(
+    "SELECT current_database() AS database, session_user AS login, to_regclass('public.deployment_environment') IS NOT NULL AS has_marker_table",
+  )).rows[0]
+  if (identity?.database !== expected.database || identity?.login !== expected.login) {
+    throw new DatabaseSafetyError('The connected database or user does not match the configured database URL.')
+  }
+  const marker = identity.has_marker_table
+    ? (await client.query('SELECT environment FROM public.deployment_environment')).rows[0]?.environment ?? null
+    : null
+
+  if (mode === 'bootstrap') {
+    if (!BOOTSTRAPPED.has(deployEnv)) throw new DatabaseSafetyError('Bootstrap runs only with DEPLOY_ENV=staging or production.')
+    if (marker) throw new DatabaseSafetyError('This database is already marked; bootstrap runs only on an unmarked database.')
+    return
+  }
+  if (BOOTSTRAPPED.has(deployEnv) && !marker) throw new DatabaseSafetyError(`${deployEnv === 'staging' ? 'Staging' : 'Production'} requires a database bootstrapped and marked as ${deployEnv}.`)
+  if (marker && marker !== deployEnv) throw new DatabaseSafetyError(`This database is marked ${marker}; DEPLOY_ENV is ${deployEnv}.`)
+}

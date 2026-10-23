@@ -12,6 +12,7 @@ import {
   updateAdmin,
 } from '../repositories/adminRepository.js'
 import { deleteSessionsForAdmin } from '../repositories/adminSessionRepository.js'
+import { deletePasswordResetsForAdmin } from '../repositories/passwordResetRepository.js'
 import { hashPassword } from '../security/password.js'
 import { validateAdminInput, validateEmail, validateUsername } from '../validation/auth.js'
 
@@ -31,6 +32,7 @@ export async function saveAdmin(pool, { existing, input, passwordHash }) {
     if (!locked) throw new Error('Admin no longer exists; run the command again.')
     const admin = await updateAdmin(client, locked.id, { ...input, passwordHash })
     await deleteSessionsForAdmin(client, locked.id)
+    await deletePasswordResetsForAdmin(client, locked.id)
     return admin
   })
 }

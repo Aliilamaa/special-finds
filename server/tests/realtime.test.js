@@ -10,6 +10,7 @@ import { ADMIN_REALTIME_PATH, NEW_ORDER_EVENT, createAdminRealtime } from '../re
 import { createSessionToken, hashSessionToken } from '../security/session.js'
 import { createAuthService } from '../services/authService.js'
 import { resetTestDatabase } from './database.js'
+import { WITHOUT_ORDER_LIMITS } from './test-limits.js'
 
 const silent = { error() {}, warn() {}, info() {} }
 let config, pool, stack, adminId, cookie, sequence = 0
@@ -26,7 +27,7 @@ async function until(check, timeout = 3_000) {
 async function startStack({ nodeEnv = config.nodeEnv, heartbeatMs = 60_000, authService = createAuthService(pool), maxBufferedBytes } = {}) {
   const stackConfig = { ...config, nodeEnv }
   const realtime = createAdminRealtime({ authService, config: stackConfig, logger: silent, heartbeatMs, maxBufferedBytes })
-  const server = createServer(createApp({ db: pool, config: stackConfig, logger: silent, realtime }))
+  const server = createServer(createApp({ db: pool, config: stackConfig, logger: silent, realtime, ...WITHOUT_ORDER_LIMITS }))
   realtime.attach(server)
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const port = server.address().port
@@ -209,7 +210,7 @@ test('Order transitions, read state and idempotent replays never send another ne
   const replay = await api('POST', '/storefront/orders', { body, session: '' })
   assert.equal((await replay.json()).order.reference, first.reference)
   const id = await orderId(first)
-  for (const [path, payload] of [['confirm', {}], ['mark-whish-paid', { publicId: 'WH-RT-1' }], ['out-for-delivery', {}], ['delivery-failed', {}]]) {
+  for (const [path, payload] of [['confirm', {}], ['out-for-delivery', {}], ['delivery-failed', {}]]) {
     assert.equal((await api('POST', `/admin/orders/${id}/${path}`, { body: payload })).status, 200, path)
   }
   const second = await placeOrder()
@@ -420,7 +421,7 @@ test('cookie parsing fails closed on duplicates and lookalikes, never picks one 
 test('realtime checks never refresh a session, so an open tab still idle-expires', async () => {
   const beat = await startStack({ heartbeatMs: 40 })
   try {
-    await pool.query("UPDATE admin_sessions SET created_at=now()-interval '3 days',last_seen_at=now()-interval '3 days' WHERE admin_id=$1", [adminId])
+    await pool.query("UPDATE admin_sessions SET created_at=now()-interval '3 days',last_seen_at=now()-interval '6 hours' WHERE admin_id=$1", [adminId])
     const before = await one('SELECT last_seen_at,expires_at FROM admin_sessions WHERE admin_id=$1', [adminId])
     const client = await connect({ url: beat.ws })
     assert.equal(client.status, 101)
@@ -431,7 +432,7 @@ test('realtime checks never refresh a session, so an open tab still idle-expires
     // Control: ordinary HTTP does refresh, so the assertion above can detect a refresh.
     await api('GET', '/admin/notifications', { base: beat.http })
     assert.notDeepEqual((await one('SELECT last_seen_at FROM admin_sessions WHERE admin_id=$1', [adminId])).last_seen_at, before.last_seen_at)
-    await pool.query("UPDATE admin_sessions SET last_seen_at=now()-interval '7 days 1 minute' WHERE admin_id=$1", [adminId])
+    await pool.query("UPDATE admin_sessions SET last_seen_at=now()-interval '12 hours 1 minute' WHERE admin_id=$1", [adminId])
     assert.equal(await closeCode(client), 4401, 'idle expiry closes the socket on the next heartbeat')
   } finally { await beat.close() }
 })
@@ -500,7 +501,7 @@ test('publish runs only after commit: the Order and bell notification are visibl
       })())
     },
   }
-  const server = createServer(createApp({ db: pool, config, logger: silent, realtime: probe }))
+  const server = createServer(createApp({ db: pool, config, logger: silent, realtime: probe, ...WITHOUT_ORDER_LIMITS }))
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   try {
     const base = `http://127.0.0.1:${server.address().port}/api/v1`
@@ -514,7 +515,7 @@ test('publish runs only after commit: the Order and bell notification are visibl
 })
 
 test('a throwing publisher or a failing socket send never affects the committed Order', async () => {
-  const throwing = createServer(createApp({ db: pool, config, logger: silent, realtime: { publishNewOrderNotification() { throw new Error('boom') } } }))
+  const throwing = createServer(createApp({ db: pool, config, logger: silent, ...WITHOUT_ORDER_LIMITS, realtime: { publishNewOrderNotification() { throw new Error('boom') } } }))
   await new Promise((resolve) => throwing.listen(0, '127.0.0.1', resolve))
   try {
     const response = await api('POST', '/storefront/orders', { body: checkoutBody(await product()), session: '', base: `http://127.0.0.1:${throwing.address().port}/api/v1` })
@@ -669,7 +670,7 @@ test('a failed listen leaves no upgrade listener or heartbeat behind', async () 
   const occupied = createServer()
   await new Promise((resolve) => occupied.listen(0, '127.0.0.1', resolve))
   const realtime = createAdminRealtime({ authService: createAuthService(pool), config, logger: silent, heartbeatMs: 10 })
-  const server = createServer(createApp({ db: pool, config, logger: silent, realtime }))
+  const server = createServer(createApp({ db: pool, config, logger: silent, realtime, ...WITHOUT_ORDER_LIMITS }))
   realtime.attach(server)
   try {
     await assert.rejects(new Promise((resolve, reject) => { server.once('error', reject); server.listen(occupied.address().port, '127.0.0.1', resolve) }))

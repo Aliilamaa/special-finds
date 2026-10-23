@@ -403,7 +403,7 @@ test('public Brand DTO is active-only, ordered, allowlisted, and preserves exist
   assert.deepEqual(Object.keys(dto.brands.find(({ id }) => id === later.id).logo).sort(), ['alt', 'url'])
   assert.equal(dto.categories[0].slug, 'bags')
   assert.deepEqual(Object.keys(dto.settings).sort(), [
-    'businessPhone', 'deliveryFeeInsideCents', 'deliveryFeeOutsideCents',
+    'businessPhone', 'checkoutPaused', 'deliveryFeeInsideCents', 'deliveryFeeOutsideCents',
     'freeDelivery', 'instagramUrl', 'supportEmail',
   ])
   assert.deepEqual(Object.keys(dto.content).sort(), ['announcementBar', 'policies'])

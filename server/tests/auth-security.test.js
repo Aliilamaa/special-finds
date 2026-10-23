@@ -27,7 +27,7 @@ test('production and development cookies keep their required security attributes
   setSessionCookie(set.response, production, 'token')
   assert.equal(
     set.headers.get('Set-Cookie'),
-    '__Host-sf_admin=token; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000; Secure',
+    '__Host-sf_admin=token; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800; Secure',
   )
   assert.doesNotMatch(set.headers.get('Set-Cookie'), /Domain=/i)
 
@@ -73,6 +73,7 @@ test('login rate limiting keys accounts by normalized username', async () => {
         return key.startsWith('account:') ? 60 : 0
       },
       reset() {},
+      reportable() { return false },
     },
   }))
   const server = await new Promise((resolve, reject) => {
@@ -133,7 +134,9 @@ test('production rejects missing/null origins and returns generic internal error
     assert.match(failure.headers.get('content-security-policy'), /default-src 'none'/)
     assert.equal(failure.headers.get('x-powered-by'), null)
     assert.equal(logs.length, 1)
-    assert.deepEqual(Object.keys(logs[0]).sort(), ['code', 'requestId', 'status'])
+    // R13 slice: the error's class and machine code, never its message.
+    assert.deepEqual(Object.keys(logs[0]).sort(), ['code', 'errorClass', 'errorCode', 'requestId', 'status'])
+    assert.doesNotMatch(JSON.stringify(logs[0]), /not a real password|admin/)
   } finally {
     await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
   }

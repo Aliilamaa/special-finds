@@ -1,8 +1,9 @@
 import { Router } from 'express'
+import { ROUTER_OPTIONS } from './options.js'
 import { validateBrand, validateBrandId, validateBrandStatus } from '../validation/brands.js'
 
 export function createBrandsRouter({ service }) {
-  const router = Router()
+  const router = Router(ROUTER_OPTIONS)
   router.get('/', async (_req, res, next) => {
     try {
       res.json(await service.getAll())

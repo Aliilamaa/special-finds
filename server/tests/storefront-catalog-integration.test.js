@@ -57,7 +57,9 @@ test('an empty catalogue is an empty success, and private or unknown Products ar
     await assert.rejects(getStorefrontProductBySlug(slug), (error) =>
       error instanceof ApiError && error.status === 404 && error.message === 'Product not found.')
   }
-  await assert.rejects(getStorefrontProductBySlug('Not-A-Slug'), (error) => error instanceof ApiError && error.status === 422)
+  // Upper case is not a canonical API path (security sweep T-B08), so it is a plain 404 before validation.
+  await assert.rejects(getStorefrontProductBySlug('Not-A-Slug'), (error) => error instanceof ApiError && error.status === 404)
+  await assert.rejects(getStorefrontProductBySlug('not--a-slug-'), (error) => error instanceof ApiError && error.status === 422)
 })
 
 test('Shop params: parent Category includes descendants, Brand by slug, both price sorts, every-word search, zero results', async () => {

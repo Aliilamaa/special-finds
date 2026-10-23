@@ -4,12 +4,17 @@ import { createApp } from '../app.js'
 import { loadConfig } from '../config.js'
 import { createPool } from '../db/pool.js'
 import { assertTestDatabase } from '../db/safety.js'
+import { hashPassword } from '../security/password.js'
 import { createSessionToken, hashSessionToken } from '../security/session.js'
 import { createStorefrontService } from '../services/storefrontService.js'
 import { resetTestDatabase } from './database.js'
 
 const silent = { error() {} }
+// Changing the new-order email needs the Admin's current password (security sweep R05); elsewhere it is ignored.
+const PASSWORD = 'test passphrase 123'
+const PASSWORD_HASH = await hashPassword(PASSWORD)
 const validDetails = {
+  currentPassword: PASSWORD,
   supportEmail: 'support@example.com',
   businessPhone: '03 123 456',
   instagramUrl: 'https://instagram.com/special.finds/',
@@ -56,8 +61,9 @@ async function createAuthenticatedAdmin() {
   const admin = (
     await pool.query(
       `INSERT INTO admins (username, email, name, password_hash)
-       VALUES ('khadija', 'khadija@example.com', 'Khadija Eldor', 'not-used-by-this-test')
+       VALUES ('khadija', 'khadija@example.com', 'Khadija Eldor', $1)
        RETURNING id`,
+      [PASSWORD_HASH],
     )
   ).rows[0]
   adminId = admin.id
@@ -101,6 +107,7 @@ test('Store Details requires Admin auth and returns its empty singleton', async 
       freeDelivery: false,
       deliveryFeeInsideCents: null,
       deliveryFeeOutsideCents: null,
+      checkoutPaused: false,
       updatedAt: true,
     },
   )
@@ -336,8 +343,12 @@ test('Website Content publishes append-only versions with the authenticated Admi
 })
 
 test('Website Content validates sections, bar limits, policy structure, and mass assignment', async () => {
-  for (const section of ['not_real', 'invalid_section', '..%2F..%2Fetc', "announcement_bar'", 'null', 'ANNOUNCEMENT_BAR']) {
+  for (const section of ['not_real', 'invalid_section', 'null']) {
     assert.equal((await request('POST', `/api/v1/admin/website-content/${section}`, { body: {} })).status, 422)
+  }
+  // Not a canonical API path at all (R29): refused before routing.
+  for (const section of ['..%2F..%2Fetc', "announcement_bar'", 'ANNOUNCEMENT_BAR']) {
+    assert.equal((await request('POST', `/api/v1/admin/website-content/${section}`, { body: {} })).status, 404)
   }
   assert.equal((await request('POST', '/api/v1/admin/website-content', { body: {} })).status, 404)
   assert.equal((await request('POST', '/api/v1/admin/website-content/announcement_bar', {
@@ -431,6 +442,7 @@ test('public storefront returns latest eligible content without Admin-only or hi
   assert.deepEqual(dto.categories, [])
   assert.deepEqual(Object.keys(dto.settings).sort(), [
     'businessPhone',
+    'checkoutPaused',
     'deliveryFeeInsideCents',
     'deliveryFeeOutsideCents',
     'freeDelivery',
@@ -579,7 +591,7 @@ test('public DTO issues its four independent reads at once (one round trip), wit
   assert.equal(dto.settings.supportEmail, 'support@example.com')
   assert.equal(dto.settings.orderNotificationEmail, undefined)
   assert.deepEqual(queries.slice(0, 2), [
-    'SELECT support_email, business_phone, instagram_url, order_notification_email, free_delivery, delivery_fee_inside_cents, delivery_fee_outside_cents, updated_at FROM store_settings WHERE id = 1',
+    'SELECT support_email, business_phone, instagram_url, order_notification_email, free_delivery, delivery_fee_inside_cents, delivery_fee_outside_cents, checkout_paused, updated_at FROM store_settings WHERE id = 1',
     'SELECT DISTINCT ON (section) section, version, is_enabled, title, body, published_at FROM content_versions ORDER BY section, version DESC',
   ])
   assert.match(queries[2], /^SELECT category\.id, category\.parent_id/)

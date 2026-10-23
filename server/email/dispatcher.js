@@ -2,12 +2,15 @@ import { randomUUID } from 'node:crypto'
 import {
   EMAIL_TEMPLATE_VERSION,
   claimDueEmails,
+  expireStaleEmails,
   findOrderEmailSnapshot,
+  hasDelayedEmail,
   markEmailFailed,
   markEmailSent,
   nextEmailDueInMs,
   renewEmailLease,
 } from '../repositories/emailOutboxRepository.js'
+import { SECURITY_EVENTS } from '../security/events.js'
 import { renderOrderEmail } from './templates.js'
 import { EmailTransportError } from './transport.js'
 
@@ -45,6 +48,7 @@ export function createEmailDispatcher({
   maxAttempts = 5,
   batchSize = 10,
   sendTimeoutMs = 30_000,
+  securityEvents, // B6.4: failures, expiries and delays feed the email_delivery signal
 }) {
   if (!db || typeof transport?.send !== 'function') throw new TypeError('Email dispatcher requires a database and transport.')
   if (!appOrigin) throw new TypeError('Email dispatcher requires the application origin.')
@@ -52,6 +56,8 @@ export function createEmailDispatcher({
   let started = false
   let timer = null
   let active = null
+  let delayReportedAt = 0
+  const record = (entry) => securityEvents?.record(entry)
 
   async function processMessage(message, claimToken) {
     const heartbeat = setInterval(() => void renewEmailLease(db, {
@@ -94,6 +100,7 @@ export function createEmailDispatcher({
       logger.warn?.('Order email delivery failed.', {
         event: 'order_email_delivery_failed', outboxId: String(message.id), code, retryable, terminal,
       })
+      if (terminal) await record({ event: SECURITY_EVENTS.emailDeliveryFailed, outcome: 'failure', orderId: message.order_id })
       return terminal ? 'failed' : 'retrying'
     } finally {
       clearInterval(heartbeat)
@@ -101,9 +108,16 @@ export function createEmailDispatcher({
   }
 
   async function drainOnce() {
+    // Older than 24 hours: never sent, whatever retries remained (B5.3).
+    if (await expireStaleEmails(db)) await record({ event: SECURITY_EVENTS.emailDeliveryExpired, outcome: 'failure' })
     const claimToken = randomUUID()
     const messages = await claimDueEmails(db, { limit: batchSize, leaseSeconds, claimToken })
     const results = await Promise.all(messages.map((message) => processMessage(message, claimToken)))
+    // A message waiting over an hour is a signal; recorded at most hourly by this process.
+    if (Date.now() - delayReportedAt > 3_600_000 && await hasDelayedEmail(db)) {
+      delayReportedAt = Date.now()
+      await record({ event: SECURITY_EVENTS.emailDeliveryDelayed, outcome: 'info' })
+    }
     return {
       claimed: messages.length,
       sent: results.filter((result) => result === 'sent').length,

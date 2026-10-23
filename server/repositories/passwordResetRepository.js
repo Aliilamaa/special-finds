@@ -23,3 +23,15 @@ export async function consumePasswordReset(db, tokenHash) {
     [tokenHash],
   )).rows[0] ?? null
 }
+
+// A read-only check, so a guessed token is refused before any password hashing; consumePasswordReset still decides.
+export async function findUsablePasswordReset(db, tokenHash) {
+  return (await db.query(
+    'SELECT admin_id FROM admin_password_resets WHERE token_hash = $1 AND used_at IS NULL AND expires_at > clock_timestamp()',
+    [tokenHash],
+  )).rows[0] ?? null
+}
+
+export async function deletePasswordResetsForAdmin(db, adminId) {
+  await db.query('DELETE FROM admin_password_resets WHERE admin_id = $1', [adminId])
+}

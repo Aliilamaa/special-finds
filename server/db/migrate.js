@@ -3,7 +3,9 @@ import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ConfigError, getConfig } from '../config.js'
-import { createPool } from './pool.js'
+import { createPool, withTransaction } from './pool.js'
+import { reconcileRuntimePrivileges, RUNTIME_ROLE, runtimeRoleProblems, verifyRuntimePrivileges } from './runtimePrivileges.js'
+import { BOOTSTRAPPED, DatabaseSafetyError } from './safety.js'
 
 const MIGRATION_LOCK_ID = '83742590128461'
 const DEFAULT_DIRECTORY = fileURLToPath(new URL('./migrations', import.meta.url))
@@ -87,10 +89,35 @@ export async function runMigrations({ pool, directory = DEFAULT_DIRECTORY, logge
   }
 }
 
+/**
+ * Staging and production (the pool's guard has already required their marker): the runtime role must exist before
+ * any migration runs; afterwards one transaction makes its grants and settings exactly the matrix and verifies them.
+ * A difference rolls that transaction back (the migrations stay applied) and fails the command.
+ */
+export async function migrateDeployment({ pool, directory, logger = console, privileges }) {
+  if (!await runtimeRoleProblems(pool)) throw new MigrationError(`Role ${RUNTIME_ROLE} does not exist; bootstrap this database first.`)
+  const count = await runMigrations({ pool, directory, logger })
+  await withTransaction(pool, async (client) => {
+    await reconcileRuntimePrivileges(client, { privileges })
+    const differences = await verifyRuntimePrivileges(client, { privileges })
+    if (differences.length) throw new MigrationError(`Runtime privileges differ from the matrix; nothing was granted:\n- ${differences.join('\n- ')}`)
+  })
+  logger.info(`Runtime privileges for ${RUNTIME_ROLE} match the matrix.`)
+  return count
+}
+
+// Operator tools hold a session advisory lock, which a transaction-mode pooler would not keep.
+export function assertDirectHost(databaseUrl) {
+  if (new URL(databaseUrl).hostname.includes('-pooler.')) throw new ConfigError('Run operator tools against the direct (non-pooler) database host.')
+}
+
 async function main() {
-  const pool = createPool(getConfig())
+  const config = getConfig()
+  if (BOOTSTRAPPED.has(config.deployEnv)) assertDirectHost(config.databaseUrl)
+  const pool = createPool(config)
   try {
-    await runMigrations({ pool })
+    if (BOOTSTRAPPED.has(config.deployEnv)) await migrateDeployment({ pool })
+    else await runMigrations({ pool })
   } finally {
     await pool.end()
   }
@@ -99,7 +126,7 @@ async function main() {
 const entry = process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href
 if (entry === import.meta.url) {
   main().catch((error) => {
-    console.error(error instanceof MigrationError || error instanceof ConfigError ? error.message : 'Migration failed.')
+    console.error(error instanceof MigrationError || error instanceof ConfigError || error instanceof DatabaseSafetyError ? error.message : 'Migration failed.')
     process.exitCode = 1
   })
 }

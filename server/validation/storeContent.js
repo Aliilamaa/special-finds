@@ -1,6 +1,6 @@
 import { normalizeLebanesePhone } from '../../shared/phone.js'
 import { HttpError } from '../utils/http-error.js'
-import { validateEmail } from './auth.js'
+import { currentPasswordField, validateEmail } from './auth.js'
 
 export const CONTENT_SECTIONS = Object.freeze([
   'announcement_bar',
@@ -91,7 +91,7 @@ export function validateStoreDetails(body) {
   const fields = {}
   if (!validObject(body)) validationError({ request: 'Send a JSON object.' })
   for (const key of Object.keys(body)) {
-    if (!STORE_FIELDS.includes(key)) fields[key] = 'This field is not allowed.'
+    if (!STORE_FIELDS.includes(key) && key !== 'currentPassword') fields[key] = 'This field is not allowed.'
   }
   for (const key of STORE_FIELDS) {
     if (!(key in body)) fields[key] = 'This field is required.'
@@ -106,8 +106,10 @@ export function validateStoreDetails(body) {
     deliveryFeeOutsideCents: nullableCents(body.deliveryFeeOutsideCents, fields, 'deliveryFeeOutsideCents'),
   }
   if (typeof body.freeDelivery !== 'boolean') fields.freeDelivery = 'Choose whether free delivery is enabled.'
+  // Optional here: the service requires it only when the new-order email changes (R05 step-up).
+  const currentPassword = 'currentPassword' in body ? currentPasswordField(body, fields) : null
   if (Object.keys(fields).length) validationError(fields)
-  return values
+  return { ...values, currentPassword }
 }
 
 export function validateContentSection(section) {

@@ -450,6 +450,12 @@ export function createProductService({ db, baseUrl, adminId, storage, logger = c
       try {
         deletedMedia = await withTransaction(db, async (client) => {
           if (!await findProduct(client, id, { lock: true })) throw notFound()
+          // Archive-only once ever ordered (owner decision D26, 2026-10-22): a hard delete would drop an open order's
+          // reservation and erase the product's stock history (R12). The product lock above makes a concurrent
+          // checkout of it wait, then find it gone.
+          if ((await client.query('SELECT EXISTS (SELECT 1 FROM order_items WHERE product_id = $1) AS ordered', [id])).rows[0].ordered) {
+            throw conflict('product_ordered', 'This product appears in orders, so it can’t be deleted. Archive it instead.')
+          }
           // Order lines keep their snapshot; the FKs null their live links (016).
           const candidates = (await client.query(
             `SELECT media.id, media.storage_key

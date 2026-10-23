@@ -1,8 +1,9 @@
 import { Router } from 'express'
+import { ROUTER_OPTIONS } from './options.js'
 import { validateProduct, validateProductId, validateProductList, validateProductStatus } from '../validation/products.js'
 
 export function createProductsRouter({ service }) {
-  const router = Router()
+  const router = Router(ROUTER_OPTIONS)
   router.get('/', async (req, res, next) => { try { res.json(await service.list(validateProductList(req.query))) } catch (error) { next(error) } })
   router.get('/:id', async (req, res, next) => { try { res.json({ product: await service.get(validateProductId(req.params.id)) }) } catch (error) { next(error) } })
   router.post('/', async (_req, res, next) => { try { res.status(201).json({ product: await service.create() }) } catch (error) { next(error) } })

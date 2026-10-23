@@ -26,7 +26,8 @@ export async function resetTestDatabase(pool) {
       content_versions,
       store_settings,
       media_files,
-      admins
+      admins,
+      deployment_environment
     RESTART IDENTITY CASCADE
   `)
   await pool.query('INSERT INTO store_settings (id) VALUES (1)')
