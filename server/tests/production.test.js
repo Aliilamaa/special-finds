@@ -217,6 +217,63 @@ test('runtime with a transport: one dispatcher, woken by Checkout, and a clean o
   await assert.rejects(fetch(`${base}/health`), 'the HTTP server is closed')
 })
 
+// Staging's Container sleeps after 15 idle minutes (cloudflare/worker.js): a stop and a later start of the runtime.
+test('sleep cycle: a retry that falls due while stopped is sent at the next start without a request; the alert window, sessions and realtime carry over', async () => {
+  await pool.query("INSERT INTO admins(username,email,name,password_hash) VALUES('sleep_admin','owner@shop.example','Owner','unused')")
+  const sent = []
+  let failOrderEmail = true
+  const transport = {
+    async send(email) {
+      if (failOrderEmail && email.idempotencyKey.startsWith('outbox:')) { failOrderEmail = false; throw new EmailTransportError('test_unavailable') }
+      sent.push({ key: email.idempotencyKey, subject: email.subject })
+      return { providerMessageId: `fake-${sent.length}` }
+    },
+  }
+  const start = async () => {
+    const runtime = await startServer({ config, logger: silent, transport, port: 0, host: '127.0.0.1', appOptions: WITHOUT_ORDER_LIMITS })
+    return { runtime, port: runtime.server.address().port, base: `http://127.0.0.1:${runtime.server.address().port}/api/v1` }
+  }
+  const alerts = () => sent.filter((email) => email.subject === 'Special Finds: Repeated failed Admin sign-ins').length
+  const alertEvents = async () => (await one("SELECT count(*)::int AS n FROM security_events WHERE event='security_alert_failed_sign_ins'")).n
+  const token = createSessionToken()
+  const admin = (await one("SELECT id FROM admins WHERE username='sleep_admin'")).id
+  await pool.query("INSERT INTO admin_sessions(admin_id,token_hash,last_seen_at,expires_at) VALUES($1,$2,now(),now()+interval '1 day')", [admin, hashSessionToken(token)])
+  const openSocket = async (port) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/api/v1/admin/realtime`, { headers: { Origin: config.appOrigin, Cookie: `sf_admin=${token}` } })
+    await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject) })
+    return socket
+  }
+
+  const awake = await start()
+  assert.equal((await post(awake.base, '/storefront/orders', checkoutBody(await product()))).status, 201)
+  assert.ok(await until(async () => {
+    const row = await one('SELECT status,attempt_count FROM email_outbox')
+    return row.status === 'pending' && row.attempt_count === 1
+  }), 'the first delivery failed and a retry is scheduled')
+  const failures = await Promise.all(Array.from({ length: 12 }, (_, index) => post(awake.base, '/auth/login', { username: `guess${index}`, password: 'wrong password 1' })))
+  assert.equal(failures.filter((response) => response.status === 401).length, 10)
+  assert.ok(await until(() => alerts() === 1), 'one failed sign-in alert')
+  const socket = await openSocket(awake.port)
+  const socketClosed = new Promise((resolve) => socket.once('close', resolve))
+
+  await awake.runtime.close()                                            // the Container is stopped after the idle timeout
+  assert.equal(await socketClosed, 1001)
+  await pool.query("UPDATE email_outbox SET next_attempt_at = now() - interval '1 second'")   // the retry falls due while asleep
+
+  const woken = await start()                                            // the next request starts the Container again
+  try {
+    assert.ok(await until(async () => (await one('SELECT status FROM email_outbox')).status === 'sent'), 'sent at start, with no request')
+    const row = await one('SELECT attempt_count,idempotency_key FROM email_outbox')
+    assert.equal(row.attempt_count, 2)
+    assert.deepEqual(sent.filter((email) => email.key.startsWith('outbox:')).map((email) => email.key), [row.idempotency_key], 'one send, same key')
+    assert.equal((await post(woken.base, '/auth/login', { username: 'guess12', password: 'wrong password 1' })).status, 401)
+    await sleep(100)
+    assert.deepEqual([alerts(), await alertEvents()], [1, 1], 'still inside the alert window: no second alert after the restart')
+    const again = await openSocket(woken.port)                           // the Admin session survives the sleep
+    again.close()
+  } finally { await woken.runtime.close() }
+})
+
 test('a failed listen releases everything and rethrows', async () => {
   const occupied = createServer()
   await new Promise((resolve) => occupied.listen(0, '127.0.0.1', resolve))

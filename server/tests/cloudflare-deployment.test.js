@@ -338,6 +338,11 @@ test('Worker uses one named Container and its WebSocket-capable fetch method', a
   assert.doesNotMatch(worker, /containerFetch|new WebSocket|Authorization/)
   assert.match(worker, /routeDeployment\(request, env,/)
   assert.doesNotMatch(await readFile(rootFile('cloudflare/access.js'), 'utf8'), /Authorization/)
+  // A running Container started from another configuration (credentials, MAINTENANCE_MODE) is stopped when the object
+  // starts on a new Worker version; rehearsed on Cloudflare 2026-10-23. Staging sleeps when idle, production never.
+  assert.match(worker, /if \(ctx\.container\.running && await ctx\.storage\.get\('configuration'\) !== this\.configuration\) await this\.stop\(\)/)
+  assert.match(worker, /onStart\(\) \{\s+return this\.ctx\.storage\.put\('configuration', this\.configuration\)/)
+  assert.match(worker, /this\.keepAlive = env\.DEPLOY_ENV !== 'staging'\s+this\.sleepAfter = this\.keepAlive \? '24h' : '15m'/)
 })
 
 // --- WP1: the staging Access gate (STAGING-IDENTITY) ---
