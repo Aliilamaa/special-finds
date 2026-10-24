@@ -29,12 +29,22 @@ export class BackendContainer extends Container {
       this.configuration = await fingerprint(this.envVars)
       if (ctx.container.running && await ctx.storage.get('configuration') !== this.configuration) await this.stop()
     })
+    this.resetWhileRunning = ctx.container.running
     console.log('container object started', JSON.stringify({ running: ctx.container.running }))
   }
 
   // The lifecycle in the logs, at most once per alarm (every 3 minutes or less): whether the instance runs, the requests
   // and sockets still open, and the seconds left before an idle staging instance is stopped.
-  alarm(alarmProps) {
+  async alarm(alarmProps) {
+    // Staging only: Cloudflare resets this object now and then without a deploy ("Durable Object reset because its code
+    // was updated", seen 2026-10-24), and the library's constructor restarts the idle timer each time, so an idle
+    // instance could run indefinitely. Keep the deadline across a reset (saved here, at most one alarm stale).
+    if (!this.keepAlive) {
+      const saved = await this.ctx.storage.get('idleStopAt')
+      if (this.resetWhileRunning && saved < this.sleepAfterMs && this.inflightRequests === 0) this.sleepAfterMs = saved
+      this.resetWhileRunning = false
+      await this.ctx.storage.put('idleStopAt', this.sleepAfterMs)
+    }
     console.log('container alarm', JSON.stringify({ running: this.ctx.container.running, open: this.inflightRequests, idleStopInS: Math.round((this.sleepAfterMs - Date.now()) / 1000) }))
     return super.alarm(alarmProps)
   }

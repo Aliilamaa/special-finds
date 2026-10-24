@@ -345,6 +345,9 @@ test('Worker uses one named Container and its WebSocket-capable fetch method', a
   assert.match(worker, /if \(ctx\.container\.running && await ctx\.storage\.get\('configuration'\) !== this\.configuration\) await this\.stop\(\)/)
   assert.match(worker, /onStart\(\) \{\s+return this\.ctx\.storage\.put\('configuration', this\.configuration\)/)
   assert.match(worker, /this\.keepAlive = env\.DEPLOY_ENV !== 'staging'\s+this\.sleepAfter = this\.keepAlive \? '24h' : '15m'/)
+  // Staging's idle deadline survives an object reset while the instance runs (seen on Cloudflare 2026-10-24).
+  assert.match(worker, /if \(this\.resetWhileRunning && saved < this\.sleepAfterMs && this\.inflightRequests === 0\) this\.sleepAfterMs = saved/)
+  assert.match(worker, /await this\.ctx\.storage\.put\('idleStopAt', this\.sleepAfterMs\)/)
 })
 
 // --- WP1: the staging Access gate (STAGING-IDENTITY) ---
