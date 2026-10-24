@@ -1,6 +1,6 @@
 # WP8 — Penetration test and retest handoff
 
-**Status: not started.** WP8 needs its own written approval from the store owner. It may begin only after the
+**Status: deferred by the owner (2026-10-24)** in favour of the production launch. WP8 needs its own written approval from the store owner. It may begin only after the
 WP1-B staging rebuild is complete and the owner confirms the targets below. Nothing in this document authorizes
 testing by itself.
 

@@ -239,11 +239,11 @@ Rehearsed on 2026-10-23 with disposable resources and dummy credentials (see Rec
 
 ## Launch checklist
 
-- [ ] Complete the full system audit and final security sweep; fix and retest findings.
+- [x] Complete the full system audit and final security sweep (WP1–WP7); fix and retest findings. The full penetration test (WP8) is deferred by the owner (2026-10-24).
 - [ ] Build/test the image with Docker; verify live/readiness, WebSocket upgrade, and SIGTERM using isolated resources.
 - [x] Verify the Worker-to-Container forwarding topology in staging and commit numeric `TRUST_PROXY=1`.
 - [ ] Neon on Free (owner decision 2026-10-23): history window confirmed at its Free maximum (6 h, 1 GB of changes), the 7-day target deferred; Usage page checked weekly; TLS connection string.
-- [ ] Restore fence rehearsed on staging (`MAINTENANCE_MODE`); the provider behaviour was rehearsed on a disposable Worker on 2026-10-23 (Recovery).
+- [x] Restore fence rehearsed on staging (`MAINTENANCE_MODE`), 2026-10-24: fenced in 4 s, every API path and realtime 503, static pages 200; open again 15 s after the fence came down.
 - [ ] Backups (D28): age identity created offline with a second copy; backup bucket with a lock rule and a bucket-scoped token; first `recovery backup` + `media-backup` run and copied; a restore into a new Neon database timed and recorded (the local drill passed 2026-10-22).
 - [ ] Run migrations separately and confirm the rerun applies zero.
 - [ ] Install all five runtime-only secrets through Cloudflare secret management.
@@ -252,7 +252,7 @@ Rehearsed on 2026-10-23 with disposable resources and dummy credentials (see Rec
 - [ ] Create the owner Admin with `npm run admin:create`; there is no default account.
 - [ ] Check both health endpoints through the Worker and confirm one Admin realtime socket.
 - [ ] Exercise login and Track Order rate-limit spoof cases through the Worker.
-- [ ] Move staging to its own Neon project, bucket and Access-gated host (WP1-B). The pre-WP1 Container application and Worker were deleted on 2026-10-23 (see Retiring a Container application).
+- [x] Move staging to its own Neon project, bucket and Access-gated host (WP1-B), verified 2026-10-24. The pre-WP1 Container application and Worker were deleted on 2026-10-23 (see Retiring a Container application).
 - [ ] Enroll a second (backup) Access MFA authenticator; only Face ID on one phone is enrolled (2026-10-23).
 - [ ] Rotate the retained database, R2 and Resend credentials that the old staging Worker held, after checking each for other consumers (register → Credential rotation before launch).
 - [ ] Only then attach apex/`www` routes and make the approved DNS changes.

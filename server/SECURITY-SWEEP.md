@@ -22,7 +22,7 @@ Baseline: WP1–WP7 reviewed and committed on `main` (`1a3b603`…`00c0377`, 202
 | WP6 Minimum detection | Locally verified (signals, alerts, card) | Provider signals are manual (runbook) |
 | WP7 Recoverability | Locally verified (restore drill with the restore fence, quarantine, integrity, media) | D27 decided: Neon stays on Free (recovery inside Neon up to 6 h and 1 GB of changes; the 7-day target deferred). Still open: D28 backup storage and keys, the first real backup, a timed Neon restore, the fence on Cloudflare |
 
-WP7 and the sweep are **not complete** while the provider-side items above remain open.
+WP7 and the sweep are **not complete** while the provider-side items above remain open. **WP8 (the full penetration test) is deferred** by the owner (2026-10-24): the objective is now a clean public launch through the launch checklist (PRODUCTION.md).
 
 ## WP1 — Isolation
 
@@ -116,6 +116,28 @@ The deleted Worker `special-finds-staging` held these values. They remain valid 
 
 EMAIL-SINK, read back as `sf_runtime`: every sent row has a `sink:` provider id and none has another provider; staging holds no Resend key. Security events match the run. The first run's failures were harness inputs: Store Details requires a support email, and checkout accepts only approved mainstream mail providers |
 | Deleted media stays at its public URL until the edge cache drops it (2026-10-24) | Finding; runbook updated | Deleting a never-ordered product removed its object from R2 (bucket empty; a cache-busting request 404). The original URL still answered 200 from Cloudflare's cache (`cf-cache-status: HIT`, immutable one-year policy). Takedown procedure: PRODUCTION.md → Media → "Taking an image down" (delete, then purge the URL) |
+| Production preparation (2026-10-24) | Locally verified; buckets provider-verified | **Buckets:**
+- `special-finds-media-production`: empty, r2.dev off;
+- `special-finds-backups`: empty, r2.dev off, lock rule `retain-35-days` on all prefixes.
+
+**Code (`7fec27a`):**
+- the production bootstrap pauses checkout (Docker test);
+- non-production refuses both the new and the retained bucket;
+- production ingress is the apex and www custom domains, and www redirects to the apex.
+
+**No mock content:**
+- the migrations seed only the empty `store_settings` row, and there are no seed scripts;
+- the production bundle contains none of the mock catalogue's names;
+- nothing imports `mock-storefront.js`: products, categories and brands come only from the API.
+
+550/550 tests |
+| Restore fence on staging (launch checklist, 2026-10-24) | Provider-verified | **Fence up** (`--var MAINTENANCE_MODE:on --var EMAIL_DELIVERY:disabled`):
+- liveness `maintenance: true` within 4 s;
+- readiness, storefront and Admin APIs 503 `maintenance`;
+- realtime upgrade 503;
+- static pages 200.
+
+**Fence down:** one request failed during the object reset (1101); open again in 15 s, readiness `database: ok`, Admin 401 |
 | Staging Access application, AUD; login needs the email PIN and MFA (B1.2, B1.4; T-L04–L06) | Provider-verified (owner, 2026-10-24) | In a private window: Access page with One-time PIN only, PIN to the owner's QA inbox, then the MFA prompt (Face ID through the phone passkey flow), then the storefront and the Admin sign-in page. Access log: the staging application, the owner's email, Allowed (01:37:56 UTC). Earlier machine attempts without the attached policy were Blocked |
 | T-N01 constrained-container burst | Deferred to WP8 | Burst testing runs only inside the owner-approved WP8 limits. Exposure today: login and reset sit behind Cloudflare Access in both environments; reset tokens are checked before hashing; login is limited per client. The release image builds (2026-10-23) |
 
@@ -211,6 +233,11 @@ Email retries across a stop are covered by the local "sleep cycle" test, since t
 | D26 / D12 | **Archive-only once ever ordered**: a product in any order can never be hard-deleted |
 | B2.1 | Sessions 12 h idle / 7 d absolute (kept) |
 | D23 | Path-based Access on the apex + Worker checks (kept) |
+| Launch (2026-10-24) | **WP8 and optional security work paused; the full pentest is deferred.** Proceed to a clean public launch:
+- a fresh production database and an empty media bucket;
+- no mock or test data;
+- the Admin behind Access with MFA;
+- the storefront published with checkout paused until the production checks and the backup/recovery verification pass |
 | D27 (2026-10-23) | **Neon stays on the Free plan**; no paid upgrade or new spending. The 7-day history target is deferred; independent encrypted backups, isolation and restore verification remain requirements |
 | D1/D2 (2026-10-23) | Staging hosts `staging.specialfindslb.com` (whole host behind Access) and `staging-media.specialfindslb.com` (public, synthetic images only) |
 | D4 (2026-10-23) | One staging Access identity: the owner's QA mailbox (the address is kept out of Git; it goes into `ACCESS_ALLOWED_EMAILS` and the Access policy) |
