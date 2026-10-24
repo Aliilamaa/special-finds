@@ -235,6 +235,7 @@ test('every unsafe deployment combination refuses to start, naming no secret', (
     [STAGING_ENV, { APP_ORIGIN: 'https://www.specialfindslb.com' }, /APP_ORIGIN must not be a production host/],
     [{ ...SAFE_ENV, NODE_ENV: 'development' }, { APP_ORIGIN: 'https://specialfindslb.com' }, /APP_ORIGIN must not be a production host/],
     [STAGING_ENV, { R2_BUCKET_NAME: 'special-finds-media' }, /must not be production resources/],
+    [STAGING_ENV, { R2_BUCKET_NAME: 'special-finds-media-production' }, /must not be production resources/],
     [STAGING_ENV, { R2_PUBLIC_BASE_URL: 'https://media.specialfindslb.com' }, /must not be production resources/],
     [SAFE_ENV, { ...R2_ENV, NODE_ENV: 'test', DEPLOY_ENV: '', DATABASE_URL: SAFE_ENV.DATABASE_URL }, /must not be production resources/],
     // Email.

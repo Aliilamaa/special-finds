@@ -230,11 +230,11 @@ test('Container environment is the explicit runtime contract: no test database, 
   assert.equal(containerEnvironment({ ...staging, EMAIL_RECIPIENT_ALLOWLIST: 'owner@example.com' }).EMAIL_RECIPIENT_ALLOWLIST, 'owner@example.com')
 })
 
-test('Wrangler config is non-secret, route-free, single-instance, and SPA-safe', async () => {
+test('Wrangler config is non-secret, single-instance and SPA-safe, with the apex and www as its only ingress', async () => {
   const config = JSON.parse(await readFile(rootFile('wrangler.jsonc'), 'utf8'))
   assert.equal(config.workers_dev, false)
   assert.equal(config.preview_urls, false)
-  assert.equal('routes' in config, false)
+  assert.deepEqual(config.routes, [{ pattern: 'specialfindslb.com', custom_domain: true }, { pattern: 'www.specialfindslb.com', custom_domain: true }])
   // Every deploy rebuilds dist/ for production and refuses an artifact built for anything else.
   assert.equal(config.build.command, 'npm run build && node cloudflare/check-dist.js production')
   assert.equal(config.vars.DEPLOY_ENV, 'production')
@@ -252,6 +252,7 @@ test('Wrangler config is non-secret, route-free, single-instance, and SPA-safe',
   assert.deepEqual(config.assets.run_worker_first, ['/api', '/api/*', '/media', '/media/*'])
   assert.equal(config.vars.NODE_ENV, 'production')
   assert.equal(config.vars.APP_ORIGIN, 'https://specialfindslb.com')
+  assert.equal(config.vars.R2_BUCKET_NAME, 'special-finds-media-production', 'a new, empty bucket; the retained one keeps old QA uploads')
   assert.equal(config.vars.TRUST_PROXY, '1')
   for (const name of ['DATABASE_URL', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'RESEND_API_KEY']) {
     assert.equal(name in config.vars, false, name)
@@ -510,6 +511,15 @@ async function production(path, { token, host = 'https://specialfindslb.com', en
 }
 const ADMIN_SURFACE = [['/api/v1/admin/orders'], ['/api/v1/admin'], ['/api/v1/auth/login'], ['/api/v1/auth'], ['/api/v1/admin/realtime', UPGRADE], ['/admin'], ['/admin/orders'], ['/Admin/Login'], ['/ADMIN']]
 
+test('production: www redirects to the apex with its path and query, before anything is served or gated', async () => {
+  for (const path of ['/', '/shop/bags?sort=new', '/admin/orders', '/api/v1/health/live']) {
+    const { response, forwarded } = await production(path, { host: 'https://www.specialfindslb.com' })
+    assert.deepEqual([response.status, response.headers.get('location'), forwarded.length], [301, `https://specialfindslb.com${path}`, 0], path)
+  }
+  const apex = await production('/')
+  assert.notEqual(apex.response.status, 301)
+})
+
 test('production Admin and auth paths, realtime and the /admin app need a valid human Access token', async () => {
   const human = await accessToken(HUMAN)
   for (const [path, headers] of ADMIN_SURFACE) {
@@ -525,10 +535,11 @@ test('production Admin and auth paths, realtime and the /admin app need a valid 
 
 test('production serves its Admin surface only on its own host, and fails closed without Access settings', async () => {
   const human = await accessToken(HUMAN)
-  for (const host of ['https://www.specialfindslb.com', 'https://special-finds.example.workers.dev']) {
+  // www only redirects to the apex (above); any other host gets nothing.
+  for (const [host, status] of [['https://www.specialfindslb.com', 301], ['https://special-finds.example.workers.dev', 404]]) {
     for (const [path] of ADMIN_SURFACE) {
       const { response, forwarded } = await production(path, { token: human, host })
-      assert.deepEqual([response.status, forwarded.length], [404, 0], `${host}${path}`)
+      assert.deepEqual([response.status, forwarded.length], [status, 0], `${host}${path}`)
     }
   }
   for (const missing of ['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD', 'ACCESS_ALLOWED_EMAILS', 'APP_ORIGIN']) {

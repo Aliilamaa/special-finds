@@ -5,6 +5,10 @@
   "compatibility_date": "2026-10-11",
   "workers_dev": false,
   "preview_urls": false,
+  "routes": [
+    { "pattern": "specialfindslb.com", "custom_domain": true },
+    { "pattern": "www.specialfindslb.com", "custom_domain": true }
+  ],
   "build": {
     "command": "npm run build && node cloudflare/check-dist.js production"
   },
@@ -62,7 +66,7 @@
     "APP_ORIGIN": "https://specialfindslb.com",
     "TRUST_PROXY": "1",
     "MEDIA_STORAGE": "r2",
-    "R2_BUCKET_NAME": "special-finds-media",
+    "R2_BUCKET_NAME": "special-finds-media-production",
     "R2_PUBLIC_BASE_URL": "https://media.specialfindslb.com",
     "EMAIL_DELIVERY": "resend",
     "RESEND_FROM_EMAIL": "orders@specialfindslb.com",

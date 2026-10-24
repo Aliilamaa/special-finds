@@ -1,4 +1,4 @@
-import { DEPLOY_ENVIRONMENTS, NODE_ENVIRONMENTS, PRODUCTION_BUCKET, PRODUCTION_HOSTS } from '../shared/vocabulary.js'
+import { DEPLOY_ENVIRONMENTS, NODE_ENVIRONMENTS, PRODUCTION_BUCKETS, PRODUCTION_HOSTS } from '../shared/vocabulary.js'
 import { normalizeEmailAddress } from '../shared/email.js'
 import path from 'node:path'
 
@@ -199,7 +199,7 @@ export function loadConfig(env = process.env) {
   const r2 = mediaStorage === 'r2' ? r2Config(env) : null
   if (deployEnv !== 'production') {
     if (PRODUCTION_HOSTS.includes(appOriginUrl.hostname)) throw new ConfigError('APP_ORIGIN must not be a production host outside production.')
-    if (r2 && (r2.bucketName === PRODUCTION_BUCKET || PRODUCTION_HOSTS.includes(new URL(r2.publicBaseUrl).hostname))) {
+    if (r2 && (PRODUCTION_BUCKETS.includes(r2.bucketName) || PRODUCTION_HOSTS.includes(new URL(r2.publicBaseUrl).hostname))) {
       throw new ConfigError('R2_BUCKET_NAME and R2_PUBLIC_BASE_URL must not be production resources outside production.')
     }
   }

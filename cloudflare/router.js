@@ -89,7 +89,12 @@ const isAdminSurface = (pathname) => isPath(pathname, '/api/v1/admin') || isPath
  */
 export async function routeDeployment(request, env, adapters, { keys } = {}) {
   if (!DEPLOY_ENVIRONMENTS.includes(env.DEPLOY_ENV)) return refuse(503)
-  const { pathname } = new URL(request.url)
+  const url = new URL(request.url)
+  // The site lives on its origin; www (a second custom domain of the Worker) redirects there, path and query kept.
+  if (URL.canParse(env.APP_ORIGIN) && url.hostname === `www.${new URL(env.APP_ORIGIN).hostname}`) {
+    return Response.redirect(`${env.APP_ORIGIN}${url.pathname}${url.search}`, 301)
+  }
+  const { pathname } = url
   if (isApiPath(pathname) && !CANONICAL_API_PATH.test(pathname)) return notFound()
   const fenced = env.MAINTENANCE_MODE === 'on'
   if (env.DEPLOY_ENV === 'staging' || (env.DEPLOY_ENV === 'production' && isAdminSurface(pathname))) {
