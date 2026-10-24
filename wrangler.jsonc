@@ -74,6 +74,7 @@
   "env": {
     "staging": {
       "name": "special-finds-staging",
+      "routes": [{ "pattern": "staging.specialfindslb.com", "custom_domain": true }],
       "workers_dev": false,
       "preview_urls": false,
       "build": {

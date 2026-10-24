@@ -264,7 +264,8 @@ test('Wrangler staging has no public URL, runs the Worker first on every path, s
   assert.equal(staging.name, 'special-finds-staging')
   assert.equal(staging.workers_dev, false)
   assert.equal(staging.preview_urls, false)
-  assert.equal('routes' in staging, false)
+  // Its only ingress: the custom domain behind the Access application (WP1-B). Production attaches nothing yet.
+  assert.deepEqual(staging.routes, [{ pattern: 'staging.specialfindslb.com', custom_domain: true }])
   assert.equal('route' in staging, false)
   assert.equal(staging.build.command, 'npm run build:staging && node cloudflare/check-dist.js staging')
   // The Access gate must see assets and app routes too, not only /api and /media.
@@ -298,6 +299,7 @@ test('Wrangler staging has no public URL, runs the Worker first on every path, s
 test('Docker runtime is lockfile-built, production-only, non-root, and exec-form Node', async () => {
   const dockerfile = await readFile(rootFile('Dockerfile'), 'utf8')
   assert.match(dockerfile, /npm ci --omit=dev/)
+  assert.equal(dockerfile.match(/^FROM node:22-bookworm-slim@sha256:[0-9a-f]{64} AS /gm)?.length, 2, 'both stages pinned by digest')
   assert.match(dockerfile, /USER node/)
   assert.match(dockerfile, /EXPOSE 3000/)
   assert.match(dockerfile, /CMD \["node", "server\/server\.js"\]/)
