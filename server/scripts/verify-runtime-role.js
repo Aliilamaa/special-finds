@@ -19,6 +19,11 @@ const PROBES = [
   'SELECT 1 FROM schema_migrations LIMIT 0',
 ]
 
+// Insufficient privilege, or Neon's own guard (restrictSetRole), which refuses SET ROLE neon_superuser for every role
+// with XX000 before PostgreSQL's check runs (seen on staging 2026-10-24). Membership itself is covered by the matrix.
+export const refusedProbe = (error) => error.code === '42501'
+  || (error.code === 'XX000' && error.message === 'It is not allowed to change role to neon_superuser')
+
 /**
  * Acceptance for the real staging or production LOGIN role, connected as itself: identity, the privilege matrix, refused role
  * switches and refused writes. Returns failed check names (no data); empty means PASS. The preflight (identity,
@@ -50,9 +55,9 @@ export async function runtimeRoleAcceptance(client, { database, role = RUNTIME_R
   try {
     for (const statement of statements) {
       await client.query('SAVEPOINT probe')
-      const code = await client.query(statement).then(() => 'allowed', (error) => error.code)
+      const error = await client.query(statement).then(() => ({ code: 'allowed' }), (failure) => failure)
       await client.query('ROLLBACK TO SAVEPOINT probe')
-      if (code !== '42501') failures.push(`not refused (${code}): ${statement}`)
+      if (!refusedProbe(error)) failures.push(`not refused (${error.code}): ${statement}`)
     }
   } finally {
     await client.query('ROLLBACK')

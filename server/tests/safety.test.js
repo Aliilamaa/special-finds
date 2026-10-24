@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { assertResetDatabase, assertTestDatabase, DatabaseSafetyError, verifyConnection } from '../db/safety.js'
+import { refusedProbe } from '../scripts/verify-runtime-role.js'
 
 const database = (name) => ({
   async query(sql) {
@@ -77,6 +78,14 @@ test('staging and production need verified TLS to a remote database, checked bef
   await local('staging')
   await local('production')
   for (const env of ['development', 'test']) await guard(connection({ tls: plain }), env)
+})
+
+test('runtime acceptance counts a probe as refused only for insufficient privilege or Neon\'s exact neon_superuser refusal', () => {
+  assert.equal(refusedProbe({ code: '42501', message: 'permission denied to set role "neondb_owner"' }), true)
+  assert.equal(refusedProbe({ code: 'XX000', message: 'It is not allowed to change role to neon_superuser' }), true)
+  for (const other of [{ code: 'allowed' }, { code: 'XX000', message: 'some other internal error' }, { code: '0A000', message: 'It is not allowed to change role to neon_superuser' }, { code: '42P01', message: 'relation does not exist' }]) {
+    assert.equal(refusedProbe(other), false, JSON.stringify(other))
+  }
 })
 
 test('bootstrap mode needs DEPLOY_ENV=staging or production and an unmarked database', async () => {
