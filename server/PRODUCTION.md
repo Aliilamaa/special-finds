@@ -184,7 +184,25 @@ npm run db:bootstrap -- --check   # retype the endpoint ID and database; identit
 npm run db:bootstrap              # migrations, then one transaction: sf_runtime (LOGIN, no password), grants, verify, marker
 ```
 
-Then set the role's password in psql as the operator (`\password sf_runtime`). The runtime `DATABASE_URL` uses `sf_runtime` with `sslmode=verify-full`. Later, `npm run db:migrate` in staging (same environment) refuses if `sf_runtime` is missing, applies migrations, then reconciles and verifies the grants in one transaction; a difference rolls back the grants and fails. `npm run db:verify-runtime`, run with the runtime URL, prints PASS or FAIL for identity, the matrix, refused role switches and refused writes.
+**The runtime password.** On Neon, `\password` doesn't work: Neon refuses pre-hashed passwords (which psql's `\password` sends), and its console resets only a role that already has a password. So, as the operator, in psql opened from the operator file (`sslrootcert=system` lets psql verify Neon's certificate against Windows' trusted roots; Node's `pg` must not get that parameter):
+
+```powershell
+$url = ((Get-Content "$HOME\.special-finds\staging-operator.env" -Raw).Trim() -replace '^DATABASE_URL=', '') + '&sslrootcert=system'
+& "C:\Program Files\PostgreSQL\18\bin\psql.exe" $url
+```
+```sql
+DO $$BEGIN EXECUTE format('ALTER ROLE sf_runtime PASSWORD %L', gen_random_uuid()::text || gen_random_uuid()::text); END$$;
+```
+
+That gives `sf_runtime` a throwaway password generated on the server. Nobody sees it, and only the `DO` statement can reach a log.
+
+Then, in the Neon console, reset `sf_runtime`'s password (the project's branch → Roles & Databases → `sf_runtime` → Reset password). Neon shows the final password once:
+- Keep it in the password manager.
+- Write the runtime URL to a file outside the repository: `sf_runtime`, the direct host (never `-pooler`), `sslmode=verify-full`.
+
+Both steps change only the password: attributes, memberships, settings and grants stay as the bootstrap made them (checked on staging, 2026-10-24).
+
+Later, `npm run db:migrate` in staging (same environment) refuses if `sf_runtime` is missing, applies migrations, then reconciles and verifies the grants in one transaction; a difference rolls back the grants and fails. `npm run db:verify-runtime`, run with the runtime URL, prints PASS or FAIL for identity, the matrix, refused role switches and refused writes.
 
 A bootstrap that fails leaves the database unmarked (refused by everything) and non-empty (refused by a second bootstrap): delete and recreate the empty Neon project. Never bootstrap, clone or copy the retained project.
 
@@ -320,7 +338,7 @@ npm run recovery -- media-backup --manifest D:\special-finds-backups\db\<name>.m
 - **B. Bad migration:** prefer a forward-fix migration (applied migrations are checksummed and cannot be edited). Otherwise restore as in C.
 - **C. Corruption or loss, inside the history window** (Free: up to 6 h and 1 GB of changes): `production` → Backup & Restore → Restore from history → timestamp. Neon keeps the pre-restore state as `production_old_<timestamp>`; the connection string is unchanged. Then steps 5–6 above.
 - **D. Off-Neon archive:** create a **new, empty** database (or Neon project/branch); never restore over the retained or production database. With `DATABASE_URL` pointing at it (operator, direct host):
-  `npm run recovery -- restore --archive <name>.dump.age --manifest <name>.manifest.json --identity <key file>` asks you to retype the target host and database, refuses a non-empty target, the source database, or any checksum mismatch, and compares every table's row count with the manifest. Then `npm run db:migrate` (applies nothing, re-grants the runtime role: the dump carries no privileges) and the quarantine (step 5 above). A restore into a new Neon project needs the `sf_runtime` role there first (bootstrap refuses a non-empty database: create the role and its password as the operator, then `db:migrate` reconciles and verifies the grants).
+  `npm run recovery -- restore --archive <name>.dump.age --manifest <name>.manifest.json --identity <key file>` asks you to retype the target host and database, refuses a non-empty target, the source database, or any checksum mismatch, and compares every table's row count with the manifest. Then `npm run db:migrate` (applies nothing, re-grants the runtime role: the dump carries no privileges) and the quarantine (step 5 above). A restore into a new Neon project needs the `sf_runtime` role there first. Bootstrap refuses a non-empty database, so as the operator run `CREATE ROLE sf_runtime LOGIN`, give it its password as in "The runtime password" above, then run `db:migrate`, which reconciles and verifies the grants.
 
 
 **Media.** R2 has no versioning, and a deleted object is gone. Objects are immutable (a new upload gets a new key) and are only deleted when nothing references them, so the media copy, which never deletes, holds every object any backup can reference as long as `media-backup` runs after each database backup. Objects uploaded and deleted between two runs can be lost; that is the 24 h media RPO. Keep originals of product photos outside R2 as a further fallback.

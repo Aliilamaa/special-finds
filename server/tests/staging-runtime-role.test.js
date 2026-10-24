@@ -35,7 +35,7 @@ before(async () => {
   const bootstrapPool = createPool({ databaseUrl: instance.url(OPERATOR, DATABASE), deployEnv: 'staging', pgPoolMax: 1 }, silent, { mode: 'bootstrap' })
   try { await bootstrapEnvironment({ pool: bootstrapPool, database: DATABASE, logger: silent }) } finally { await bootstrapPool.end() }
 
-  // The operator's follow-up steps: \password sf_runtime, then admin:create through the guarded pool.
+  // The operator's follow-up steps: the runtime password (PRODUCTION.md "The runtime password"), then admin:create through the guarded pool.
   const pool = operatorPool()
   try {
     await pool.query(`ALTER ROLE sf_runtime PASSWORD '${RUNTIME_PASSWORD}'`)

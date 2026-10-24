@@ -106,7 +106,7 @@ async function main() {
     }
     const { bootstrapId, migrations } = await bootstrapEnvironment({ pool, database: database.trim(), environment: config.deployEnv })
     stdout.write(`Bootstrapped ${config.deployEnv}: ${migrations} migrations, bootstrap ID ${bootstrapId}.\n`)
-    stdout.write(`Next, in psql on this database as the operator: \\password ${RUNTIME_ROLE}\n`)
+    stdout.write(`Next, give ${RUNTIME_ROLE} its password: server/PRODUCTION.md, "The runtime password".\n`)
   } finally {
     await pool.end()
   }
