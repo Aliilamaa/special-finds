@@ -45,6 +45,7 @@ WP7 and the sweep are **not complete** while the provider-side items above remai
 | Recreated staging Worker: history holds only fresh versions with staging credentials (owner requirement) | Blocked | Verify at the first staging deploy: every entry of `wrangler versions list --env staging` is created on or after that deploy; secret names are exactly the staging set and include no `RESEND_API_KEY`; values are set fresh by the owner |
 | Rotate the old credentials before launch (owner requirement) | Blocked | Owner, before launch, each after checking for other consumers. In this repository only local loopback URLs exist (no Neon, R2 or Resend values in `.env*`). See the Credential rotation table |
 | Staging bucket `special-finds-media-staging` (empty, `r2.dev` off) | Provider-verified | Created 2026-10-23 |
+| Staging R2 token (Object Read & Write, `special-finds-media-staging` only; T-G03 scope) | Provider-verified (2026-10-24) | Created by the owner; values only in `staging-r2.env` outside the repository. Read-only probes with it: list and HEAD on the staging bucket 200 (0 objects); list and HEAD on `special-finds-media` 403. No write attempted |
 | WP1-B: Neon project S, bucket token, hostname, Access app, credential rebind, deploy, T-G03/T-I03/T-L01 | Blocked | Owner dashboard steps, given one at a time from 2026-10-23 |
 
 ## Dependencies
