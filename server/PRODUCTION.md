@@ -26,7 +26,16 @@ The Worker in `cloudflare/worker.js` is only a deployment adapter. Express remai
 
 `wrangler.jsonc` has no route or custom domain and disables `workers.dev`. It declares one `BackendContainer` maximum and routes every request to the stable `primary` instance. This is deliberate: login and Track Order limits are in-process, as are the realtime registry and email dispatcher. Do not raise `max_instances` or choose multiple Container names until rate limiting uses shared storage and the other process-local behavior has been reviewed. This is an initial deployment constraint, not the permanent scaling design.
 
-In production the Container stays active between requests so the email outbox dispatcher can retry. Staging sleeps after 15 idle minutes (no request and no open socket; a visible Admin tab's realtime socket keeps it awake) and the next request starts it again: on start the dispatcher sends whatever fell due meanwhile, and the in-memory limits and checkout-refusal tally start from zero, as after any restart (`production.test.js` "sleep cycle"). Cloudflare can still restart either; the existing database claim/lease behavior and graceful shutdown remain authoritative.
+In production the Container stays active between requests so the email outbox dispatcher can retry. Staging sleeps after 15 idle minutes (no request and no open socket; a visible Admin tab's realtime socket keeps it awake) and the next request starts it again: on start the dispatcher sends whatever fell due meanwhile, and the in-memory limits and checkout-refusal tally start from zero, as after any restart (`production.test.js` "sleep cycle").
+
+Verified on staging, 2026-10-24:
+- **Idle stop:** exactly 15 minutes after the last request, three times.
+- **Cold start:** 2.9–3.5 s to a ready database. A hidden Admin tab sends nothing, and restoring it reconnects realtime in 3.8 s, which starts the Container.
+- **After the restart:** live new-order events, the customer email and checkout all work.
+- **Object resets:** Cloudflare resets the Container's Durable Object now and then, even without a deploy ("Durable Object reset because its code was updated"). The library restarts the idle timer on each reset, which once kept an idle instance up for over 31 minutes.
+  - `BackendContainer` therefore saves the deadline at each alarm and restores it after a reset while the instance runs.
+  - Verified: after a reset at about 04:15 the deadline stayed 04:21:08, and the stop came on time.
+- **Lifecycle logs:** each alarm logs whether the instance is running, the requests and sockets still open, and the seconds left before the idle stop (`wrangler tail --env staging`). Cloudflare can still restart either; the existing database claim/lease behavior and graceful shutdown remain authoritative.
 
 A running Container keeps the configuration it started with. `BackendContainer` stores a hash of that configuration; when a Worker version with other values (a variable, `MAINTENANCE_MODE` or a secret) sends it a request, the object resets, stops the old instance (SIGTERM) and the next request starts one with the current values. That first request fails; the switch took 11–16 s in the rehearsal (Recovery below). Deploy each version to 100% of traffic: a percentage split between versions with different values would reset the object on alternating requests.
 
