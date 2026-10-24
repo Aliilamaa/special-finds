@@ -88,6 +88,7 @@ test('bootstrap builds staging on a fresh database: every migration, an exact LO
     assert.deepEqual(await verifyRuntimePrivileges(pool), [])
     assert.deepEqual((await pool.query("SELECT rolcanlogin, rolsuper, rolcreaterole, rolcreatedb FROM pg_roles WHERE rolname = 'sf_runtime'")).rows,
       [{ rolcanlogin: true, rolsuper: false, rolcreaterole: false, rolcreatedb: false }])
+    assert.equal((await pool.query('SELECT checkout_paused FROM store_settings')).rows[0].checkout_paused, false, 'staging keeps the default')
   })
   for (const deployEnv of ['test', 'development', 'production']) await assert.rejects(reachable(database, deployEnv), new RegExp(`marked staging; DEPLOY_ENV is ${deployEnv}`))
   await assert.rejects(bootstrap(database), (error) => error instanceof DatabaseSafetyError && /already marked/.test(error.message), 'a second bootstrap')
@@ -104,6 +105,7 @@ test('production bootstraps the same way (WP4): its own marker, the same runtime
   assert.deepEqual(await raw(database, (db) => verifyRuntimePrivileges(db)), [])
   const settings = await raw(database, async (db) => (await db.query("SELECT setconfig FROM pg_db_role_setting WHERE setrole = 'sf_runtime'::regrole AND setdatabase = 0")).rows[0].setconfig.sort())
   assert.deepEqual(settings, ['idle_in_transaction_session_timeout=60s', 'lock_timeout=5s', 'statement_timeout=15s'])
+  assert.equal(await raw(database, async (db) => (await db.query('SELECT checkout_paused FROM store_settings')).rows[0].checkout_paused), true, 'a new production store opens with checkout paused')
   await assert.rejects(using(guarded(database, 'production', { mode: 'bootstrap' }), (pool) => pool.query('SELECT 1')), /already marked/)
   await assert.rejects(bootstrapEnvironment({ pool: null, database, environment: 'development', logger: silent }), /Bootstrap builds only a staging or production database/)
 })

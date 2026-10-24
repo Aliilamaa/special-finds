@@ -64,6 +64,8 @@ export async function bootstrapEnvironment({ pool, database, environment = 'stag
     if (differences.length) throw new BootstrapError(listed('Runtime privileges differ from the matrix; the database stays unmarked:', differences))
     // The only statement anywhere that writes the marker (a test asserts it).
     await client.query('INSERT INTO deployment_environment (environment, bootstrap_id) VALUES ($1, $2)', [environment, bootstrapId])
+    // A new production store goes public with checkout paused; the owner resumes it in Store Details after the launch checks.
+    if (environment === 'production') await client.query('UPDATE store_settings SET checkout_paused = true WHERE id = 1')
   })
   return { bootstrapId, migrations }
 }
