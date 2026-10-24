@@ -29,6 +29,14 @@ export class BackendContainer extends Container {
       this.configuration = await fingerprint(this.envVars)
       if (ctx.container.running && await ctx.storage.get('configuration') !== this.configuration) await this.stop()
     })
+    console.log('container object started', JSON.stringify({ running: ctx.container.running }))
+  }
+
+  // The lifecycle in the logs, at most once per alarm (every 3 minutes or less): whether the instance runs, the requests
+  // and sockets still open, and the seconds left before an idle staging instance is stopped.
+  alarm(alarmProps) {
+    console.log('container alarm', JSON.stringify({ running: this.ctx.container.running, open: this.inflightRequests, idleStopInS: Math.round((this.sleepAfterMs - Date.now()) / 1000) }))
+    return super.alarm(alarmProps)
   }
 
   // A variable or secret change gives the Worker new values at once, but a running object keeps its own (rehearsed on
