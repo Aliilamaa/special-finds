@@ -398,6 +398,11 @@ Uploads remain Admin browser to protected Express API to R2. Public DTO URLs use
 
 Uploads are stored at most 1600 px on the long edge (the PDP gallery is at most 448 CSS px wide), after EXIF orientation. Only the hard delete of a never-ordered Product removes media (an ordered Product is archive-only, D26), and never one an order line still references (`order_items.image_file_id`, RESTRICT), so historical Order and email thumbnails keep working; an abandoned upload or a replaced brand logo or category image stays in R2 and `media_files` (counted by the integrity check below). R2 deletion cannot be undone, so there is no automatic sweeper.
 
+**Taking an image down.** Media URLs are cached at Cloudflare's edge as immutable for a year. A deleted object keeps loading at its old URL until that cached copy expires or is evicted. On staging (2026-10-24), the deleted image's URL still answered 200 (`cf-cache-status: HIT`) while R2 itself was empty. To remove an image at once, for example a photo uploaded by mistake:
+1. Delete it through the Admin.
+2. Purge its exact URL: Cloudflare → the zone → Caching → Configuration → Purge Cache → Custom Purge → URL.
+3. Check the URL now answers 404.
+
 ### Integrity check (read-only)
 
 `server/recovery/integrity.sql` is the single definition. Paste it into the Neon SQL Editor on any branch, or run `npm run recovery -- integrity` (exit code 1 on any problem). Every returned row is a problem except the `info:` rows. Post-restore and the restore drill run the same file.
