@@ -153,7 +153,7 @@ At the end of testing:
 - Attach:
   - the integrity SQL output from before and after;
   - the `security_events` rows written during the test window;
-  - the Security card state.
+  - the alert emails received (the Overview has no Security card since 2026-10-25).
 
 ## 9. Retest list from the sweep
 

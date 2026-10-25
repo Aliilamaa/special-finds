@@ -279,7 +279,7 @@ Rehearsed on 2026-10-23 with disposable resources and dummy credentials (see Rec
 1. Record the rollback pair, the live Worker version and the live image (Release rollback below).
 2. Read back the production Access application "Special Finds admin" in the dashboard: its paths, its policies (expected: "Production Admin Owner" only), session duration and MFA settings. Stop if anything differs from the record in the security register.
 3. Deploy (`npx wrangler deploy`) while Access still enforces at the edge. The release changes the image, so the one instance is replaced after the Worker goes live. Verify: `wrangler containers info` shows the new digest; health and readiness, storefront empty, checkout paused, every Admin path still challenged by Access, www redirect, canonical 404s, a `POST /graphql` answered 405, and the page's main script is the production bundle (about 466 KB, no `ComponentPreviewPage` chunk). Then record the release: `npm run recovery -- release-manifest --worker-version <id> --image <digest>`.
-4. Add a temporary policy to the application: **Bypass**, Include **Everyone**, named "Temporary: public Admin sign-in (2026-10-25)". Access evaluates Bypass before Allow, so "Production Admin Owner" stays attached and unchanged for rollback. Bypassed requests are not in the Access logs: Admin sign-ins are then recorded only by the app's security events (the Overview's security card and alerts).
+4. Add a temporary policy to the application: **Bypass**, Include **Everyone**, named "Temporary: public Admin sign-in (2026-10-25)". Access evaluates Bypass before Allow, so "Production Admin Owner" stays attached and unchanged for rollback. Bypassed requests are not in the Access logs: Admin sign-ins are then recorded only by the app's security events: the failed sign-in alert email, and the events themselves (Detection and alerts below).
 5. In a private window: `/admin` shows the sign-in page directly; Admin and auth APIs without a session answer 401; the realtime upgrade without a session is 401; a forged Access header changes nothing. The owner signs in, checks Overview, Orders and the notification bell, then uses Sign out of all devices, which also ends any session from before the cutover.
 6. Leave the Access application, the "Production Admin Owner" policy, the production `ACCESS_*` settings in `wrangler.jsonc` and the `ACCESS_ALLOWED_EMAILS` secret in place. Retiring them, or making the Bypass permanent, is a separate review.
 
@@ -369,7 +369,7 @@ npm run recovery -- media-backup --manifest D:\special-finds-backups\db\<name>.m
    - Reconcile Orders placed after the restore point from the Admin new-order emails and the Resend log; re-enter them by hand if needed.
 6. **Fence down, one step at a time.**
    - Deploy the current patched release (never an older, vulnerable one) with `MAINTENANCE_MODE=off` and `EMAIL_DELIVERY=disabled`.
-   - Sign in (old sessions are gone) and check Orders, Inventory and the Security card. Checkout stays paused: post-restore paused it.
+   - Sign in (old sessions are gone) and check Orders and Inventory. Checkout stays paused: post-restore paused it.
    - Review held emails (`npm run email:list`). Release the ones still worth sending (`npm run email:release -- --ids 12,13`; anything older than 24 h expires instead) and cancel the rest.
    - Deploy with email delivery on.
    - Resume checkout in Store Details.
@@ -421,7 +421,11 @@ Limits (owner decisions 2026-10-22, `shared/limits.js`): per client (one IPv4 ad
 
 ### Detection and alerts (security sweep WP6)
 
-The Admin overview's Security card shows three signals against their thresholds (last hour) and the latest 20 events. Crossing a threshold sends one alert email per hour to every enabled Admin; the email lists the next steps.
+Three signals are counted against their thresholds (last hour). Crossing a threshold sends one alert email per hour to every enabled Admin; the email lists the next steps. The Admin has no in-app view of them: the Overview's Security card was removed (owner decision 2026-10-25). To review the events, in Neon's SQL Editor on the `production` branch:
+
+```sql
+SELECT occurred_at, event, outcome, ip_prefix FROM security_events ORDER BY occurred_at DESC LIMIT 50;
+```
 
 | Signal | Threshold | First steps |
 |---|---|---|

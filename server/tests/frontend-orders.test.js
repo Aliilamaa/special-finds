@@ -254,6 +254,13 @@ test('checkout, confirmation and tracking UI use real APIs with pending, conflic
   assert.doesNotMatch(orderHelpers, /findOrder\(|useOrders|mock-admin/)
 })
 
+test('Overview shows only the owner-chosen cards: no Security card (owner decision 2026-10-25)', async () => {
+  const [overview, api] = await Promise.all([source('pages/admin/OverviewPage.jsx'), source('api/auth.js')])
+  assert.deepEqual([...overview.matchAll(/<StatCard[^>]*label="([^"]+)"/g)].map((match) => match[1]), ['New orders', 'Orders in progress', 'Restock needed', 'Total revenue'])
+  assert.deepEqual([...overview.matchAll(/<Card\s+title="([^"]+)"/g)].map((match) => match[1]), ['Recent orders', 'Revenue overview', 'Inventory alerts', 'Top selling products'])
+  assert.doesNotMatch(`${overview}\n${api}`, /SecurityCard|getSecuritySummary|\/admin\/security|security events/i)
+})
+
 test('Admin Orders, finance and bell are server-backed with guarded actions and no mock fallback', async () => {
   const [orders, finance, overview, layout, api, checkoutCss, adminCss, adminHelpers] = await Promise.all([
     source('pages/admin/OrdersPage.jsx'), source('pages/admin/FinancePages.jsx'), source('pages/admin/OverviewPage.jsx'),
