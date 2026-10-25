@@ -25,8 +25,9 @@ function adapters({ backendResponse = new Response('api', { status: 207, headers
   return {
     calls,
     assets: {
-      fetch(request) {
+      async fetch(request) {
         calls.assets.push(request)
+        await request.arrayBuffer() // the binding consumes the body, as on Cloudflare
         const file = FILES[new URL(request.url).pathname]
         return file
           ? new Response(file[0], { headers: { 'Content-Type': file[1], 'Cache-Control': file[2] } })
@@ -77,6 +78,24 @@ test('a missing static file is an uncached 404, never index.html', async () => {
     assert.doesNotMatch(await response.text(), /<!doctype html>/i, pathname)
     assert.equal(adapter.calls.assets.length, 1, pathname) // the one lookup; no fallback fetch
   }
+})
+
+// Scanners POST to /graphql, /wp-json and the like; production answered with a Worker exception (500) on 2026-10-25.
+test('outside the API, any method but GET or HEAD is a plain uncached 405 that touches neither assets nor the Container', async () => {
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
+    for (const pathname of ['/graphql', '/graphql/api', '/wp-json', '/wp-json/wp/v2/users', '/.rt/verify', '/', '/shop', '/admin/login', '/assets/index-abc123.js', '/favicon.ico']) {
+      const adapter = adapters()
+      const response = await routeRequest(new Request(`https://specialfindslb.com${pathname}`, { method, body: '{"query":"{__typename}"}' }), adapter)
+      assert.equal(response.status, 405, `${method} ${pathname}`)
+      assert.equal(response.headers.get('allow'), 'GET, HEAD')
+      assert.equal(response.headers.get('content-type'), 'text/plain; charset=utf-8')
+      assert.equal(response.headers.get('cache-control'), 'no-store')
+      assert.equal(response.headers.get('x-content-type-options'), 'nosniff')
+      assert.deepEqual([adapter.calls.assets.length, adapter.calls.backend.length], [0, 0], `${method} ${pathname}`)
+    }
+  }
+  const head = adapters()
+  assert.equal((await routeRequest(new Request('https://specialfindslb.com/shop', { method: 'HEAD' }), head)).status, 200, 'HEAD still reads pages')
 })
 
 test('API and both existing health endpoints route only to the backend', async () => {
@@ -572,6 +591,22 @@ test('T-B08 at the Worker: case, slash, empty-segment and version variants of AP
   // Dot segments arrive resolved (URL parsing), so they reach the same route as the canonical path.
   const resolved = await production('/api/v1/admin/%2e%2e/auth/login')
   assert.deepEqual([resolved.response.status, resolved.forwarded.map((r) => new URL(r.url).pathname)], [207, ['/api/v1/auth/login']])
+})
+
+test('a scanner POST outside the API is a 405 only after every gate: API 404, Admin host, staging Access', async () => {
+  const post = (url, env, token) => {
+    const adapter = adapters()
+    const request = new Request(url, { method: 'POST', body: '{}', headers: token ? { 'Cf-Access-Jwt-Assertion': token } : {} })
+    return routeDeployment(request, env, adapter, { keys }).then((response) => [response.status, adapter.calls.assets.length + adapter.calls.backend.length])
+  }
+  for (const path of ['/graphql', '/wp-json/wp/v2/users', '/.rt/verify', '/admin', '/Admin/Login']) {
+    assert.deepEqual(await post(`https://specialfindslb.com${path}`, PRODUCTION), [405, 0], path)
+    assert.deepEqual(await post(`${STAGING_HOST}${path}`, STAGING), [403, 0], `staging ${path}: Access refuses first`)
+    assert.deepEqual(await post(`${STAGING_HOST}${path}`, STAGING, await accessToken(HUMAN)), [405, 0], `staging ${path}`)
+  }
+  assert.deepEqual(await post('https://special-finds.example.workers.dev/admin', PRODUCTION), [404, 0], 'Admin host check first')
+  assert.deepEqual(await post('https://specialfindslb.com/api/graphql', PRODUCTION), [404, 0], 'non-canonical API path')
+  assert.deepEqual(await post('https://specialfindslb.com/api/v1/auth/login', PRODUCTION), [207, 1], 'API POSTs still reach the Container')
 })
 
 // --- WP1: per-environment builds and the deploy-time artifact check (BUILD) ---

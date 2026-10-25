@@ -47,10 +47,12 @@ export function containerEnvironment(env) {
   return Object.fromEntries([...required, ...optional.filter(present)].map((name) => [name, env[name]]).concat([['PORT', '3000']]))
 }
 
-const notFound = () => new Response('Not found', {
-  status: 404,
-  headers: { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' },
+const plain = (status, text, headers = {}) => new Response(text, {
+  status,
+  headers: { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff', ...headers },
 })
+const notFound = () => plain(404, 'Not found')
+const methodNotAllowed = () => plain(405, 'Method not allowed', { Allow: 'GET, HEAD' })
 
 // A build artifact or public file: anything under /assets/, or a last segment with an extension
 // (app routes and slugs never contain a dot).
@@ -70,6 +72,9 @@ export async function routeRequest(request, { assets, backend, fenced = false })
     return backend.fetch(containerRequest(request))
   }
   if (isPath(pathname, LOCAL_MEDIA_PREFIX)) return notFound()
+  // Outside the API only reads are served. Refused before the asset lookup, which consumes a request body: scanner
+  // POSTs (/graphql, /wp-json) made the index.html fallback below throw on the used request (500, 2026-10-25).
+  if (request.method !== 'GET' && request.method !== 'HEAD') return methodNotAllowed()
   // Assets use not_found_handling "none", so an existing file is served before the Worker runs and
   // only a miss arrives here. A missing static file is a plain uncached 404: an SPA fallback there
   // would be cached as that hashed URL under /assets/*'s year-long immutable policy (a deploy race
