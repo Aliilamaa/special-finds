@@ -148,6 +148,22 @@ EMAIL-SINK, read back as `sf_runtime`: every sent row has a `sink:` provider id 
 - The role snapshot was unchanged.
 - `production-runtime.env` holds one line for `sf_runtime`: direct host, `verify-full`, `channel_binding=require`.
 - The runtime login and `db:verify-runtime` both **PASS**; as `sf_runtime`, checkout is paused, with 0 admins, orders, products and emails |
+| Production owner Admin (2026-10-25) | Provider-verified | Created by the owner with `admin:create` (hidden password input, operator file, production guard): one enabled Admin `khadija12` ("Khadija Eldor", `conan991199@gmail.com`); no sessions or reset links. 21 of 25 tables empty; rows only in `admins` (1), `store_settings` (1), `schema_migrations` (22) and `deployment_environment` (1). Checkout paused; `db:verify-runtime` PASS. Staging unchanged |
+| Production Access application "Special Finds admin" (owner, 2026-10-25) | Configured by the owner; enforcement verified at deploy | **Configuration:**
+- apex `specialfindslb.com`, paths `admin`, `admin/*`, `api/v1/admin`, `api/v1/admin/*`, `api/v1/auth`, `api/v1/auth/*`;
+- 6-hour session;
+- policy "Production Admin Owner": Allow `conan991199@gmail.com`;
+- One-time PIN, global MFA enforcement on.
+
+**Committed** (`wrangler.jsonc`): `ACCESS_TEAM_DOMAIN` `specialfindslb.cloudflareaccess.com`, `ACCESS_AUD` `f35b2a74…1a4a`. The production build passes `check-dist`.
+
+**Route check:** the paths equal the Worker's own production gate (`/admin*` case-insensitive, `/api/v1/admin*`, `/api/v1/auth*`), and cover every Admin route:
+- Admin pages, including login, forgot-password and reset-password, all under `/admin/*`;
+- the reset link `/admin/reset-password?token=…`;
+- the Admin APIs, media uploads and the realtime WebSocket `/api/v1/admin/realtime`;
+- the auth API.
+
+Public by design: the storefront API, health and static assets. The `components` preview exists only in development builds. A case variant such as `/ADMIN` may bypass Access path matching, but the Worker refuses it without an Access token (403) |
 | Credential exposure during the production work (2026-10-25) | Remediated | A diagnostic command of mine printed about 14 characters of the newly reset production `neondb_owner` password (no host) into the session. It went no further than the chat and the local transcript.
 - The owner reset that password again.
 - The backup branch's copy was left untouched by owner decision: its endpoint host was never displayed.
