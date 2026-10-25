@@ -15,7 +15,7 @@ Baseline: WP1–WP7 reviewed and committed on `main` (`1a3b603`…`00c0377`, 202
 | Package | Code and local verification | Provider / owner side |
 |---|---|---|
 | WP1 Isolation | WP1-A locally verified (Docker bootstrap and runtime-role suites) | WP1-B decisions recorded 2026-10-23. Old staging Container application deleted (provider-verified). The rest waits on the owner's dashboard steps |
-| WP2 Admin access | Locally verified (API, Worker, G3 UI) | Production Access app, MFA, team domain and AUD blocked |
+| WP2 Admin access | Locally verified (API, Worker, G3 UI); production Admin login without Access (2026-10-25) locally verified | Production cutover (Worker deploy, then a temporary Access Bypass policy) awaits the owner's authorization |
 | WP3 Checkout and email abuse | Locally verified (API, concurrency, G3 UI) | — |
 | WP4 Database roles and bounds | Locally verified (Docker) | TLS to Neon verified at WP1-B |
 | WP5 Edge (code side) | Locally verified (config and header tests) | Zone TLS, HSTS, r2.dev, DNS/email auth, MFA, tokens blocked (owner checklist) |
@@ -83,15 +83,20 @@ The deleted Worker `special-finds-staging` held these values. They remain valid 
 | Requirement | Status | Evidence / blocker |
 |---|---|---|
 | R29 canonical API paths: Worker 404 before gating; Express exact routing (18 routers + app settings) and a 404 guard for any other ingress | Locally verified | `cloudflare-deployment.test.js` (T-B08 Worker), `admin-access.test.js` (T-B08 app, raw paths) |
-| Production Worker Access check on `/api/v1/admin*`, `/api/v1/auth*`, realtime and `/admin*`; human identities only; apex host only; fail closed without settings; storefront unaffected (B1.3, T-L07) | Locally verified | `cloudflare-deployment.test.js` (fake JWKS) |
-| Deploy refused while an environment's Access settings are empty | Locally verified | `checkDist` tests; `wrangler dev` keeps building (`WRANGLER_COMMAND=dev`) |
+| Production Worker Access check on `/api/v1/admin*`, `/api/v1/auth*`, realtime and `/admin*` (B1.3, T-L07) | **Superseded 2026-10-25** (owner decision, see the decisions table) | Production's Admin surface now reaches the app without an Access token; the Admin's own sign-in and session protect it. Kept: the apex-only host check (404 elsewhere), fail closed (503) without a valid `APP_ORIGIN`, the storefront unaffected. Staging keeps the whole-host Access gate unchanged. `cloudflare-deployment.test.js` |
+| Access credentials and assertions (`Cf-Access-Jwt-Assertion`, `Cf-Access-Client-Id`, `Cf-Access-Client-Secret`) never reach the Container, in either environment | Locally verified | `cloudflare-deployment.test.js` |
+| Deploy refused while staging's Access settings are empty (production no longer needs them) | Locally verified | `checkDist` tests; `wrangler dev` keeps building (`WRANGLER_COMMAND=dev`) |
 | Machine identity staging-only, never an app session | Locally verified | policy unit test; Admin APIs still need the app cookie (T-B01) |
 | R01: reset token checked before hashing; per-client (IPv6 /64) and global reset limits | Locally verified | T-A01 |
 | Review fix 1: reset issuance serialized with account changes. Issuance takes the Admin row lock that `updateAccount` and `admin:create` take, re-checks email and enabled state under it, and sends only after commit to the email it was issued for; `admin:create` now also cancels reset links | Locally verified | `admin-access.test.js`: lookup-before-change and lock-held interleavings (deterministic), mutation-checked; expiry, supersession, single use and parallel redemption unchanged (T-A02/A03) |
 | Reset single use, parallel redemption, expiry, supersession, replay (T-A02, T-A03) | Locally verified | `admin-access.test.js` |
 | R05 step-up (current password) for username/email and new-order email; step-up attempt limit; other sessions revoked; reset links purged; notices to the old address; "password changed" notice (T-A14, T-A15) | Locally verified | `admin-access.test.js`; notices go through the configured transport (sink/allowlist outside production) |
 | Logout-all, open sockets closed (B2.1, T-A13) | Locally verified | `admin-access.test.js` (4401) |
-| Sessions: idle 12 h, absolute 7 d (B2.1) | Locally verified | `auth.test.js`, `realtime.test.js`; value confirmation is an open owner decision |
+| Sessions: idle 1 h, absolute 6 h (owner decision 2026-10-25, replacing B2.1's 12 h / 7 d) | Locally verified | Both limits are checked at query time from `created_at` and `last_seen_at`, so sessions issued under the old 7-day expiry end at 6 h too; the cookie's `Max-Age` is 6 h. `auth.test.js` (59 min valid, 61 min idle 401; 5 h 59 min valid, 6 h 1 min 401 with a future stored expiry), `realtime.test.js` (an open socket closes 4401 at either limit; a new upgrade is refused) |
+| Password-reset emails: at most 3 per Admin account per hour (owner decision 2026-10-25) | Locally verified | Counted under the Admin row lock (exact under parallel requests), keyed on the account whatever the address case; beyond it nothing is sent, the reply is unchanged, and a `password_reset_rate_limited` event (refused, with the Admin) feeds the failed sign-in signal. `admin-access.test.js` (sequential, 8 parallel, hour window) |
+| The forgot-password reply is sent before the lookup and the email, so its timing never shows whether an address is the Admin's | Locally verified | Found in this review: the earlier route awaited the email send for a real address. A background failure is logged by class and code only. `admin-access.test.js` (reply while the email is held) |
+| Sign-in and reset-request limits key IPv6 clients by /64 (IPv4 by address), like checkout and reset redemption | Locally verified | Found in this review: both keyed the exact address. `admin-access.test.js` |
+| G3 browser pass for the Admin login without Access (2026-10-25, 40 checks) | Locally verified | Built app and real API on the test database, headless Chrome: `/admin` signed out shows the sign-in page with no loop; keyboard order and Enter; one generic error for a wrong password or unknown username; loading state; HttpOnly cookie; realtime opens; idle and absolute expiry return an open tab to sign-in with "Your session expired" and keep the page for the next sign-in; logout; forgot/reset flow, the neutral reply and the 3-per-hour cap; offline and API-unavailable messages; 429 message; 320–1440 px fit; no console errors and nothing secret in console or URLs. **Found and fixed:** a sign-in after an expired session landed on the Overview, not the open page (a second redirect raced the login page's own under React Router's transitions); `LoginPage.jsx` now has one redirect, source-tested in `frontend-auth.test.js` |
 | R32: typed 4xx kept (415/400/413), no error log (T-F07) | Locally verified | `admin-access.test.js` |
 | R13 slice: 5xx log carries error class and SQLSTATE, never the message (T-O01 Tier 1) | Locally verified | `auth-security.test.js` |
 | Every Admin route × invalid sessions → 401 and no change (T-B01); every mutating route × bad Origin in production → 403 and no change (T-B02) | Locally verified | route tree enumerated from the live app |
@@ -168,7 +173,9 @@ EMAIL-SINK, read back as `sf_runtime`: every sent row has a `sink:` provider id 
 - the Admin APIs, media uploads and the realtime WebSocket `/api/v1/admin/realtime`;
 - the auth API.
 
-Public by design: the storefront API, health and static assets. The `components` preview exists only in development builds. A case variant such as `/ADMIN` may bypass Access path matching, but the Worker refuses it without an Access token (403) |
+Public by design: the storefront API, health and static assets. The `components` preview exists only in development builds. A case variant such as `/ADMIN` may bypass Access path matching, but the Worker refuses it without an Access token (403).
+
+**2026-10-25 owner decision:** the production Admin login no longer goes through Access (see the decisions table). The application and its "Production Admin Owner" policy stay configured for rollback until a separate review; the cutover adds a temporary Bypass policy (PRODUCTION.md) |
 | Credential exposure during the production work (2026-10-25) | Remediated | A diagnostic command of mine printed about 14 characters of the newly reset production `neondb_owner` password (no host) into the session. It went no further than the chat and the local transcript.
 - The owner reset that password again.
 - The backup branch's copy was left untouched by owner decision: its endpoint host was never displayed.
@@ -181,7 +188,7 @@ Public by design: the storefront API, health and static assets. The `components`
 
 **Fence down:** one request failed during the object reset (1101); open again in 15 s, readiness `database: ok`, Admin 401 |
 | Staging Access application, AUD; login needs the email PIN and MFA (B1.2, B1.4; T-L04–L06) | Provider-verified (owner, 2026-10-24) | In a private window: Access page with One-time PIN only, PIN to the owner's QA inbox, then the MFA prompt (Face ID through the phone passkey flow), then the storefront and the Admin sign-in page. Access log: the staging application, the owner's email, Allowed (01:37:56 UTC). Earlier machine attempts without the attached policy were Blocked |
-| T-N01 constrained-container burst | Deferred to WP8 | Burst testing runs only inside the owner-approved WP8 limits. Exposure today: login and reset sit behind Cloudflare Access in both environments; reset tokens are checked before hashing; login is limited per client. The release image builds (2026-10-23) |
+| T-N01 constrained-container burst | Deferred to WP8 | Burst testing runs only inside the owner-approved WP8 limits. Exposure: on staging, login and reset sit behind Cloudflare Access; on production, after the 2026-10-25 cutover, they are public, limited per client (/64) and per account, with the reset reply sent before any work and at most 3 reset emails per Admin per hour; reset tokens are checked before hashing. The release image builds (2026-10-23) |
 
 ## WP3 — Checkout and email abuse
 
@@ -273,12 +280,13 @@ Email retries across a stop are covered by the local "sleep cycle" test, since t
 | D24 | **COD only**: the server refuses manual Whish recording; the Admin hides it |
 | D25 | Keep no reservation expiry |
 | D26 / D12 | **Archive-only once ever ordered**: a product in any order can never be hard-deleted |
-| B2.1 | Sessions 12 h idle / 7 d absolute (kept) |
-| D23 | Path-based Access on the apex + Worker checks (kept) |
+| B2.1 | Sessions 12 h idle / 7 d absolute (kept). **Replaced 2026-10-25:** 1 h idle / 6 h absolute |
+| D23 | Path-based Access on the apex + Worker checks (kept). **Replaced on production 2026-10-25**, see below |
+| Admin login (2026-10-25) | **Production `/admin` opens the app's own sign-in directly**: username and password, no Cloudflare PIN, MFA or Access screen. Sessions 1 h idle / 6 h absolute; at most 3 reset emails per Admin per hour; existing protections kept (rate limits, generic errors, step-up, logout-all, Origin checks, secure cookie). Turnstile deferred. Staging keeps Access. Cutover is controlled and reversible: the Worker first, then a temporary Bypass policy on the production Access application; retiring that application and the production `ACCESS_*` settings needs a separate review |
 | Launch (2026-10-24) | **WP8 and optional security work paused; the full pentest is deferred.** Proceed to a clean public launch:
 - a fresh production database and an empty media bucket;
 - no mock or test data;
-- the Admin behind Access with MFA;
+- the Admin behind Access with MFA (replaced 2026-10-25 by the Admin login decision below);
 - the storefront published with checkout paused until the production checks and the backup/recovery verification pass |
 | D27 (2026-10-23) | **Neon stays on the Free plan**; no paid upgrade or new spending. The 7-day history target is deferred; independent encrypted backups, isolation and restore verification remain requirements |
 | D1/D2 (2026-10-23) | Staging hosts `staging.specialfindslb.com` (whole host behind Access) and `staging-media.specialfindslb.com` (public, synthetic images only) |

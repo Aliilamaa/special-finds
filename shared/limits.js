@@ -14,6 +14,8 @@ export const CHECKOUT_ATTEMPTS_GLOBAL = 60
 export const ORDERS_PER_CONTACT_PER_DAY = 3
 /** Customer emails (acknowledgment, cancellation) queued per 24 hours before new ones are held. */
 export const CUSTOMER_EMAILS_PER_DAY = 200
+/** Password-reset emails per Admin account per hour (owner decision 2026-10-25: the reset form is public without Access). */
+export const ADMIN_RESET_EMAILS_PER_HOUR = 3
 export const LOW_STOCK_THRESHOLD_MAX = 999
 export const ADMIN_PAGE_SIZE = 10
 /** Largest On hand a variant can hold, so no adjustment can overflow the stock column. */

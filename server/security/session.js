@@ -1,8 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto'
 
-// Security sweep B2.1: idle at most 12 h, absolute at most 7 d (with Access and its MFA in front on production).
-export const SESSION_HARD_LIFETIME_SECONDS = 7 * 24 * 60 * 60
-export const SESSION_IDLE_LIFETIME_SECONDS = 12 * 60 * 60
+// Owner decision 2026-10-25 (replacing B2.1's 12 h / 7 d): the Admin's own sign-in is the production gate, without
+// Cloudflare Access in front, so a session lasts at most 6 h and ends after 1 h without an authenticated request.
+// Both are checked at query time from these constants, so a change applies to existing sessions at once.
+export const SESSION_HARD_LIFETIME_SECONDS = 6 * 60 * 60
+export const SESSION_IDLE_LIFETIME_SECONDS = 60 * 60
 export const SESSION_REFRESH_MINUTES = 5
 
 export function sessionCookie(config) {

@@ -122,7 +122,7 @@ export function createApp({
   const cookie = sessionCookie(config)
   const requireAdmin = createRequireAdmin({ authService, cookie })
   app.use(`${API_PREFIX}/health`, createHealthRouter({ db }))
-  app.use(`${API_PREFIX}/auth`, jsonBody(), createAuthRouter({ authService, cookie, rateLimiter: authRateLimiter, resetRateLimiter, resetGlobalRateLimiter, securityEvents }))
+  app.use(`${API_PREFIX}/auth`, jsonBody(), createAuthRouter({ authService, cookie, rateLimiter: authRateLimiter, resetRateLimiter, resetGlobalRateLimiter, securityEvents, logger }))
   app.use(`${API_PREFIX}/admin`, createAdminRouter({ requireAdmin, authService, brandService, categoryService, inventoryService, mediaService, orderService, productService, securityService: createSecurityService(db, { securityEvents }), storeDetailsService, websiteContentService }))
   app.use(`${API_PREFIX}/storefront`, createStorefrontRouter({ service: storefrontService, productService: storefrontProductService, orderService, trackRateLimiter, checkoutRateLimiter, checkoutGlobalRateLimiter, securityEvents }))
   if (config.mediaStorage !== 'r2') {

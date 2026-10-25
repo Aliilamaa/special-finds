@@ -24,8 +24,9 @@ export async function deleteExpiredSessions(db) {
   await db.query(
     `DELETE FROM admin_sessions
      WHERE expires_at <= clock_timestamp()
+        OR created_at <= clock_timestamp() - ($2 * interval '1 second')
         OR last_seen_at < clock_timestamp() - ($1 * interval '1 second')`,
-    [SESSION_IDLE_LIFETIME_SECONDS],
+    [SESSION_IDLE_LIFETIME_SECONDS, SESSION_HARD_LIFETIME_SECONDS],
   )
 }
 
@@ -38,9 +39,10 @@ export async function findValidSession(db, tokenHash) {
      JOIN admins AS admin ON admin.id = session.admin_id
      WHERE session.token_hash = $1
        AND session.expires_at > clock_timestamp()
+       AND session.created_at > clock_timestamp() - ($3 * interval '1 second')
        AND session.last_seen_at >= clock_timestamp() - ($2 * interval '1 second')
        AND admin.is_enabled = true`,
-    [tokenHash, SESSION_IDLE_LIFETIME_SECONDS],
+    [tokenHash, SESSION_IDLE_LIFETIME_SECONDS, SESSION_HARD_LIFETIME_SECONDS],
   )
   return result.rows[0] ?? null
 }
@@ -55,6 +57,7 @@ export async function authenticateSession(db, tokenHash) {
        JOIN admins AS admin ON admin.id = session.admin_id
        WHERE session.token_hash = $1
          AND session.expires_at > clock_timestamp()
+         AND session.created_at > clock_timestamp() - ($4 * interval '1 second')
          AND session.last_seen_at >= clock_timestamp() - ($2 * interval '1 second')
          AND admin.is_enabled = true
      ), refreshed AS (
@@ -69,7 +72,7 @@ export async function authenticateSession(db, tokenHash) {
      UNION ALL
      SELECT * FROM valid WHERE NOT EXISTS (SELECT 1 FROM refreshed)
      LIMIT 1`,
-    [tokenHash, SESSION_IDLE_LIFETIME_SECONDS, SESSION_REFRESH_MINUTES],
+    [tokenHash, SESSION_IDLE_LIFETIME_SECONDS, SESSION_REFRESH_MINUTES, SESSION_HARD_LIFETIME_SECONDS],
   )
   return result.rows[0] ?? null
 }

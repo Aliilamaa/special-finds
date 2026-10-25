@@ -20,6 +20,15 @@ test('Admin identity helpers derive initials and accept only internal Admin dest
   }
 })
 
+// Found in the 2026-10-25 browser pass: a second navigate() after signIn raced the page's own redirect (React Router
+// transitions), so a sign-in after an expired session landed on the Overview instead of the page that was open.
+test('sign-in returns to the saved Admin page through one redirect', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const login = await readFile(new URL('../../src/pages/admin/LoginPage.jsx', import.meta.url), 'utf8')
+  assert.match(login, /status === 'authenticated'\) return <Navigate to=\{safeAdminDestination\(location\.state\?\.from\)\} replace \/>/)
+  assert.doesNotMatch(login, /useNavigate|navigate\(/)
+})
+
 test('mobile Admin navigation identifies the active accordion section', () => {
   assert.equal(adminNavGroupForPath('/admin'), null)
   assert.equal(adminNavGroupForPath('/admin/orders'), null)

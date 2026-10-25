@@ -613,7 +613,8 @@ test('transport errors persist only safe codes, and logs carry no recipient, bod
     await createEmailDispatcher({ db: pool, transport: { send }, appOrigin: config.appOrigin, logger }).runOnce()
     const row = (await outbox())[0]
     assert.equal(row.last_error_code, 'transport_error')
-    assert.doesNotMatch(JSON.stringify(row), /secret|sk_live|550|Bearer|ECONNRESET/i)
+    // "SMTP 550", not a bare 550: a timestamp such as 22.550Z must not fail the check.
+    assert.doesNotMatch(JSON.stringify(row), /secret|sk_live|SMTP 550|Bearer|ECONNRESET/i)
     assert.ok(logs.length > 0)
     assert.doesNotMatch(JSON.stringify(logs), /secret|sk_live|maya@example|Main Street|Hamra|Snapshot Bag/i)
   }

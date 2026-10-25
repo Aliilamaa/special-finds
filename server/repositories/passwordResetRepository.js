@@ -35,3 +35,13 @@ export async function findUsablePasswordReset(db, tokenHash) {
 export async function deletePasswordResetsForAdmin(db, adminId) {
   await db.query('DELETE FROM admin_password_resets WHERE admin_id = $1', [adminId])
 }
+
+// Reset requests this Admin made in the last hour, the current one included (each is a security event).
+export async function countRecentResetRequests(db, adminId) {
+  const result = await db.query(
+    `SELECT count(*)::int AS n FROM security_events
+     WHERE event = 'password_reset_requested' AND admin_id = $1 AND occurred_at > clock_timestamp() - interval '1 hour'`,
+    [adminId],
+  )
+  return result.rows[0].n
+}

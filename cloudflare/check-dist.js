@@ -6,8 +6,8 @@ import { BUILD_ENVIRONMENTS, buildTarget, readWranglerConfig, renderHeaders } fr
 /**
  * Refuses a dist/ that was not built for this environment: its _headers must be exactly this environment's,
  * and no HTML or JS may name another environment's site or media origin (or the local dev origin). A deployment
- * (anything but `wrangler dev`, and never in tests) also refuses the reserved .invalid placeholders and missing
- * Access settings.
+ * (anything but `wrangler dev`, and never in tests) also refuses the reserved .invalid placeholders and, for staging
+ * (Access on the whole host), missing Access settings. Production's Admin relies on the app's sign-in (2026-10-25).
  */
 export async function checkDist(environment, { dist = 'dist', config = readWranglerConfig(), deployment = true } = {}) {
   const target = buildTarget(environment, config)
@@ -15,9 +15,9 @@ export async function checkDist(environment, { dist = 'dist', config = readWrang
   if (deployment && Object.values(target).some((origin) => new URL(origin).hostname.endsWith('.invalid'))) {
     problems.push(`${environment} still uses placeholder .invalid origins in wrangler.jsonc`)
   }
-  // Without these the Worker's Access check fails closed (503 on the gated paths): refuse to deploy that.
+  // Without these staging's Access check fails closed (503 on every path): refuse to deploy that.
   const vars = environment === 'production' ? config.vars : config.env[environment].vars
-  if (deployment && (!vars.ACCESS_TEAM_DOMAIN?.trim() || !vars.ACCESS_AUD?.trim())) {
+  if (deployment && environment !== 'production' && (!vars.ACCESS_TEAM_DOMAIN?.trim() || !vars.ACCESS_AUD?.trim())) {
     problems.push(`${environment} has no ACCESS_TEAM_DOMAIN or ACCESS_AUD in wrangler.jsonc`)
   }
   if (await readFile(path.join(dist, '_headers'), 'utf8').catch(() => null) !== renderHeaders(target)) {

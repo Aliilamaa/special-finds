@@ -21,8 +21,11 @@ runbooks are in `server/PRODUCTION.md`.
 | Cloudflare, Neon, Resend and R2 platforms; other tenants; the owner's accounts | **No** | |
 
 The staging configuration must be the final one, not a temporary one (review note 4). Retest the Admin and auth
-gating, and the public routes, with the production Worker rules where they differ: the production Admin-surface
-gate allows human identities only, on the apex host only. Keep checkout paused during transition checks. The
+gating, and the public routes, with the production Worker rules where they differ. Since the owner's 2026-10-25
+decision, production has no Access in front of the Admin: `/admin` opens the app's own sign-in (username and
+password; sessions 1 h idle, 6 h absolute; at most 3 reset emails per Admin per hour), served on the apex host only.
+The production Admin login and reset forms are therefore public, in scope for WP8 on staging with Access
+satisfied by the tester's identity. Keep checkout paused during transition checks. The
 owner's single smoke Order needs its own exception, described before it is placed.
 
 ## 2. Accounts and access
@@ -180,7 +183,11 @@ configuration:
 - Reservations do not expire (D25). Within the caps, a determined abuser can still hold stock until the owner
   cancels the Orders as spam.
 - The checkout and login attempt limits live in memory in the single instance and reset when it restarts. The
-  per-contact caps are in the database.
+  per-contact caps and the per-Admin reset cap are in the database.
+- Production Admin sign-in is public, with no second factor and no Turnstile (owner decision 2026-10-25; Turnstile
+  deferred). Its protections are the per-client and per-username limits, generic errors, the failed sign-in alert
+  and the 6 h / 1 h session limits. Online password guessing at those limits is an accepted risk; report a bypass
+  of the limits, not the absence of MFA.
 - R2 has no write-only token. Backup copies rely on a bucket lock, which an account admin can remove.
 - Not stated in the providers' documentation: whether Access independent MFA is available on the Zero Trust Free
   plan (check the dashboard). Container application deletion was rehearsed instead on 2026-10-23: it stops the

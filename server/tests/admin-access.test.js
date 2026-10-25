@@ -61,9 +61,18 @@ function call(method, path, { body, cookie, origin = config.appOrigin, headers =
     body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
   })
 }
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+async function until(check, timeout = 5_000) {
+  for (const end = Date.now() + timeout; Date.now() < end; await sleep(25)) if (await check()) return true
+  return false
+}
+// The forgot-password reply comes before the work, so a test waits for its outcome: the email, or the request's
+// last event (password_reset_requested, or password_reset_rate_limited past the cap).
+const settled = async (event, count) => assert.ok(await until(async () => (await events(event)).length >= count), `${count} ${event}`)
 async function issueReset() {
   sent = []
   assert.equal((await call('POST', '/api/v1/auth/forgot-password', { body: { email: 'owner@shop.example' } })).status, 200)
+  assert.ok(await until(() => sent.length > 0), 'reset email sent')
   return /token=([A-Za-z0-9_-]{43})/.exec(sent.at(-1).text)[1]
 }
 
@@ -206,18 +215,17 @@ test('a reset request that looked up the old email before an email change commit
 
 test('a reset request that arrives while an email change holds the Admin lock waits for it, then issues nothing', async () => {
   const change = await pool.connect()
-  let settled = false
   try {
     await change.query('BEGIN')
     await change.query('SELECT id FROM admins WHERE id = $1 FOR UPDATE', [adminId])
     await change.query("UPDATE admins SET email = 'new-owner@shop.example' WHERE id = $1", [adminId])
     await change.query('DELETE FROM admin_password_resets WHERE admin_id = $1', [adminId])
     sent = []
-    const pending = call('POST', '/api/v1/auth/forgot-password', { body: { email: 'owner@shop.example' } }).then((response) => { settled = true; return response })
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    assert.equal(settled, false, 'issuance waits on the account change')
+    assert.equal((await call('POST', '/api/v1/auth/forgot-password', { body: { email: 'owner@shop.example' } })).status, 200, 'the same neutral answer')
+    assert.ok(await until(async () => (await one("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")).n > 0), 'issuance waits on the account change')
+    assert.deepEqual(sent, [])
     await change.query('COMMIT')
-    assert.equal((await pending).status, 200, 'the same neutral answer')
+    await settled('password_reset_requested', 1)
   } finally {
     await change.query('ROLLBACK').catch(() => {})
     change.release()
@@ -227,8 +235,10 @@ test('a reset request that arrives while an email change holds the Admin lock wa
   // The new address gets a working link; the old one still gets nothing.
   sent = []
   assert.equal((await call('POST', '/api/v1/auth/forgot-password', { body: { email: 'owner@shop.example' } })).status, 200)
+  await settled('password_reset_requested', 2)
   assert.deepEqual(resetEmails(), [])
   assert.equal((await call('POST', '/api/v1/auth/forgot-password', { body: { email: 'new-owner@shop.example' } })).status, 200)
+  assert.ok(await until(() => resetEmails().length > 0))
   assert.deepEqual(resetEmails().map((message) => message.to), ['new-owner@shop.example'])
   assert.equal(await usableResets(), 1)
 })
@@ -238,6 +248,85 @@ test('admin:create changing an existing Admin cancels their reset links too', as
   assert.equal(await usableResets(), 1)
   await saveAdmin(pool, { existing: { id: adminId }, input: { username: 'owner', email: 'moved@shop.example', name: 'Owner' }, passwordHash: await hashPassword('another passphrase 456') })
   assert.equal(await usableResets(), 0)
+})
+
+// Owner decision 2026-10-25: without Access in front, the reset form is public, so links are capped per Admin account.
+test('at most 3 reset emails per Admin per hour, whatever the address case; beyond it the reply is the same and nothing is sent', async () => {
+  const forgot = (email) => call('POST', '/api/v1/auth/forgot-password', { body: { email } })
+  const reply = await (await forgot('owner@shop.example')).json()
+  for (const email of ['Owner@shop.example', 'OWNER@SHOP.EXAMPLE']) assert.deepEqual(await (await forgot(email)).json(), reply)
+  assert.ok(await until(() => resetEmails().length === 3))
+  const over = await forgot('owner@Shop.Example')
+  assert.equal(over.status, 200)
+  assert.deepEqual(await over.json(), reply, 'the same neutral answer')
+  await settled('password_reset_rate_limited', 1)
+  assert.equal(resetEmails().length, 3, 'no 4th email')
+  assert.deepEqual((await events('password_reset_rate_limited')).map((row) => [row.outcome, row.admin_id]), [['refused', adminId]])
+  // An unknown address is never counted against the Admin and never sent anything.
+  await forgot('someone@shop.example')
+  await settled('password_reset_requested', 5)
+  assert.equal(resetEmails().length, 3)
+  // The window is an hour: once the earlier requests age out, a link is issued again.
+  // The append-only trigger is off only inside this transaction, back on before it commits.
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    await client.query('ALTER TABLE security_events DISABLE TRIGGER security_events_append_only')
+    await client.query("UPDATE security_events SET occurred_at = occurred_at - interval '61 minutes' WHERE event = 'password_reset_requested'")
+    await client.query('ALTER TABLE security_events ENABLE TRIGGER security_events_append_only')
+    await client.query('COMMIT')
+  } finally {
+    await client.query('ROLLBACK').catch(() => {})
+    client.release()
+  }
+  await forgot('owner@shop.example')
+  assert.ok(await until(() => resetEmails().length === 4))
+})
+
+test('parallel reset requests for one Admin issue exactly 3 emails', async () => {
+  const replies = await Promise.all(Array.from({ length: 8 }, () => call('POST', '/api/v1/auth/forgot-password', { body: { email: 'owner@shop.example' } })))
+  assert.deepEqual(replies.map((response) => response.status), Array(8).fill(200))
+  await settled('password_reset_rate_limited', 5)
+  await settled('password_reset_requested', 8)
+  assert.ok(await until(() => resetEmails().length === 3))
+  await sleep(200)
+  assert.equal(resetEmails().length, 3)
+  assert.equal(await usableResets(), 1, 'only the newest link works')
+})
+
+test('the reset reply never waits for the lookup or the email, so its timing shows nothing', async () => {
+  let release, called = 0
+  const gate = new Promise((resolve) => { release = resolve })
+  const slow = createApp({ db: pool, config, logger: silent, emailTransport: { async send(message) { called += 1; await gate; sent.push(message); return { providerMessageId: 'fake' } } } })
+  const slowServer = await new Promise((resolve) => { const listening = slow.listen(0, '127.0.0.1', () => resolve(listening)) })
+  try {
+    const response = await fetch(`http://127.0.0.1:${slowServer.address().port}/api/v1/auth/forgot-password`, { method: 'POST', headers: { Origin: config.appOrigin, 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'owner@shop.example' }) })
+    assert.equal(response.status, 200, 'answered while the email is still unsent')
+    assert.ok(await until(() => called === 1), 'the email is then attempted')
+    assert.deepEqual(sent, [])
+    release()
+    assert.ok(await until(() => resetEmails().length === 1))
+  } finally {
+    release()
+    await new Promise((resolve) => slowServer.close(resolve))
+  }
+})
+
+test('sign-in and reset-request limits group IPv6 clients by /64, so rotating addresses inside one does not reset them', async () => {
+  const proxied = createApp({ db: pool, config: { ...config, trustProxy: 1 }, logger: silent, emailTransport: { async send() { return { providerMessageId: 'fake' } } } })
+  const proxiedServer = await new Promise((resolve) => { const listening = proxied.listen(0, '127.0.0.1', () => resolve(listening)) })
+  const post = (path, body, ip) => fetch(`http://127.0.0.1:${proxiedServer.address().port}/api/v1/auth/${path}`, { method: 'POST', headers: { Origin: config.appOrigin, 'Content-Type': 'application/json', 'X-Forwarded-For': ip }, body: JSON.stringify(body) })
+  try {
+    for (let index = 0; index < 10; index += 1) {
+      assert.equal((await post('login', { username: `guess${index}`, password: 'wrong password 1' }, `2001:db8:1:2::${index + 1}`)).status, 401)
+      assert.equal((await post('forgot-password', { email: `nobody${index}@shop.example` }, `2001:db8:1:2:ffff::${index + 1}`)).status, 200)
+    }
+    assert.equal((await post('login', { username: 'guess10', password: 'wrong password 1' }, '2001:db8:1:2:abcd:ef01:2345:6789')).status, 429)
+    assert.equal((await post('forgot-password', { email: 'nobody10@shop.example' }, '2001:db8:1:2:abcd:ef01:2345:6789')).status, 429)
+    assert.equal((await post('login', { username: 'guess11', password: 'wrong password 1' }, '2001:db8:1:3::1')).status, 401, 'the next /64 is separate')
+    assert.equal((await post('forgot-password', { email: 'nobody11@shop.example' }, '2001:db8:1:3::1')).status, 200)
+    await settled('password_reset_requested', 11)
+  } finally { await new Promise((resolve) => proxiedServer.close(resolve)) }
 })
 
 test('T-A15: changing the new-order email needs the current password; other Store Details changes do not', async () => {
@@ -357,6 +446,7 @@ test('T-F07: unsupported charsets and encodings are 415, malformed compression 4
     const json = JSON.stringify({ email: 'nobody@shop.example' })
     assert.equal((await post({ 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' }, await promisify(gzip)(json))).status, 200)
     assert.equal((await post({ 'Content-Type': 'application/json', 'Content-Encoding': 'br' }, await promisify(brotliCompress)(json))).status, 200)
+    await settled('password_reset_requested', 2)
     for (const [headers, status] of [
       [{ 'Content-Type': 'application/json; charset=latin1' }, 415],
       [{ 'Content-Type': 'application/json', 'Content-Encoding': 'zstd' }, 415],

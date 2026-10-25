@@ -25,6 +25,14 @@ let server
 let baseUrl
 let rateLimiter
 let sentEmails
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+async function until(check, timeout = 5_000) {
+  for (const end = Date.now() + timeout; Date.now() < end; await sleep(25)) if (await check()) return true
+  return false
+}
+// The forgot-password reply comes before the work; every request ends by recording password_reset_requested
+// (an issued link also sends its email afterwards).
+const resetRequests = async () => (await pool.query("SELECT count(*)::int AS n FROM security_events WHERE event = 'password_reset_requested'")).rows[0].n
 
 async function createTestAdmin({
   username = 'khadija',
@@ -251,10 +259,20 @@ test('missing, random, malformed, revoked, hard-expired, idle-expired, and disab
 test('near-boundary sessions remain valid but expired sessions cannot be refreshed', async () => {
   await createTestAdmin()
   let cookie = cookieFrom(await login()).header
-  await pool.query("UPDATE admin_sessions SET last_seen_at = now() - interval '11 hours 59 minutes'") // idle limit: 12 h (B2.1)
+  assert.ok((await pool.query("SELECT expires_at - created_at <= interval '6 hours 1 second' AS ok FROM admin_sessions")).rows[0].ok, 'stored expiry: 6 h')
+  await pool.query("UPDATE admin_sessions SET last_seen_at = now() - interval '59 minutes'") // idle limit: 1 h (owner decision 2026-10-25)
   assert.equal((await getWithCookie('/api/v1/auth/me', cookie)).status, 200)
-  await pool.query("UPDATE admin_sessions SET last_seen_at = now() - interval '12 hours 1 minute'")
-  assert.equal((await getWithCookie('/api/v1/auth/me', cookie)).status, 401, 'idle past 12 h')
+  await pool.query("UPDATE admin_sessions SET last_seen_at = now() - interval '61 minutes'")
+  assert.equal((await getWithCookie('/api/v1/auth/me', cookie)).status, 401, 'idle past 1 h')
+
+  // Absolute limit: 6 h from sign-in however active the session is, read from created_at, so a session issued under
+  // the old 7-day expiry (a future expires_at) ends at 6 h too.
+  cookie = cookieFrom(await login()).header
+  await pool.query("UPDATE admin_sessions SET created_at = now() - interval '5 hours 59 minutes', last_seen_at = now(), expires_at = now() + interval '6 days'")
+  assert.equal((await getWithCookie('/api/v1/auth/me', cookie)).status, 200)
+  await pool.query("UPDATE admin_sessions SET created_at = now() - interval '6 hours 1 minute', last_seen_at = now()")
+  assert.equal((await getWithCookie('/api/v1/auth/me', cookie)).status, 401, 'past 6 h, active and with a future stored expiry')
+  await assertAdminUnauthorized(cookie)
 
   cookie = cookieFrom(await login()).header
   await pool.query(
@@ -432,7 +450,7 @@ test('password reset request is enumeration-safe, stores only a hash, and sends 
   assert.equal(unknown.status, 200)
   assert.equal(known.status, 200)
   assert.deepEqual(await unknown.json(), await known.json())
-  assert.equal(sentEmails.length, 1)
+  assert.ok(await until(async () => await resetRequests() === 2 && sentEmails.length === 1))
   assert.equal(sentEmails[0].to, 'khadija@example.com')
   assert.match(sentEmails[0].subject, /Special Finds Admin password/i)
   assert.match(sentEmails[0].html, /expires in 30 minutes/i)
@@ -450,11 +468,13 @@ test('password reset tokens expire, are single-use, replace the password, and re
   const firstCookie = cookieFrom(await login()).header
   const secondCookie = cookieFrom(await login()).header
   await post('/auth/forgot-password', { email: 'khadija@example.com' })
+  assert.ok(await until(() => sentEmails.length === 1))
   let token = /token=([A-Za-z0-9_-]{43})/.exec(sentEmails.at(-1).text)?.[1]
   await pool.query("UPDATE admin_password_resets SET created_at=clock_timestamp()-interval '31 minutes',expires_at=clock_timestamp()-interval '1 minute'")
   assert.equal((await post('/auth/reset-password', { token, password: 'replacement passphrase 456' })).status, 400)
 
   await post('/auth/forgot-password', { email: 'khadija@example.com' })
+  assert.ok(await until(() => sentEmails.length === 2))
   token = /token=([A-Za-z0-9_-]{43})/.exec(sentEmails.at(-1).text)?.[1]
   const response = await post('/auth/reset-password', { token, password: 'replacement passphrase 456' })
   assert.equal(response.status, 200)

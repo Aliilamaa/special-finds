@@ -10,7 +10,8 @@ import {
   findValidSession,
   deleteSessionsForAdmin,
 } from '../repositories/adminSessionRepository.js'
-import { consumePasswordReset, deletePasswordReset, deletePasswordResetsForAdmin, findUsablePasswordReset, replacePasswordReset } from '../repositories/passwordResetRepository.js'
+import { consumePasswordReset, countRecentResetRequests, deletePasswordReset, deletePasswordResetsForAdmin, findUsablePasswordReset, replacePasswordReset } from '../repositories/passwordResetRepository.js'
+import { ADMIN_RESET_EMAILS_PER_HOUR } from '../../shared/limits.js'
 import { createLoginRateLimiter } from '../rate-limit/login.js'
 import { DUMMY_PASSWORD_HASH, hashPassword, verifyPassword } from '../security/password.js'
 import { createSessionToken, hashSessionToken } from '../security/session.js'
@@ -165,17 +166,26 @@ export function createAuthService(db, { emailTransport, appOrigin, logger = cons
      * Issues a reset link. Issuance takes the Admin row lock that every account change takes (updateAccount,
      * admin:create), then re-reads the email and enabled state under it: an email change that commits first wins, and
      * one that commits later deletes this link. The link goes only to the email it was issued for, after commit.
+     * The route replies before calling this, so its duration is never visible to the requester.
      */
     async requestPasswordReset(email, { req } = {}) {
       const candidate = await findAdminByEmail(db, email)
-      await securityEvents.record({ event: SECURITY_EVENTS.resetRequested, outcome: 'info', adminId: candidate?.is_enabled ? candidate.id : null, req })
-      if (!candidate?.is_enabled) return
+      if (!candidate?.is_enabled) return securityEvents.record({ event: SECURITY_EVENTS.resetRequested, outcome: 'info', req })
       const token = randomBytes(32).toString('base64url')
       const issued = await withTransaction(db, async (client) => {
         const admin = await findAdminByIdForUpdate(client, candidate.id)
+        // Recorded and counted under the Admin row lock, so parallel requests see each other: at most
+        // ADMIN_RESET_EMAILS_PER_HOUR links per Admin per hour, keyed on the account, not the typed address. Beyond it
+        // nothing is sent (the reply never differs).
+        await insertSecurityEvent(client, { event: SECURITY_EVENTS.resetRequested, outcome: 'info', adminId: admin?.id ?? null, req })
         if (!admin?.is_enabled || admin.email.toLowerCase() !== email) return null
+        if (await countRecentResetRequests(client, admin.id) > ADMIN_RESET_EMAILS_PER_HOUR) return { limited: true }
         return { reset: await replacePasswordReset(client, admin.id, hashResetToken(token), RESET_LIFETIME_MINUTES), to: admin.email }
       })
+      if (issued?.limited) {
+        await securityEvents.record({ event: SECURITY_EVENTS.resetRateLimited, outcome: 'refused', adminId: candidate.id, req })
+        return
+      }
       if (!issued || !emailTransport || !appOrigin) return
       const { reset, to } = issued
       const resetUrl = `${appOrigin}/admin/reset-password?token=${encodeURIComponent(token)}`

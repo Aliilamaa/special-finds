@@ -1,6 +1,6 @@
 import { createRemoteJWKSet, errors, jwtVerify } from 'jose'
 
-const ACCESS_HEADERS = ['cf-access-jwt-assertion', 'cf-access-client-id', 'cf-access-client-secret']
+export const ACCESS_HEADERS = ['cf-access-jwt-assertion', 'cf-access-client-id', 'cf-access-client-secret']
 const TEAM_DOMAIN = /^[a-z0-9-]+\.cloudflareaccess\.com$/
 // Faults in the token itself are a 403; anything else (the team keys unreachable or invalid) is a 503.
 const TOKEN_ERRORS = [

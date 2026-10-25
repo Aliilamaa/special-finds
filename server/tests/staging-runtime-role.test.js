@@ -158,8 +158,11 @@ test('the Admin and storefront run end to end as the real sf_runtime LOGIN role 
     await call('delete product', 'DELETE', `/admin/products/${shoe.id}`)
 
     // Password reset: token row, email, consumption, session revocation; then the new password works.
+    const sentBefore = sent.length
     await call('forgot', 'POST', '/auth/forgot-password', { email: 'owner@staging.example' })
-    const token = /token=([A-Za-z0-9_-]{43})/.exec(sent.at(-1).text)?.[1]
+    const resetEmail = () => sent.slice(sentBefore).find((message) => /token=/.test(message.text ?? ''))
+    assert.ok(await until(resetEmail), 'reset email sent (after the reply)')
+    const token = /token=([A-Za-z0-9_-]{43})/.exec(resetEmail().text)?.[1]
     assert.ok(token)
     await call('reset', 'POST', '/auth/reset-password', { token, password: 'replacement passphrase 456' })
     cookie = ''

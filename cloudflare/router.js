@@ -1,5 +1,5 @@
 import { CANONICAL_API_PATH, DEPLOY_ENVIRONMENTS, isApiPath } from '../shared/vocabulary.js'
-import { accessGate, refuse } from './access.js'
+import { ACCESS_HEADERS, accessGate, refuse } from './access.js'
 
 const API_PREFIX = '/api'
 const LOCAL_MEDIA_PREFIX = '/media'
@@ -14,6 +14,8 @@ function containerRequest(request) {
   // remove the client-supplied chain and rebuild it solely from Cloudflare's edge-owned header.
   headers.delete('forwarded')
   headers.delete('x-forwarded-for')
+  // Access credentials and assertions are the edge's business; the Container never sees them.
+  for (const name of ACCESS_HEADERS) headers.delete(name)
   if (cloudflareClientIp) headers.set('x-forwarded-for', cloudflareClientIp)
 
   return new Request(request, { headers })
@@ -84,8 +86,8 @@ const isAdminSurface = (pathname) => isPath(pathname, '/api/v1/admin') || isPath
 
 /**
  * The Worker entry. An unknown deployment serves nothing. A non-canonical API path is a 404 before anything else
- * (R29). Staging then passes its Access gate on every path; production on its Admin surface, which is also served
- * only on its own host (human identities only).
+ * (R29). Staging then passes its Access gate on every path. Production serves its Admin surface only on its own host,
+ * behind the app's own sign-in and session (owner decision 2026-10-25: no Cloudflare Access in front).
  */
 export async function routeDeployment(request, env, adapters, { keys } = {}) {
   if (!DEPLOY_ENVIRONMENTS.includes(env.DEPLOY_ENV)) return refuse(503)
@@ -97,10 +99,14 @@ export async function routeDeployment(request, env, adapters, { keys } = {}) {
   const { pathname } = url
   if (isApiPath(pathname) && !CANONICAL_API_PATH.test(pathname)) return notFound()
   const fenced = env.MAINTENANCE_MODE === 'on'
-  if (env.DEPLOY_ENV === 'staging' || (env.DEPLOY_ENV === 'production' && isAdminSurface(pathname))) {
+  if (env.DEPLOY_ENV === 'staging') {
     const gated = await accessGate(request, env, { keys })
     if (gated instanceof Response) return gated
     return routeRequest(gated, { ...adapters, fenced })
+  }
+  if (env.DEPLOY_ENV === 'production' && isAdminSurface(pathname)) {
+    if (!URL.canParse(env.APP_ORIGIN)) return refuse(503)
+    if (url.host !== new URL(env.APP_ORIGIN).host) return notFound()
   }
   return routeRequest(request, { ...adapters, fenced })
 }

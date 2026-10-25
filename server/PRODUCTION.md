@@ -178,7 +178,7 @@ Staging is a separate deployment with its own identity, database, bucket, email 
 
 **Database guard (`server/db/safety.js`).** Every new pooled connection, in every tool, checks that the server's database and session user are the ones `DATABASE_URL` names and reads the `deployment_environment` marker (migration 019). Staging and production require their own marker; any marker must equal `DEPLOY_ENV`; an unmarked database is refused by staging and production and accepted elsewhere. Only `npm run db:bootstrap` writes the marker.
 
-**Access gate (`cloudflare/access.js`).** Staging runs the Worker first on every path (`run_worker_first: true`). Before any routing, including WebSocket upgrades, the request must carry a Cloudflare Access JWT verified against the team keys: RS256, issuer `https://<ACCESS_TEAM_DOMAIN>`, audience `ACCESS_AUD`, `exp` required, `nbf` checked, 30 s clock tolerance. A human needs an email in the `ACCESS_ALLOWED_EMAILS` secret; a machine needs the service token whose client ID is the `ACCESS_SERVICE_CLIENT_ID` secret (accepted only on staging). Missing configuration answers 503, a foreign host 404 and any other failure 403; the Access headers are removed before forwarding and Admin APIs still need the app session. Production (WP2) applies the same check to the Admin surface only (`/admin*`, `/api/v1/admin*`, `/api/v1/auth*`, realtime included), on the apex host only, for human identities only (no service token); the storefront stays public. Both environments first answer 404 for any non-canonical API path (segments of lower-case letters, digits, `-` and `_` only: no dots, encoded characters or trailing slash). A deploy is refused while an environment's `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` is empty.
+**Access gate (`cloudflare/access.js`).** Staging runs the Worker first on every path (`run_worker_first: true`). Before any routing, including WebSocket upgrades, the request must carry a Cloudflare Access JWT verified against the team keys: RS256, issuer `https://<ACCESS_TEAM_DOMAIN>`, audience `ACCESS_AUD`, `exp` required, `nbf` checked, 30 s clock tolerance. A human needs an email in the `ACCESS_ALLOWED_EMAILS` secret; a machine needs the service token whose client ID is the `ACCESS_SERVICE_CLIENT_ID` secret (accepted only on staging). Missing configuration answers 503, a foreign host 404 and any other failure 403; Admin APIs still need the app session. Production has no Worker Access check (owner decision 2026-10-25, see Production Admin sign-in): its Admin surface (`/admin*`, `/api/v1/admin*`, `/api/v1/auth*`, realtime included) is served on the apex host only (404 elsewhere, 503 without a valid `APP_ORIGIN`) and protected by the app's own sign-in and session; the storefront stays public. In both environments the Access headers (`Cf-Access-Jwt-Assertion`, `Cf-Access-Client-Id`, `Cf-Access-Client-Secret`) are removed before anything reaches the Container, and any non-canonical API path is a 404 first (segments of lower-case letters, digits, `-` and `_` only: no dots, encoded characters or trailing slash). A staging deploy is refused while its `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` is empty.
 
 **Runtime role.** Staging's app connects as `sf_runtime`, whose rights must be exactly the matrix in `server/db/runtimePrivileges.js` (security sweep B3.2 plus the marker). Every migration that adds a table, view or sequence updates the matrix in the same change. Staging startup verifies the role's effective rights, attributes, memberships, ownership and default privileges, and refuses to start on any difference.
 
@@ -264,6 +264,26 @@ Rehearsed on 2026-10-23 with disposable resources and dummy credentials (see Rec
 - [ ] Only then attach apex/`www` routes and make the approved DNS changes.
 
 ## Runbooks
+
+### Production Admin sign-in (owner decision 2026-10-25)
+
+`https://specialfindslb.com/admin` opens the app's own sign-in: username and password, no Cloudflare PIN, MFA or Access screen. Staging keeps its whole-host Access gate.
+
+- **Sessions:** at most 6 h from sign-in, and 1 h without an authenticated request. Both are checked on every request from the session row, so a change of the limits, or a session issued under the earlier 7-day expiry, takes effect at once. An open Admin tab's socket closes (4401) at either limit and the page returns to sign-in with "Your session expired".
+- **Kept:** sign-in limited per client (IPv4 address or IPv6 /64) and per username, 10 per 15 minutes; one generic error for a wrong username or password, with equal timing; a new session token at every sign-in; `__Host-` cookie, `Secure`, `HttpOnly`, `SameSite=Strict`; exact-Origin checks; step-up for account and new-order email changes; Sign out of all devices; security events and the failed sign-in alert.
+- **Password reset:** the reply comes before any lookup, the same for every address. At most 3 reset emails per Admin per hour; beyond that, nothing is sent and the request is recorded (`password_reset_rate_limited`). Reset links expire after 30 minutes and work once.
+- Turnstile is deferred.
+
+**Cutover (controlled and reversible; each step needs the owner's authorization):**
+
+1. Record the live version: `npx wrangler deployments list` (the rollback target).
+2. Read back the production Access application "Special Finds admin" in the dashboard: its paths, its policies (expected: "Production Admin Owner" only), session duration and MFA settings. Stop if anything differs from the record in the security register.
+3. Deploy the Worker (`npx wrangler deploy`) while Access still enforces at the edge. Verify: health and readiness, storefront empty, checkout paused, every Admin path still challenged by Access, www redirect, canonical 404s.
+4. Add a temporary policy to the application: **Bypass**, Include **Everyone**, named "Temporary: public Admin sign-in (2026-10-25)". Access evaluates Bypass before Allow, so "Production Admin Owner" stays attached and unchanged for rollback. Bypassed requests are not in the Access logs: Admin sign-ins are then recorded only by the app's security events (the Overview's security card and alerts).
+5. In a private window: `/admin` shows the sign-in page directly; Admin and auth APIs without a session answer 401; the realtime upgrade without a session is 401; a forged Access header changes nothing. The owner signs in, checks Overview, Orders and the notification bell, then uses Sign out of all devices, which also ends any session from before the cutover.
+6. Leave the Access application, the "Production Admin Owner" policy, the production `ACCESS_*` settings in `wrangler.jsonc` and the `ACCESS_ALLOWED_EMAILS` secret in place. Retiring them, or making the Bypass permanent, is a separate review.
+
+**Rollback:** remove the Bypass policy from the application. Access enforces again at once (PIN and MFA) on every Admin path. If the Worker's own Access check is also needed, `npx wrangler rollback <version from step 1>`, which restores that version's code and secrets, then rerun the post-deploy checks (Access challenge on every Admin path, a forged assertion refused, `/ADMIN` refused).
 
 ### Recovery: backups, restore and rollback (security sweep WP7)
 
@@ -373,7 +393,7 @@ The Admin overview's Security card shows three signals against their thresholds 
 
 | Signal | Threshold | First steps |
 |---|---|---|
-| Failed sign-ins, password confirmations and reset attempts | 10 / h | Review events; if not yours: keep Access limited to your identity, reset the Admin password, Sign out of all devices |
+| Failed sign-ins, password confirmations and reset attempts | 10 / h | Review events; if not yours: reset the Admin password, Sign out of all devices; on production, remove the temporary Bypass policy so Access protects the Admin again (Production Admin sign-in → Rollback) |
 | Checkout attempts refused by a limit: every refusal by the attempt limits (counted in memory by the single instance, so a restart resets it) plus every per-contact cap refusal (stored events). The event log keeps one row per client per window | 20 / h | Cancel fake Pending Orders as spam; pause checkout if it continues |
 | Order email failed, expired, delayed over an hour, or held by the budget | 1 / h | Check the Orders' email status; review held emails (`email:list`) |
 

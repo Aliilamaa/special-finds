@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useLocation } from 'react-router-dom'
 import logoUrl from '../../assets/special-finds-logo-dark.png'
 import { ApiError } from '../../api/client.js'
 import { AdminAuthLoading, AdminAuthUnavailable } from '../../auth/AuthProvider.jsx'
@@ -19,7 +19,6 @@ function loginMessage(error) {
 function LoginPage() {
   const { status, notice, signIn } = useAuth()
   const location = useLocation()
-  const navigate = useNavigate()
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -38,7 +37,9 @@ function LoginPage() {
 
   if (status === 'checking') return <AdminAuthLoading />
   if (status === 'unavailable') return <AdminAuthUnavailable />
-  if (status === 'authenticated') return <Navigate to="/admin" replace />
+  // The one redirect after sign-in, so the page the Admin was on (kept when a session expires) wins: a second,
+  // programmatic navigation from submit would race this one, and React Router applies its updates as transitions.
+  if (status === 'authenticated') return <Navigate to={safeAdminDestination(location.state?.from)} replace />
 
   async function submit(event) {
     event.preventDefault()
@@ -50,7 +51,6 @@ function LoginPage() {
     setError('')
     try {
       await signIn({ username: data.get('username'), password: data.get('password') })
-      navigate(safeAdminDestination(location.state?.from), { replace: true })
     } catch (cause) {
       setError(loginMessage(cause))
     } finally {

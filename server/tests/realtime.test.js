@@ -421,7 +421,7 @@ test('cookie parsing fails closed on duplicates and lookalikes, never picks one 
 test('realtime checks never refresh a session, so an open tab still idle-expires', async () => {
   const beat = await startStack({ heartbeatMs: 40 })
   try {
-    await pool.query("UPDATE admin_sessions SET created_at=now()-interval '3 days',last_seen_at=now()-interval '6 hours' WHERE admin_id=$1", [adminId])
+    await pool.query("UPDATE admin_sessions SET created_at=now()-interval '3 hours',last_seen_at=now()-interval '30 minutes' WHERE admin_id=$1", [adminId])
     const before = await one('SELECT last_seen_at,expires_at FROM admin_sessions WHERE admin_id=$1', [adminId])
     const client = await connect({ url: beat.ws })
     assert.equal(client.status, 101)
@@ -432,8 +432,19 @@ test('realtime checks never refresh a session, so an open tab still idle-expires
     // Control: ordinary HTTP does refresh, so the assertion above can detect a refresh.
     await api('GET', '/admin/notifications', { base: beat.http })
     assert.notDeepEqual((await one('SELECT last_seen_at FROM admin_sessions WHERE admin_id=$1', [adminId])).last_seen_at, before.last_seen_at)
-    await pool.query("UPDATE admin_sessions SET last_seen_at=now()-interval '12 hours 1 minute' WHERE admin_id=$1", [adminId])
+    await pool.query("UPDATE admin_sessions SET last_seen_at=now()-interval '61 minutes' WHERE admin_id=$1", [adminId])
     assert.equal(await closeCode(client), 4401, 'idle expiry closes the socket on the next heartbeat')
+  } finally { await beat.close() }
+})
+
+test('an open socket closes when its session passes the 6 h absolute limit, however active it is', async () => {
+  const beat = await startStack({ heartbeatMs: 40 })
+  try {
+    const client = await connect({ url: beat.ws })
+    assert.equal(client.status, 101)
+    await pool.query("UPDATE admin_sessions SET created_at=now()-interval '6 hours 1 minute',last_seen_at=now(),expires_at=now()+interval '6 days' WHERE admin_id=$1", [adminId])
+    assert.equal(await closeCode(client), 4401)
+    assert.equal((await connect({ url: beat.ws })).status, 401, 'and a new upgrade is refused')
   } finally { await beat.close() }
 })
 

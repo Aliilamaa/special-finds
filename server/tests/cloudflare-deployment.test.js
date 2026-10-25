@@ -504,7 +504,8 @@ test('the restore fence: MAINTENANCE_MODE=on keeps every API request and upgrade
 
 // --- WP2: the production Admin surface (security sweep B1.3; T-L07, T-B08 at the Worker) ---
 
-const PRODUCTION = { DEPLOY_ENV: 'production', APP_ORIGIN: 'https://specialfindslb.com', ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD, ACCESS_ALLOWED_EMAILS: 'owner@example.com' }
+// Production's Admin relies on the app's sign-in, without Cloudflare Access in front (owner decision 2026-10-25).
+const PRODUCTION = { DEPLOY_ENV: 'production', APP_ORIGIN: 'https://specialfindslb.com' }
 async function production(path, { token, host = 'https://specialfindslb.com', env = PRODUCTION, headers = {} } = {}) {
   const adapter = adapters()
   const request = new Request(`${host}${path}`, { headers: { ...(token ? { 'Cf-Access-Jwt-Assertion': token } : {}), Cookie: 'sf_admin=session', ...headers } })
@@ -522,20 +523,20 @@ test('production: www redirects to the apex with its path and query, before anyt
   assert.notEqual(apex.response.status, 301)
 })
 
-test('production Admin and auth paths, realtime and the /admin app need a valid human Access token', async () => {
+test('production Admin surface reaches the app without an Access token (its session protects it), and Access headers never reach the Container', async () => {
   const human = await accessToken(HUMAN)
   for (const [path, headers] of ADMIN_SURFACE) {
-    const allowed = await production(path, { token: human, headers })
-    assert.ok(allowed.forwarded.length >= 1 && allowed.response.status !== 403, `${path} with a valid token`)
-    for (const request of allowed.forwarded) assert.equal(request.headers.has('cf-access-jwt-assertion'), false, path)
-    for (const [name, token] of [['none'], ['machine', await accessToken(MACHINE)], ['expired', await accessToken(HUMAN, { expires: now() - 120 })], ['unlisted', await accessToken({ ...HUMAN, email: 'intruder@example.com' })]]) {
-      const refused = await production(path, { token, headers })
-      assert.deepEqual([refused.response.status, refused.forwarded.length], [403, 0], `${path} with ${name}`)
+    for (const token of [undefined, human, 'forged.jwt.value']) {
+      const reached = await production(path, { token, headers: { ...headers, 'Cf-Access-Client-Id': 'x', 'Cf-Access-Client-Secret': 'y' } })
+      assert.ok(reached.forwarded.length >= 1 && reached.response.status !== 403, `${path} with ${token ? 'a token' : 'no token'}`)
+      for (const request of reached.forwarded.filter((r) => new URL(r.url).pathname.startsWith('/api/'))) {
+        for (const name of ['cf-access-jwt-assertion', 'cf-access-client-id', 'cf-access-client-secret']) assert.equal(request.headers.has(name), false, `${path}: ${name}`)
+      }
     }
   }
 })
 
-test('production serves its Admin surface only on its own host, and fails closed without Access settings', async () => {
+test('production serves its Admin surface only on its own host, needs no Access settings, and fails closed without its origin', async () => {
   const human = await accessToken(HUMAN)
   // www only redirects to the apex (above); any other host gets nothing.
   for (const [host, status] of [['https://www.specialfindslb.com', 301], ['https://special-finds.example.workers.dev', 404]]) {
@@ -544,15 +545,15 @@ test('production serves its Admin surface only on its own host, and fails closed
       assert.deepEqual([response.status, forwarded.length], [status, 0], `${host}${path}`)
     }
   }
-  for (const missing of ['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD', 'ACCESS_ALLOWED_EMAILS', 'APP_ORIGIN']) {
-    const env = { ...PRODUCTION, [missing]: '' }
-    const admin = await production('/api/v1/admin/orders', { token: human, env })
-    assert.deepEqual([admin.response.status, admin.forwarded.length], [503, 0], missing)
-    const shop = await production('/api/v1/storefront', { env })
-    assert.equal(shop.response.status, 207, `${missing}: the storefront stays up`)
+  // Without a usable origin the Admin surface fails closed; the storefront stays up.
+  for (const origin of ['', 'not a url']) {
+    const env = { ...PRODUCTION, APP_ORIGIN: origin }
+    const admin = await production('/api/v1/admin/orders', { env })
+    assert.deepEqual([admin.response.status, admin.forwarded.length], [503, 0], origin)
+    assert.equal((await production('/api/v1/storefront', { env })).response.status, 207, `${origin}: the storefront stays up`)
   }
-  // Production needs no service-token setting and accepts no service token.
-  assert.equal((await production('/api/v1/auth/me', { token: await accessToken(HUMAN), env: { ...PRODUCTION, ACCESS_SERVICE_CLIENT_ID: '' } })).response.status, 207)
+  // Leftover Access settings change nothing: no token is required or checked.
+  assert.equal((await production('/api/v1/auth/me', { env: { ...PRODUCTION, ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD, ACCESS_ALLOWED_EMAILS: 'owner@example.com' } })).response.status, 207)
 })
 
 test('T-B08 at the Worker: case, slash, empty-segment and version variants of API paths are a no-store 404 everywhere', async () => {
@@ -568,9 +569,9 @@ test('T-B08 at the Worker: case, slash, empty-segment and version variants of AP
       assert.equal(response.headers.get('cache-control'), 'no-store')
     }
   }
-  // Dot segments arrive resolved (URL parsing), so they reach the same gate as the canonical path.
+  // Dot segments arrive resolved (URL parsing), so they reach the same route as the canonical path.
   const resolved = await production('/api/v1/admin/%2e%2e/auth/login')
-  assert.deepEqual([resolved.response.status, resolved.forwarded.length], [403, 0])
+  assert.deepEqual([resolved.response.status, resolved.forwarded.map((r) => new URL(r.url).pathname)], [207, ['/api/v1/auth/login']])
 })
 
 // --- WP1: per-environment builds and the deploy-time artifact check (BUILD) ---
@@ -609,12 +610,14 @@ test('checkDist refuses an artifact built for the other environment, local origi
     const staging = await build('staging', renderHeaders(buildTarget('staging')), 'const fallback="https://staging.specialfindslb.com"')
     const local = await build('local', renderHeaders(buildTarget('production')), 'const fallback="http://localhost"')
     assert.deepEqual(await checkDist('production', { dist: production, deployment: false }), [])
-    // A deployment also needs the environment's Access settings: the committed production config has them (the
-    // 'Special Finds admin' application, 2026-10-25); a copy without them is refused.
+    // Production's Admin relies on the app's sign-in (2026-10-25): its deploys need no Access settings. Staging keeps
+    // Access on the whole host, so a staging configuration without them is refused.
     assert.deepEqual(await checkDist('production', { dist: production }), [])
     const configured = JSON.parse(await readFile(rootFile('wrangler.jsonc'), 'utf8'))
     Object.assign(configured.vars, { ACCESS_TEAM_DOMAIN: '', ACCESS_AUD: '' })
-    assert.deepEqual(await checkDist('production', { dist: production, config: configured }), ['production has no ACCESS_TEAM_DOMAIN or ACCESS_AUD in wrangler.jsonc'])
+    assert.deepEqual(await checkDist('production', { dist: production, config: configured }), [])
+    Object.assign(configured.env.staging.vars, { ACCESS_TEAM_DOMAIN: '', ACCESS_AUD: '' })
+    assert.deepEqual(await checkDist('staging', { dist: staging, config: configured }), ['staging has no ACCESS_TEAM_DOMAIN or ACCESS_AUD in wrangler.jsonc'])
     assert.deepEqual(await checkDist('staging', { dist: staging, deployment: false }), [])
     assert.deepEqual(await checkDist('staging', { dist: production, deployment: false }), [`${production}/_headers is not the staging headers`, `${path.join('assets', 'index.js')} contains https://specialfindslb.com`])
     assert.deepEqual(await checkDist('production', { dist: staging, deployment: false }), [`${staging}/_headers is not the production headers`, `${path.join('assets', 'index.js')} contains https://staging.specialfindslb.com`])

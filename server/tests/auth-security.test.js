@@ -27,7 +27,7 @@ test('production and development cookies keep their required security attributes
   setSessionCookie(set.response, production, 'token')
   assert.equal(
     set.headers.get('Set-Cookie'),
-    '__Host-sf_admin=token; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800; Secure',
+    '__Host-sf_admin=token; Path=/; HttpOnly; SameSite=Strict; Max-Age=21600; Secure', // 6 h, the session's absolute limit
   )
   assert.doesNotMatch(set.headers.get('Set-Cookie'), /Domain=/i)
 

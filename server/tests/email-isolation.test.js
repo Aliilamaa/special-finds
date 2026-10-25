@@ -80,6 +80,8 @@ test('EMAIL_DELIVERY=sink: Order emails are "sent" with sink: ids, nothing reach
     }
 
     assert.equal((await forgot(base, 'admin@shop.example')).status, 200)
+    // The reply comes first; the reset's simulated email follows.
+    assert.ok(await until(() => lines.filter(({ args }) => args[1]?.event === 'email_sink_simulated').length === 3), 'the reset email was simulated')
     assert.equal((await one('SELECT count(*)::int AS n FROM admin_password_resets')).n, 1, 'the reset row stays: the sink "delivered" it')
   } finally {
     await runtime.close()

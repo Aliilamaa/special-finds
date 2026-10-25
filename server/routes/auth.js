@@ -7,13 +7,13 @@ import { ROUTER_OPTIONS } from './options.js'
 
 const limited = (res, retryAfter, message) => res.set('Retry-After', String(retryAfter)).status(429).json({ error: { code: 'rate_limited', message } })
 
-export function createAuthRouter({ authService, cookie, rateLimiter, resetRateLimiter, resetGlobalRateLimiter, securityEvents }) {
+export function createAuthRouter({ authService, cookie, rateLimiter, resetRateLimiter, resetGlobalRateLimiter, securityEvents, logger = console }) {
   const router = Router(ROUTER_OPTIONS)
   // One event per limit window, not one per refused request.
   const reportLimit = (limiter, key, event, req) => limiter.reportable(key) && securityEvents.record({ event, outcome: 'refused', req })
 
   router.post('/login', async (req, res, next) => {
-    const ipKey = `ip:${req.ip ?? req.socket.remoteAddress ?? 'unknown'}`
+    const ipKey = `ip:${limitKey(req.ip ?? req.socket.remoteAddress)}`
     const username = validateUsername(req.body?.username)
     const usernameKey = username ? `account:${username}` : null
     try {
@@ -57,7 +57,7 @@ export function createAuthRouter({ authService, cookie, rateLimiter, resetRateLi
   })
 
   router.post('/forgot-password', async (req, res, next) => {
-    const ipKey = `reset-ip:${req.ip ?? req.socket.remoteAddress ?? 'unknown'}`
+    const ipKey = `reset-ip:${limitKey(req.ip ?? req.socket.remoteAddress)}`
     try {
       const retryAfter = rateLimiter.consume(ipKey)
       if (retryAfter) {
@@ -65,8 +65,11 @@ export function createAuthRouter({ authService, cookie, rateLimiter, resetRateLi
         return limited(res, retryAfter, 'Too many reset attempts. Try again later.')
       }
       const { email } = validatePasswordResetRequest(req.body)
-      await authService.requestPasswordReset(email, { req })
+      // Reply before any lookup or email, so the time taken never shows whether the address is an Admin's.
       res.json({ message: 'If this email matches the Admin account, a reset link has been sent.' })
+      authService.requestPasswordReset(email, { req }).catch((error) => {
+        logger.error({ requestId: req.id, code: 'password_reset_request_failed', errorClass: error?.constructor?.name ?? typeof error, errorCode: typeof error?.code === 'string' ? error.code.slice(0, 64) : undefined })
+      })
     } catch (error) {
       next(error)
     }
