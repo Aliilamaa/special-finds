@@ -72,8 +72,8 @@
     "RESEND_FROM_EMAIL": "orders@specialfindslb.com",
     "RESEND_FROM_NAME": "Special Finds",
     "MAINTENANCE_MODE": "off",
-    "ACCESS_TEAM_DOMAIN": "",
-    "ACCESS_AUD": ""
+    "ACCESS_TEAM_DOMAIN": "specialfindslb.cloudflareaccess.com",
+    "ACCESS_AUD": "f35b2a74e78d0020772e83f16fa6ae8ee24285b7b317a1e7e0027ddfa95b1a4a"
   },
   "env": {
     "staging": {

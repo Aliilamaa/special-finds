@@ -253,6 +253,8 @@ test('Wrangler config is non-secret, single-instance and SPA-safe, with the apex
   assert.equal(config.vars.NODE_ENV, 'production')
   assert.equal(config.vars.APP_ORIGIN, 'https://specialfindslb.com')
   assert.equal(config.vars.R2_BUCKET_NAME, 'special-finds-media-production', 'a new, empty bucket; the retained one keeps old QA uploads')
+  // The production Admin surface's Access application (path-based on the apex, 2026-10-25).
+  assert.deepEqual([config.vars.ACCESS_TEAM_DOMAIN, config.vars.ACCESS_AUD], ['specialfindslb.cloudflareaccess.com', 'f35b2a74e78d0020772e83f16fa6ae8ee24285b7b317a1e7e0027ddfa95b1a4a'])
   assert.equal(config.vars.TRUST_PROXY, '1')
   for (const name of ['DATABASE_URL', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'RESEND_API_KEY']) {
     assert.equal(name in config.vars, false, name)
@@ -607,11 +609,12 @@ test('checkDist refuses an artifact built for the other environment, local origi
     const staging = await build('staging', renderHeaders(buildTarget('staging')), 'const fallback="https://staging.specialfindslb.com"')
     const local = await build('local', renderHeaders(buildTarget('production')), 'const fallback="http://localhost"')
     assert.deepEqual(await checkDist('production', { dist: production, deployment: false }), [])
-    // A deployment also needs the environment's Access settings (empty in the committed config until WP2's owner setup).
-    assert.deepEqual(await checkDist('production', { dist: production }), ['production has no ACCESS_TEAM_DOMAIN or ACCESS_AUD in wrangler.jsonc'])
+    // A deployment also needs the environment's Access settings: the committed production config has them (the
+    // 'Special Finds admin' application, 2026-10-25); a copy without them is refused.
+    assert.deepEqual(await checkDist('production', { dist: production }), [])
     const configured = JSON.parse(await readFile(rootFile('wrangler.jsonc'), 'utf8'))
-    Object.assign(configured.vars, { ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD })
-    assert.deepEqual(await checkDist('production', { dist: production, config: configured }), [])
+    Object.assign(configured.vars, { ACCESS_TEAM_DOMAIN: '', ACCESS_AUD: '' })
+    assert.deepEqual(await checkDist('production', { dist: production, config: configured }), ['production has no ACCESS_TEAM_DOMAIN or ACCESS_AUD in wrangler.jsonc'])
     assert.deepEqual(await checkDist('staging', { dist: staging, deployment: false }), [])
     assert.deepEqual(await checkDist('staging', { dist: production, deployment: false }), [`${production}/_headers is not the staging headers`, `${path.join('assets', 'index.js')} contains https://specialfindslb.com`])
     assert.deepEqual(await checkDist('production', { dist: staging, deployment: false }), [`${staging}/_headers is not the production headers`, `${path.join('assets', 'index.js')} contains https://staging.specialfindslb.com`])
