@@ -1,6 +1,6 @@
 # Production operations
 
-Special Finds production is prepared for Cloudflare but has not been deployed. The staging Worker built before WP1 and its Container application were deleted on 2026-10-23 (see [Retiring a Container application](#retiring-a-container-application)); the WP1 staging configuration described under [Staging](#staging-wp1) is not deployed yet. The apex and `www` domains, DNS, production routes, production Worker, and production secrets remain intentionally untouched until the full audit and final security sweep are complete.
+Special Finds production has been live since 2026-10-25 02:34 UTC, with checkout paused: Worker `special-finds` on `specialfindslb.com` (`www` redirects to it) and one Container application, `a03006d8-560c-4767-a666-b97391b887e5`. The live release and its rollback are under [Release rollback](#release-rollback-the-worker-and-the-container-image-are-separate). Staging (WP1) has been live behind Cloudflare Access since 2026-10-24; the staging Worker built before WP1 and its Container application were deleted on 2026-10-23 (see [Retiring a Container application](#retiring-a-container-application)).
 
 ## Architecture
 
@@ -276,14 +276,46 @@ Rehearsed on 2026-10-23 with disposable resources and dummy credentials (see Rec
 
 **Cutover (controlled and reversible; each step needs the owner's authorization):**
 
-1. Record the live version: `npx wrangler deployments list` (the rollback target).
+1. Record the rollback pair, the live Worker version and the live image (Release rollback below).
 2. Read back the production Access application "Special Finds admin" in the dashboard: its paths, its policies (expected: "Production Admin Owner" only), session duration and MFA settings. Stop if anything differs from the record in the security register.
-3. Deploy the Worker (`npx wrangler deploy`) while Access still enforces at the edge. Verify: health and readiness, storefront empty, checkout paused, every Admin path still challenged by Access, www redirect, canonical 404s.
+3. Deploy (`npx wrangler deploy`) while Access still enforces at the edge. The release changes the image, so the one instance is replaced after the Worker goes live. Verify: `wrangler containers info` shows the new digest; health and readiness, storefront empty, checkout paused, every Admin path still challenged by Access, www redirect, canonical 404s, a `POST /graphql` answered 405, and the page's main script is the production bundle (about 466 KB, no `ComponentPreviewPage` chunk). Then record the release: `npm run recovery -- release-manifest --worker-version <id> --image <digest>`.
 4. Add a temporary policy to the application: **Bypass**, Include **Everyone**, named "Temporary: public Admin sign-in (2026-10-25)". Access evaluates Bypass before Allow, so "Production Admin Owner" stays attached and unchanged for rollback. Bypassed requests are not in the Access logs: Admin sign-ins are then recorded only by the app's security events (the Overview's security card and alerts).
 5. In a private window: `/admin` shows the sign-in page directly; Admin and auth APIs without a session answer 401; the realtime upgrade without a session is 401; a forged Access header changes nothing. The owner signs in, checks Overview, Orders and the notification bell, then uses Sign out of all devices, which also ends any session from before the cutover.
 6. Leave the Access application, the "Production Admin Owner" policy, the production `ACCESS_*` settings in `wrangler.jsonc` and the `ACCESS_ALLOWED_EMAILS` secret in place. Retiring them, or making the Bypass permanent, is a separate review.
 
-**Rollback:** remove the Bypass policy from the application. Access enforces again at once (PIN and MFA) on every Admin path. If the Worker's own Access check is also needed, `npx wrangler rollback <version from step 1>`, which restores that version's code and secrets, then rerun the post-deploy checks (Access challenge on every Admin path, a forged assertion refused, `/ADMIN` refused).
+**Rollback:** remove the Bypass policy from the application. Access enforces again at once (PIN and MFA) on every Admin path. If the Worker's own Access check is also needed, `npx wrangler rollback <version from step 1>`, which restores that version's code and secrets, then rerun the post-deploy checks (Access challenge on every Admin path, a forged assertion refused, `/ADMIN` refused). A Worker rollback leaves the new image running; restore the image too only if the Container itself fails (Release rollback below).
+
+### Release rollback: the Worker and the Container image are separate
+
+**Checked 2026-10-25** (read-only on Cloudflare, Cloudflare's documentation, the Wrangler 4.149 source and a local dry run; not yet rehearsed as a live rollback):
+
+- **`wrangler rollback` does not restore the image.** It brings back an earlier Worker version: code, static assets, variables and secrets. Cloudflare: "Resources connected to your Worker will not be changed during a rollback." The Container application is such a resource. Only `wrangler deploy` rolls out an image, and a deploy without an effective container change starts no rollout. The 2026-10-23 rehearsal agrees: a rollback could not even recreate a deleted application.
+- **Images stay in the registry until deleted** (`wrangler containers images list`). An image that is gone cannot be restored: never delete the previous release's image before the new release is accepted.
+- **A registry reference deploys as given.** With `containers[].image` set to a registry reference, Wrangler builds and pushes nothing. The application already stores the digest form (`…@sha256:…`), which Wrangler set itself, so pinning by digest works with the default scheduling policy. A dry run of step 2 below with the live digest accepted the reference and built no image.
+- **A deploy is not transactional.** The Worker version goes live first; the rollout then replaces the one instance: SIGTERM, the app drains for up to 10 s, a new instance starts. Until the rollout finishes, the new Worker can reach the old image. If the build, push or rollout fails, the new Worker stays live on the old image.
+
+**Release record.** Before each production deploy, and again after it, record the pair:
+
+```powershell
+npx wrangler deployments list                                        # the Worker version
+npx wrangler containers info a03006d8-560c-4767-a666-b97391b887e5    # configuration.image
+```
+
+Live on 2026-10-25:
+- Worker version `342d3410-849e-434a-a3d9-5459ff964f7b`, the only deployment so far.
+- Image `registry.cloudflare.com/c9d5adc4b36897de692b3cdc3192a540/special-finds-backendcontainer@sha256:794c03eb899be875eb26d18e353c4ad17e4b89072135a5cfef586de906fc30a7`. It was built and pushed by that deploy as tag `342d3410`, and the registry still resolves the tag to this digest (checked with a 5-minute pull-only credential).
+- No release manifest was recorded for it.
+
+**Roll back the Worker only** (seconds): `npx wrangler rollback <Worker version>`. Use it when the Worker misbehaves and the Container is healthy: the Container keeps running the new image.
+
+**Restore the previous image** (the new Container does not start, fails its health checks or misbehaves):
+
+1. Copy `wrangler.jsonc` to `wrangler.image-restore.jsonc` in the repository root; don't commit it. In the copy, change only the production `"image": "./Dockerfile"` (the first one; staging's is under `env`) to the recorded digest reference.
+2. `npx wrangler deploy --config wrangler.image-restore.jsonc`. The rollout puts the instance back on the old image, without building or pushing. This deploy also uploads this checkout's Worker as a new version.
+3. `npx wrangler rollback <recorded Worker version>`. The Worker is then exactly the earlier release (code, assets, secrets); the rollback leaves the restored image in place.
+4. Verify: `wrangler containers info` shows the recorded digest; `/api/v1/health/live` and `/api/v1/health` answer 200; the storefront loads; checkout is still paused. Delete the copy.
+
+Between the 2026-10-25 releases there is no migration, so either image runs against the current database. An older image brings back the older dependencies and session rules: roll forward with a fix as soon as possible, and sign out all devices after any rollback. If the registry image is lost, a rebuild from the earlier commit gets a new digest (`npm ci` and the build are not byte-reproducible); it is a fallback, not the same release.
 
 ### Recovery: backups, restore and rollback (security sweep WP7)
 
