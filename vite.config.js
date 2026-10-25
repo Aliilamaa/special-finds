@@ -12,6 +12,13 @@ function deploymentTarget() {
   return {
     name: 'deployment-target',
     apply: 'build',
+    // Every build is a production bundle. envDir: false keeps Vite from reading .env, but Wrangler loads .env into
+    // the environment of the build command it runs, and Vite takes that NODE_ENV=development over the mode: every
+    // Wrangler deploy until 2026-10-25 shipped a development bundle with the dev-only components preview. This hook
+    // runs before Vite reads NODE_ENV; check-dist refuses a development bundle.
+    config() {
+      process.env.NODE_ENV = 'production'
+    },
     configResolved(config) {
       target = buildTarget(config.mode)
     },

@@ -26,7 +26,10 @@ export async function checkDist(environment, { dist = 'dist', config = readWrang
   const own = Object.values(target)
   const foreign = [...BUILD_ENVIRONMENTS.filter((name) => name !== environment).flatMap((name) => Object.values(buildTarget(name, config))), 'http://localhost']
     .filter((origin) => !own.includes(origin))
-  for (const file of (await readdir(dist, { recursive: true })).filter((name) => /\.(html|js)$/.test(name))) {
+  const files = await readdir(dist, { recursive: true })
+  // Only a development build (import.meta.env.DEV) bundles the components preview.
+  if (files.some((name) => path.basename(name).startsWith('ComponentPreviewPage'))) problems.push(`${dist} is a development build`)
+  for (const file of files.filter((name) => /\.(html|js)$/.test(name))) {
     const text = await readFile(path.join(dist, file), 'utf8')
     for (const origin of foreign) if (text.includes(origin)) problems.push(`${file} contains ${origin}`)
   }

@@ -657,6 +657,10 @@ test('checkDist refuses an artifact built for the other environment, local origi
     assert.deepEqual(await checkDist('staging', { dist: production, deployment: false }), [`${production}/_headers is not the staging headers`, `${path.join('assets', 'index.js')} contains https://specialfindslb.com`])
     assert.deepEqual(await checkDist('production', { dist: staging, deployment: false }), [`${staging}/_headers is not the production headers`, `${path.join('assets', 'index.js')} contains https://staging.specialfindslb.com`])
     assert.deepEqual(await checkDist('production', { dist: local, deployment: false }), [`${path.join('assets', 'index.js')} contains http://localhost`])
+    // A development bundle (NODE_ENV=development while building) is refused, as every Wrangler deploy shipped one until 2026-10-25.
+    await writeFile(path.join(production, 'assets', 'ComponentPreviewPage-abc123.js'), 'export {}')
+    assert.deepEqual(await checkDist('production', { dist: production, deployment: false }), [`${production} is a development build`])
+    await rm(path.join(production, 'assets', 'ComponentPreviewPage-abc123.js'))
     // Staging is configured (WP1-B); a configuration still holding the .invalid placeholders is refused.
     assert.deepEqual(await checkDist('staging', { dist: staging }), [])
     const placeholder = structuredClone(configured)
