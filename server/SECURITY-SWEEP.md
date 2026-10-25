@@ -74,7 +74,7 @@ The deleted Worker `special-finds-staging` held these values. They remain valid 
 
 | Credential | Where to check consumers | Rotation | Status |
 |---|---|---|---|
-| Retained Neon project "Special finds": the `neondb_owner` connection string | Neon → project → Monitoring (active connections, recent activity, including around 2026-10-23 04:36 UTC); any saved connection string in the password manager, terminal profiles or tools | Neon → Roles → reset the password. The database itself stays as it is | Open |
+| Retained Neon project "Special finds" (now production): the `neondb_owner` connection string. **Done 2026-10-25:** reset twice, and only the new production operator file holds it | Neon → project → Monitoring (active connections, recent activity, including around 2026-10-23 04:36 UTC); any saved connection string in the password manager, terminal profiles or tools | Neon → Roles → reset the password. The database itself stays as it is | Open |
 | R2 API token used by the old staging Worker (access key ID, secret, account ID) | Cloudflare → R2 → Manage API tokens: identify the token, its scope (account-wide or `special-finds-media` only) and whether any local tool uses it | Revoke it. Staging gets its own token, scoped to `special-finds-media-staging`; production gets a new one at launch | Open |
 | Resend API key used by the old staging Worker | Resend → API Keys (last used) and Logs (any sends after 2026-10-21) | Revoke it. Production gets a new, sending-only key at launch | Open |
 
@@ -131,6 +131,27 @@ EMAIL-SINK, read back as `sf_runtime`: every sent row has a `sink:` provider id 
 - nothing imports `mock-storefront.js`: products, categories and brands come only from the API.
 
 550/550 tests |
+| Production database: the retained project reused (owner decision, 2026-10-25) | Provider-verified | **Target:** "Special finds" — project `wispy-glitter-52873473`, branch `production` (`br-lucky-bonus-bammoz3x`), endpoint `ep-bold-field-balnnwf0`, database `neondb`, Postgres 18.6, verified TLS. No consumers: no client sessions.
+
+**Backup:** branch `pre-launch-backup-2026-10-25` (no expiry). Its nine-value fingerprint (tables, rows, a per-table data hash, migration records and checksums, columns, functions, triggers) matched production. Rollback point T0 is 2026-10-25 01:13:10 UTC.
+
+**Rebuild:** the owner deleted and recreated `neondb`. The bootstrap's own baseline check found it empty. The standard production bootstrap (01:24:33 UTC) then gave:
+- 22 migrations, every checksum equal to the committed files;
+- the `production` marker;
+- **checkout paused**;
+- `sf_runtime` matching the privilege matrix, with its timeouts;
+- a clean integrity check;
+- rows only in `store_settings` (1, blank), `schema_migrations` (22) and `deployment_environment` (1).
+
+**Runtime password:**
+- Neon's console does not list SQL-created roles here, so a one-off script set it over the verified operator connection: 256-bit random, a bind parameter into a transaction-local setting, the file written first with `wx`.
+- The role snapshot was unchanged.
+- `production-runtime.env` holds one line for `sf_runtime`: direct host, `verify-full`, `channel_binding=require`.
+- The runtime login and `db:verify-runtime` both **PASS**; as `sf_runtime`, checkout is paused, with 0 admins, orders, products and emails |
+| Credential exposure during the production work (2026-10-25) | Remediated | A diagnostic command of mine printed about 14 characters of the newly reset production `neondb_owner` password (no host) into the session. It went no further than the chat and the local transcript.
+- The owner reset that password again.
+- The backup branch's copy was left untouched by owner decision: its endpoint host was never displayed.
+- Since then, credential files are read only through URL parsing, printing allowlisted fields (host, database, user, `sslmode`, booleans and lengths) |
 | Restore fence on staging (launch checklist, 2026-10-24) | Provider-verified | **Fence up** (`--var MAINTENANCE_MODE:on --var EMAIL_DELIVERY:disabled`):
 - liveness `maintenance: true` within 4 s;
 - readiness, storefront and Admin APIs 503 `maintenance`;

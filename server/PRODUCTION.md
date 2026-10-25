@@ -211,6 +211,12 @@ Then, in the Neon console, reset `sf_runtime`'s password (the project's branch â
 
 Both steps change only the password: attributes, memberships, settings and grants stay as the bootstrap made them (checked on staging, 2026-10-24).
 
+The Neon console may not list `sf_runtime` at all, because it was created by SQL; that was the case on production, 2026-10-25. In that case, set the permanent password over the verified operator connection with a plaintext `ALTER ROLE`, keeping it out of every statement text:
+1. Send the password as a bind parameter to `set_config('sf.runtime_password', $1, true)` inside a transaction.
+2. Apply it with `DO $$BEGIN EXECUTE format('ALTER ROLE sf_runtime PASSWORD %L', current_setting('sf.runtime_password')); END$$`.
+
+Write the runtime file before committing, and remove it if the change does not commit. Afterwards, compare a snapshot of the role and run `db:verify-runtime`.
+
 Later, `npm run db:migrate` in staging (same environment) refuses if `sf_runtime` is missing, applies migrations, then reconciles and verifies the grants in one transaction; a difference rolls back the grants and fails. `npm run db:verify-runtime`, run with the runtime URL, prints PASS or FAIL for identity, the matrix, refused role switches and refused writes.
 
 A bootstrap that fails leaves the database unmarked (refused by everything) and non-empty (refused by a second bootstrap): delete and recreate the empty Neon project. Never bootstrap, clone or copy the retained project.
