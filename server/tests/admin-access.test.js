@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { request as httpRequest } from 'node:http'
 import { promisify } from 'node:util'
-import { brotliCompress, gzip } from 'node:zlib'
+import { brotliCompress, gzip, zstdCompressSync } from 'node:zlib'
 import express from 'express'
 import { after, before, beforeEach, test } from 'node:test'
 import WebSocket from 'ws'
@@ -447,17 +447,20 @@ test('T-F07: unsupported charsets and encodings are 415, malformed compression 4
     assert.equal((await post({ 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' }, await promisify(gzip)(json))).status, 200)
     assert.equal((await post({ 'Content-Type': 'application/json', 'Content-Encoding': 'br' }, await promisify(brotliCompress)(json))).status, 200)
     await settled('password_reset_requested', 2)
-    for (const [headers, status] of [
+    for (const [headers, status, body] of [
       [{ 'Content-Type': 'application/json; charset=latin1' }, 415],
       [{ 'Content-Type': 'application/json', 'Content-Encoding': 'zstd' }, 415],
       [{ 'Content-Type': 'application/json', 'Content-Encoding': 'compress' }, 415],
+      [{ 'Content-Type': 'application/json', 'Content-Encoding': 'ZSTD' }, 415, zstdCompressSync(json)], // decodable, still refused
       [{ 'Content-Type': 'application/json', 'Content-Encoding': 'x-unknown' }, 415],
       [{ 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' }, 400],
     ]) {
-      const response = await post(headers, json)
+      const response = await post(headers, body ?? json)
       assert.equal(response.status, status, JSON.stringify(headers))
       assert.notEqual((await response.json()).error.code, 'internal_error')
     }
+    const upload = await call('POST', '/api/v1/admin/media', { cookie: await session(), headers: { 'Content-Type': 'image/png', 'Content-Encoding': 'zstd' }, raw: zstdCompressSync(Buffer.from('png')) })
+    assert.deepEqual([upload.status, (await upload.json()).error.code], [415, 'unsupported_media_type'], 'media uploads too')
     const bomb = await promisify(gzip)(JSON.stringify({ email: `${'a'.repeat(150_000)}@shop.example` }))
     assert.equal((await post({ 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' }, bomb)).status, 413, 'the limit applies to the expanded body')
     assert.deepEqual(logs, [], 'no error-level log for a client error')

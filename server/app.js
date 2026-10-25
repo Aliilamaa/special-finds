@@ -5,7 +5,7 @@ import { HttpError } from './utils/http-error.js'
 import { errorHandler, notFound } from './middleware/errors.js'
 import { createRequireAdmin } from './middleware/require-admin.js'
 import { requestId } from './middleware/request-id.js'
-import { jsonBody, securityHeaders } from './middleware/security.js'
+import { jsonBody, refuseZstd, securityHeaders } from './middleware/security.js'
 import { requireSameOrigin } from './middleware/origin.js'
 import { createLoginRateLimiter } from './rate-limit/login.js'
 import { createAdminRouter } from './routes/admin.js'
@@ -96,6 +96,7 @@ export function createApp({
     next(CANONICAL_API_PATH.test(pathname) ? undefined : new HttpError(404, 'not_found', 'No route exists for this path.'))
   })
   app.use(requireSameOrigin(config))
+  app.use(refuseZstd)
 
   // B6.4: security events, with threshold alerts to the Admin through the same email transport.
   const securityEvents = createSecurityEvents({ db, logger, alert: (signal) => authService.alertAdmins(signal) })
