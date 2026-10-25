@@ -1,6 +1,6 @@
 # Production operations
 
-Special Finds production has been live since 2026-10-25 02:34 UTC, with checkout paused: Worker `special-finds` on `specialfindslb.com` (`www` redirects to it) and one Container application, `a03006d8-560c-4767-a666-b97391b887e5`. The live release and its rollback are under [Release rollback](#release-rollback-the-worker-and-the-container-image-are-separate). Staging (WP1) has been live behind Cloudflare Access since 2026-10-24; the staging Worker built before WP1 and its Container application were deleted on 2026-10-23 (see [Retiring a Container application](#retiring-a-container-application)).
+Special Finds production has been live since 2026-10-25 02:34 UTC, with checkout paused: Worker `special-finds` on `specialfindslb.com` (`www` redirects to it) and one Container application, `a03006d8-560c-4767-a666-b97391b887e5`. Since 2026-10-25 15:05 UTC the Admin signs in with the app's own username and password, with no Cloudflare Access step (Production Admin sign-in). The live release and its rollback are under [Release rollback](#release-rollback-the-worker-and-the-container-image-are-separate). Staging (WP1) has been live behind Cloudflare Access since 2026-10-24; the staging Worker built before WP1 and its Container application were deleted on 2026-10-23 (see [Retiring a Container application](#retiring-a-container-application)).
 
 ## Architecture
 
@@ -283,7 +283,17 @@ Rehearsed on 2026-10-23 with disposable resources and dummy credentials (see Rec
 5. In a private window: `/admin` shows the sign-in page directly; Admin and auth APIs without a session answer 401; the realtime upgrade without a session is 401; a forged Access header changes nothing. The owner signs in, checks Overview, Orders and the notification bell, then uses Sign out of all devices, which also ends any session from before the cutover.
 6. Leave the Access application, the "Production Admin Owner" policy, the production `ACCESS_*` settings in `wrangler.jsonc` and the `ACCESS_ALLOWED_EMAILS` secret in place. Retiring them, or making the Bypass permanent, is a separate review.
 
-**Rollback:** remove the Bypass policy from the application. Access enforces again at once (PIN and MFA) on every Admin path. If the Worker's own Access check is also needed, `npx wrangler rollback <version from step 1>`, which restores that version's code and secrets, then rerun the post-deploy checks (Access challenge on every Admin path, a forged assertion refused, `/ADMIN` refused). A Worker rollback leaves the new image running; restore the image too only if the Container itself fails (Release rollback below).
+**Status: cutover done 2026-10-25.**
+- **Stage 1 (14:55 UTC):** release `4db1b7e` deployed while Access still enforced (Worker `dfa51e98`, image `sha256:1206b390…`). 21 of 21 post-deploy checks passed. Manifest: `release-manifest-production-dfa51e98.json`, kept with the deploy notes.
+- **Stage 2 (owner, before 15:05 UTC):** the temporary Bypass policy was added. `/admin` opens the app's sign-in with no Cloudflare PIN or MFA, and the owner signed in.
+- **Verification (15:00–15:11 UTC):**
+  - unauthenticated, 37 of 37: every Admin and auth API 401 without a session, forged Access headers and a made-up cookie refused, realtime refused (401, and 403 from a foreign Origin), storefront public and empty, checkout paused, www redirect, 405 for scanner POSTs, production bundle without the Security section, staging still behind its own Access application;
+  - `db:verify-runtime` PASS, and a read-only snapshot: production marker, checkout paused, no orders, products, categories, brands or emails, one Admin;
+  - signed in, 31 of 31: Overview without the Security section, cookie `__Host-sf_admin` with 6 h left and no Access cookie, Admin APIs 200, realtime socket open through navigation, no console errors at 1440–390 px, and after sign-out 401, the replayed cookie refused, the socket closed with 4401.
+- **Not shown on production:** a live new-order event (no orders may be placed; shown on staging with the same code) and the 1 h idle expiry in real time (enforced by the session query; covered by the tests).
+- **Sessions:** a new session is stored with a 6.00 h lifetime. No session from before the cutover remained.
+
+**Rollback:** remove the Bypass policy from the application **first**. Access enforces again at once (PIN and MFA) on every Admin path. Worker `342d3410` and earlier require an Access token on the Admin surface themselves, so rolling the Worker back while the Bypass is still in place would refuse every Admin request. If the Worker's own Access check is also needed, `npx wrangler rollback <version from step 1>`, which restores that version's code and secrets, then rerun the post-deploy checks (Access challenge on every Admin path, a forged assertion refused, `/ADMIN` refused). A Worker rollback leaves the new image running; restore the image too only if the Container itself fails (Release rollback below).
 
 ### Release rollback: the Worker and the Container image are separate
 
@@ -301,10 +311,16 @@ npx wrangler deployments list                                        # the Worke
 npx wrangler containers info a03006d8-560c-4767-a666-b97391b887e5    # configuration.image
 ```
 
-Live on 2026-10-25:
-- Worker version `342d3410-849e-434a-a3d9-5459ff964f7b`, the only deployment so far.
-- Image `registry.cloudflare.com/c9d5adc4b36897de692b3cdc3192a540/special-finds-backendcontainer@sha256:794c03eb899be875eb26d18e353c4ad17e4b89072135a5cfef586de906fc30a7`. It was built and pushed by that deploy as tag `342d3410`, and the registry still resolves the tag to this digest (checked with a 5-minute pull-only credential).
-- No release manifest was recorded for it.
+**Live since 2026-10-25 14:55 UTC:** release `4db1b7e`, the Container application at version 2.
+- Worker version `dfa51e98-b6c2-4643-abe6-4629019ac733`.
+- Image `registry.cloudflare.com/c9d5adc4b36897de692b3cdc3192a540/special-finds-backendcontainer@sha256:1206b390c6c8cddb1059e7cbad17a800ef5b0450d52692b30857f9e6e5b54da9`, the same digest staging verified.
+- Manifest `release-manifest-production-dfa51e98.json`. Its `uncommittedChanges: true` was only an untracked export folder, outside every build.
+
+**Previous release, the rollback target:**
+- Worker version `342d3410-849e-434a-a3d9-5459ff964f7b`.
+- Image `registry.cloudflare.com/c9d5adc4b36897de692b3cdc3192a540/special-finds-backendcontainer@sha256:794c03eb899be875eb26d18e353c4ad17e4b89072135a5cfef586de906fc30a7`, pushed as tag `342d3410`; the registry resolves the tag to this digest.
+- It has no release manifest.
+- It ships the development frontend bundle and body-parser 2.3.0, and requires Access in front of the Admin (Production Admin sign-in → Rollback).
 
 **Roll back the Worker only** (seconds): `npx wrangler rollback <Worker version>`. Use it when the Worker misbehaves and the Container is healthy: the Container keeps running the new image.
 

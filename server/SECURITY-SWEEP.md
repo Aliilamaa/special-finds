@@ -15,11 +15,11 @@ Baseline: WP1–WP7 reviewed and committed on `main` (`1a3b603`…`00c0377`, 202
 | Package | Code and local verification | Provider / owner side |
 |---|---|---|
 | WP1 Isolation | WP1-A locally verified (Docker bootstrap and runtime-role suites) | WP1-B decisions recorded 2026-10-23. Old staging Container application deleted (provider-verified). The rest waits on the owner's dashboard steps |
-| WP2 Admin access | Locally verified (API, Worker, G3 UI); production Admin login without Access (2026-10-25) locally verified | Production cutover (Worker deploy, then a temporary Access Bypass policy) awaits the owner's authorization |
+| WP2 Admin access | Locally verified (API, Worker, G3 UI); production Admin login without Access (2026-10-25) locally verified | Provider-verified 2026-10-25: release `4db1b7e` deployed (Worker `dfa51e98`), then the owner's temporary Access Bypass; `/admin` is the app's own sign-in. Access application and "Production Admin Owner" policy kept for rollback; retiring them or making the Bypass permanent is a separate review |
 | WP3 Checkout and email abuse | Locally verified (API, concurrency, G3 UI) | — |
 | WP4 Database roles and bounds | Locally verified (Docker) | TLS to Neon verified at WP1-B |
 | WP5 Edge (code side) | Locally verified (config and header tests) | Zone TLS, HSTS, r2.dev, DNS/email auth, MFA, tokens blocked (owner checklist) |
-| WP6 Minimum detection | Locally verified (signals, alerts, card) | Provider signals are manual (runbook) |
+| WP6 Minimum detection | Locally verified (signals, alerts); the Overview card removed by owner decision 2026-10-25 | Provider signals are manual (runbook) |
 | WP7 Recoverability | Locally verified (restore drill with the restore fence, quarantine, integrity, media) | D27 decided: Neon stays on Free (recovery inside Neon up to 6 h and 1 GB of changes; the 7-day target deferred). Still open: D28 backup storage and keys, the first real backup, a timed Neon restore, the fence on Cloudflare |
 
 WP7 and the sweep are **not complete** while the provider-side items above remain open. **WP8 (the full penetration test) is deferred** by the owner (2026-10-24): the objective is now a clean public launch through the launch checklist (PRODUCTION.md).
@@ -177,6 +177,48 @@ EMAIL-SINK, read back as `sf_runtime`: every sent row has a `sink:` provider id 
 Public by design: the storefront API, health and static assets. The `components` preview exists only in development builds. A case variant such as `/ADMIN` may bypass Access path matching, but the Worker refuses it without an Access token (403).
 
 **2026-10-25 owner decision:** the production Admin login no longer goes through Access (see the decisions table). The application and its "Production Admin Owner" policy stay configured for rollback until a separate review; the cutover adds a temporary Bypass policy (PRODUCTION.md) |
+| Production release `4db1b7e` (Stage 1, 2026-10-25 14:55 UTC; owner-authorized; pushed to `origin/main` first) | Provider-verified | **Before:** Worker `342d3410`, image `sha256:794c03eb…` (rollback pair).
+
+**Pre-deploy:**
+- 21 of 21: Access challenged every Admin path and the realtime upgrade with the production application's AUD `f35b2a74…`;
+- checkout paused, store empty.
+
+**Deploy:** `npx wrangler deploy` from the clean checkout. Worker `dfa51e98-b6c2-4643-abe6-4629019ac733`; image `sha256:1206b390…` (the digest staging verified); application `a03006d8` version 2, `vie06`.
+
+**Post-deploy, 21 of 21:**
+- Access still enforced;
+- health and database ok;
+- checkout paused;
+- www 301;
+- `POST /graphql` 405 (was 500);
+- production React bundle (466 KB, was 714 KB) without the preview page or the Security card.
+
+Manifest `release-manifest-production-dfa51e98.json`. Staging had run the same release first: Worker `b33aadb2`; 37 of 37 unauthenticated checks; realtime retest passed on `8e198aea` |
+| Production Admin sign-in without Access (Stage 2, owner, 2026-10-25 before 15:05 UTC) | Provider-verified | The owner added the temporary Bypass policy to "Special Finds admin" and signed in at `/admin` with no PIN or MFA.
+
+**Unauthenticated, 37 of 37:**
+- Admin and auth APIs 401 JSON, no-store;
+- forged Access headers and a made-up session cookie refused;
+- checkout resume refused (401);
+- sign-in without the site Origin 403;
+- realtime 401 (403 from a foreign Origin);
+- storefront public and empty, checkout paused;
+- every staging path and its realtime still challenged by the staging application (AUD `2a65585f…`).
+
+**Database:**
+- `db:verify-runtime` PASS;
+- read-only snapshot: production marker, checkout paused, 0 orders, products, categories, brands and emails, one Admin;
+- the owner's new session stored with a 6.00 h lifetime; no session from before the cutover.
+
+**Signed in (test window), 31 of 31:**
+- Overview without the Security section, the agreed cards, no request to `/api/v1/admin/security`;
+- `__Host-sf_admin` HttpOnly, Secure, Strict, 6 h; no Access cookie;
+- Admin APIs 200; realtime open through navigation; no console errors at 1440–390 px;
+- after sign-out 401, the replayed cookie refused, the socket closed with 4401.
+
+**Not shown live on production:** a new-order event (no orders allowed; shown on staging) and the 1 h idle expiry in real time (tests).
+
+**Monitoring:** Bypassed Admin traffic is not in the Access logs. Sign-ins are seen through the failed sign-in alert email and `security_events` (SQL) |
 | Credential exposure during the production work (2026-10-25) | Remediated | A diagnostic command of mine printed about 14 characters of the newly reset production `neondb_owner` password (no host) into the session. It went no further than the chat and the local transcript.
 - The owner reset that password again.
 - The backup branch's copy was left untouched by owner decision: its endpoint host was never displayed.
