@@ -148,6 +148,11 @@ EMAIL-SINK, read back as `sf_runtime`: every sent row has a `sink:` provider id 
 - The role snapshot was unchanged.
 - `production-runtime.env` holds one line for `sf_runtime`: direct host, `verify-full`, `channel_binding=require`.
 - The runtime login and `db:verify-runtime` both **PASS**; as `sf_runtime`, checkout is paused, with 0 admins, orders, products and emails |
+| Production R2 token (Object Read & Write, `special-finds-media-production` only; rolled by the owner 2026-10-25) | Provider-verified | Values only in the owner's `production-r2.env.txt`: 32- and 64-character hex, unquoted. Read-only probes (list and HEAD, nothing written):
+- `special-finds-media-production`: 200, 0 objects (empty);
+- `special-finds-media`: 403;
+- `special-finds-media-staging`: 403;
+- `special-finds-backups`: 403 |
 | Production owner Admin (2026-10-25) | Provider-verified | Created by the owner with `admin:create` (hidden password input, operator file, production guard): one enabled Admin `khadija12` ("Khadija Eldor", `conan991199@gmail.com`); no sessions or reset links. 21 of 25 tables empty; rows only in `admins` (1), `store_settings` (1), `schema_migrations` (22) and `deployment_environment` (1). Checkout paused; `db:verify-runtime` PASS. Staging unchanged |
 | Production Access application "Special Finds admin" (owner, 2026-10-25) | Configured by the owner; enforcement verified at deploy | **Configuration:**
 - apex `specialfindslb.com`, paths `admin`, `admin/*`, `api/v1/admin`, `api/v1/admin/*`, `api/v1/auth`, `api/v1/auth/*`;
