@@ -1,0 +1,121 @@
+# One backup run (reusable; called only by backup.yml). It sees exactly the secrets its caller passes, and each secret
+# reaches only the step that needs it. See server/PRODUCTION.md → Recovery → Automated daily backup.
+name: backup-run
+
+on:
+  workflow_call:
+    inputs:
+      environment: { type: string, required: true }       # production or staging (the database's marker)
+      mode: { type: string, required: true }              # backup, or verify only
+      copy-media: { type: boolean, required: true }
+      offsite-bucket: { type: string, required: true }
+      media-bucket: { type: string, required: false, default: '' }
+      app-origin: { type: string, required: true }
+      database-allowed-hosts: { type: string, required: false, default: '' }
+    secrets:
+      BACKUP_DATABASE_URL: { required: false }            # read-only sf_backup; not needed to verify
+      OFFSITE_R2_ACCESS_KEY_ID: { required: true }
+      OFFSITE_R2_SECRET_ACCESS_KEY: { required: true }
+      MEDIA_SOURCE_R2_ACCESS_KEY_ID: { required: false }
+      MEDIA_SOURCE_R2_SECRET_ACCESS_KEY: { required: false }
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      OFFSITE_ENVIRONMENT: ${{ inputs.environment }}
+      R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+      OFFSITE_R2_BUCKET: ${{ inputs.offsite-bucket }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --omit=dev --no-audit --no-fund
+
+      - name: PostgreSQL 18 client, age and the system roots for verify-full (pinned by hash)
+        if: inputs.mode == 'backup'
+        run: |
+          set -euo pipefail
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo '0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc' | sha256sum -c -
+          echo 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq -o Dir::Etc::sourcelist=sources.list.d/pgdg.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
+          sudo apt-get install -y -qq --no-install-recommends postgresql-client-18
+          curl -fsSL -o "$RUNNER_TEMP/age.tar.gz" https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-linux-amd64.tar.gz
+          echo "7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50  $RUNNER_TEMP/age.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/age.tar.gz" -C "$RUNNER_TEMP"
+          install -d -m 700 ~/.postgresql
+          cp /etc/ssl/certs/ca-certificates.crt ~/.postgresql/root.crt
+
+      - name: Back up (read-only role, verified TLS), encrypted to the age public key
+        if: inputs.mode == 'backup'
+        env:
+          NODE_ENV: production
+          DEPLOY_ENV: ${{ inputs.environment }}
+          APP_ORIGIN: ${{ inputs.app-origin }}
+          TRUST_PROXY: '1'
+          MEDIA_STORAGE: local
+          MEDIA_DIR: ${{ runner.temp }}/unused
+          EMAIL_DELIVERY: disabled
+          DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          DATABASE_ALLOWED_HOSTS: ${{ inputs.database-allowed-hosts }}
+          PG_BIN: /usr/lib/postgresql/18/bin
+          AGE: ${{ runner.temp }}/age/age
+          AGE_RECIPIENT: ${{ vars.AGE_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          for name in $(compgen -e | grep -E '^PG[A-Z]' || true); do unset "$name"; done
+          if [ -z "$DATABASE_ALLOWED_HOSTS" ]; then unset DATABASE_ALLOWED_HOSTS; fi
+          node server/scripts/recovery.js backup --out "$RUNNER_TEMP/backup" --recipient "$AGE_RECIPIENT"
+
+      - name: Copy off-site (archive, then manifest)
+        if: inputs.mode == 'backup'
+        env:
+          OFFSITE_R2_ACCESS_KEY_ID: ${{ secrets.OFFSITE_R2_ACCESS_KEY_ID }}
+          OFFSITE_R2_SECRET_ACCESS_KEY: ${{ secrets.OFFSITE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          node server/scripts/recovery.js offsite-upload --manifest "$(ls "$RUNNER_TEMP"/backup/*.manifest.json)"
+
+      - name: Copy new media off-site
+        if: inputs.mode == 'backup' && inputs.copy-media
+        env:
+          OFFSITE_R2_ACCESS_KEY_ID: ${{ secrets.OFFSITE_R2_ACCESS_KEY_ID }}
+          OFFSITE_R2_SECRET_ACCESS_KEY: ${{ secrets.OFFSITE_R2_SECRET_ACCESS_KEY }}
+          MEDIA_SOURCE_R2_BUCKET: ${{ inputs.media-bucket }}
+          MEDIA_SOURCE_R2_ACCESS_KEY_ID: ${{ secrets.MEDIA_SOURCE_R2_ACCESS_KEY_ID }}
+          MEDIA_SOURCE_R2_SECRET_ACCESS_KEY: ${{ secrets.MEDIA_SOURCE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          node server/scripts/recovery.js offsite-media --manifest "$(ls "$RUNNER_TEMP"/backup/*.manifest.json)"
+
+      - name: Check the newest backup and the bucket size
+        env:
+          OFFSITE_R2_ACCESS_KEY_ID: ${{ secrets.OFFSITE_R2_ACCESS_KEY_ID }}
+          OFFSITE_R2_SECRET_ACCESS_KEY: ${{ secrets.OFFSITE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          node server/scripts/recovery.js offsite-verify --max-age-hours 26 | tee "$RUNNER_TEMP/verify.json"
+
+      - name: Summary (usage against the free tiers)
+        if: always()
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          node -e '
+            const fs = require("fs"); let r = {}; try { r = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/verify.json", "utf8")) } catch {}
+            const mb = ((r.usage?.bytes ?? 0) / 1048576).toFixed(2)
+            const lines = [`### Backup ${process.env.OFFSITE_ENVIRONMENT} (${process.env.MODE})`,
+              `- Newest backup: ${r.latest?.createdAt ?? "none"} (${r.latest?.ageHours ?? "?"} h old)`,
+              `- Backup bucket: ${r.usage?.objects ?? "?"} objects, ${mb} MB of the 10 GB R2 free tier (alert at 8 GB)`,
+              `- Problems: ${(r.problems ?? ["the check did not run"]).join("; ") || "none"}`]
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n")'

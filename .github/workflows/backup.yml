@@ -1,20 +1,18 @@
-# Daily encrypted database backup to the locked R2 backup bucket (server/PRODUCTION.md → Recovery, D28).
+# Daily encrypted database backup to the locked R2 backup buckets (server/PRODUCTION.md → Recovery, D28).
 #
-# Free-tier budget (no paid runners, no artifacts, no extra storage):
-# - GitHub Free, private repository: 2,000 Linux minutes a month. A backup run takes about 2-3 minutes and the
-#   freshness check about 1, so roughly 120 minutes a month (6%). Every job stops after 10 minutes.
-# - Neon Free: one short read per night (the compute wakes for a few minutes, well under 1 CU-hour a month).
-# - R2: about 0.13 MB per backup (10 GB stored free); a handful of operations a day (millions free).
+# GitHub Free, private repository: no environments, so the secrets are repository secrets with a STAGING_ or
+# PRODUCTION_ prefix. Each job below passes only its own environment's secrets to backup-run.yml, which cannot see
+# any other secret; inside it each secret reaches only the step that needs it.
 #
-# Secrets live in the GitHub environments backup-production and backup-staging (deployment branches: main only).
-# The age PUBLIC key is a variable; the private key never comes here. Nothing here can delete or replace an object:
-# uploads are conditional and the bucket's retain-35-days lock refuses deletion.
+# Free-tier budget: a backup run takes about 2-3 minutes and a verify run about 1 (10-minute timeout), so a daily
+# backup plus a daily check is roughly 120 of the 2,000 private-repository minutes a month. No artifacts.
+#
+# NOT ACTIVE YET. Manual runs only, and production refuses to run until the owner sets the repository variable
+# PRODUCTION_BACKUPS_ENABLED to true after the staging dry run. The daily schedule is added in a separate, approved
+# change: on.schedule with '15 23 * * *' (backup) and '45 5 * * *' (independent freshness check).
 name: backup
 
 on:
-  schedule:
-    - cron: '15 23 * * *' # production backup, then the check (01:15 Beirut in winter, 02:15 in summer)
-    - cron: '45 5 * * *'  # independent freshness check: a skipped or failed night fails here and emails
   workflow_dispatch:
     inputs:
       environment:
@@ -35,88 +33,45 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  backup:
+  staging:
+    if: github.event_name == 'workflow_dispatch' && inputs.environment == 'staging'
+    uses: ./.github/workflows/backup-run.yml
+    with:
+      environment: staging
+      mode: ${{ inputs.mode }}
+      copy-media: false # staging images are synthetic; its token reaches only the staging backup bucket
+      offsite-bucket: ${{ vars.STAGING_OFFSITE_R2_BUCKET }}
+      app-origin: https://staging.specialfindslb.com
+      database-allowed-hosts: ${{ vars.STAGING_DATABASE_ALLOWED_HOSTS }}
+    secrets:
+      BACKUP_DATABASE_URL: ${{ secrets.STAGING_BACKUP_DATABASE_URL }}
+      OFFSITE_R2_ACCESS_KEY_ID: ${{ secrets.STAGING_OFFSITE_R2_ACCESS_KEY_ID }}
+      OFFSITE_R2_SECRET_ACCESS_KEY: ${{ secrets.STAGING_OFFSITE_R2_SECRET_ACCESS_KEY }}
+
+  production:
+    if: >-
+      (github.event_name == 'schedule' || inputs.environment == 'production')
+      && vars.PRODUCTION_BACKUPS_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/backup-run.yml
+    with:
+      environment: production
+      mode: ${{ github.event_name == 'schedule' && (github.event.schedule == '45 5 * * *' && 'verify' || 'backup') || inputs.mode }}
+      copy-media: true
+      offsite-bucket: ${{ vars.PRODUCTION_OFFSITE_R2_BUCKET }}
+      media-bucket: special-finds-media-production
+      app-origin: https://specialfindslb.com
+    secrets:
+      BACKUP_DATABASE_URL: ${{ secrets.PRODUCTION_BACKUP_DATABASE_URL }}
+      OFFSITE_R2_ACCESS_KEY_ID: ${{ secrets.PRODUCTION_OFFSITE_R2_ACCESS_KEY_ID }}
+      OFFSITE_R2_SECRET_ACCESS_KEY: ${{ secrets.PRODUCTION_OFFSITE_R2_SECRET_ACCESS_KEY }}
+      MEDIA_SOURCE_R2_ACCESS_KEY_ID: ${{ secrets.PRODUCTION_MEDIA_SOURCE_R2_ACCESS_KEY_ID }}
+      MEDIA_SOURCE_R2_SECRET_ACCESS_KEY: ${{ secrets.PRODUCTION_MEDIA_SOURCE_R2_SECRET_ACCESS_KEY }}
+
+  production-not-active:
+    if: inputs.environment == 'production' && (vars.PRODUCTION_BACKUPS_ENABLED != 'true' || github.ref != 'refs/heads/main')
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    environment: backup-${{ inputs.environment || 'production' }}
-    env:
-      OFFSITE_ENVIRONMENT: ${{ inputs.environment || 'production' }}
-      MODE: ${{ inputs.mode || (github.event.schedule == '45 5 * * *' && 'verify' || 'backup') }}
-      R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
-      OFFSITE_R2_BUCKET: ${{ vars.OFFSITE_R2_BUCKET }}
-      OFFSITE_R2_ACCESS_KEY_ID: ${{ secrets.OFFSITE_R2_ACCESS_KEY_ID }}
-      OFFSITE_R2_SECRET_ACCESS_KEY: ${{ secrets.OFFSITE_R2_SECRET_ACCESS_KEY }}
+    timeout-minutes: 1
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci --omit=dev --no-audit --no-fund
-
-      - name: PostgreSQL 18 client, age and the system roots for verify-full (pinned by hash)
-        if: env.MODE == 'backup'
-        run: |
-          set -euo pipefail
-          sudo install -d /usr/share/postgresql-common/pgdg
-          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
-          echo '0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc' | sha256sum -c -
-          echo 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
-          sudo apt-get update -qq -o Dir::Etc::sourcelist=sources.list.d/pgdg.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
-          sudo apt-get install -y -qq --no-install-recommends postgresql-client-18
-          curl -fsSL -o "$RUNNER_TEMP/age.tar.gz" https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-linux-amd64.tar.gz
-          echo "7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50  $RUNNER_TEMP/age.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/age.tar.gz" -C "$RUNNER_TEMP"
-          install -d -m 700 ~/.postgresql
-          cp /etc/ssl/certs/ca-certificates.crt ~/.postgresql/root.crt
-
-      - name: Back up (read-only role, verified TLS), encrypted to the age public key
-        if: env.MODE == 'backup'
-        env:
-          NODE_ENV: production
-          DEPLOY_ENV: ${{ env.OFFSITE_ENVIRONMENT }}
-          APP_ORIGIN: ${{ vars.APP_ORIGIN }}
-          TRUST_PROXY: '1'
-          MEDIA_STORAGE: local
-          MEDIA_DIR: ${{ runner.temp }}/unused
-          EMAIL_DELIVERY: disabled
-          DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
-          DATABASE_ALLOWED_HOSTS: ${{ vars.DATABASE_ALLOWED_HOSTS }}
-          PG_BIN: /usr/lib/postgresql/18/bin
-          AGE: ${{ runner.temp }}/age/age
-          AGE_RECIPIENT: ${{ vars.AGE_RECIPIENT }}
-        run: |
-          set -euo pipefail
-          for name in $(compgen -e | grep -E '^PG[A-Z]' || true); do unset "$name"; done
-          node server/scripts/recovery.js backup --out "$RUNNER_TEMP/backup" --recipient "$AGE_RECIPIENT"
-
-      - name: Copy off-site (archive, manifest, new media)
-        if: env.MODE == 'backup'
-        env:
-          MEDIA_SOURCE_R2_BUCKET: ${{ vars.MEDIA_SOURCE_R2_BUCKET }}
-          MEDIA_SOURCE_R2_ACCESS_KEY_ID: ${{ secrets.MEDIA_SOURCE_R2_ACCESS_KEY_ID }}
-          MEDIA_SOURCE_R2_SECRET_ACCESS_KEY: ${{ secrets.MEDIA_SOURCE_R2_SECRET_ACCESS_KEY }}
-        run: |
-          set -euo pipefail
-          manifest=$(ls "$RUNNER_TEMP"/backup/*.manifest.json)
-          node server/scripts/recovery.js offsite-upload --manifest "$manifest"
-          node server/scripts/recovery.js offsite-media --manifest "$manifest"
-
-      - name: Check the newest backup and the bucket size
-        run: |
-          set -euo pipefail
-          node server/scripts/recovery.js offsite-verify --max-age-hours 26 | tee "$RUNNER_TEMP/verify.json"
-
-      - name: Summary (usage against the free tiers)
-        if: always()
-        run: |
-          node -e '
-            const fs = require("fs"); let r = {}; try { r = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/verify.json", "utf8")) } catch {}
-            const mb = ((r.usage?.bytes ?? 0) / 1048576).toFixed(2)
-            const lines = [`### Backup ${process.env.OFFSITE_ENVIRONMENT} (${process.env.MODE})`,
-              `- Newest backup: ${r.latest?.createdAt ?? "none"} (${r.latest?.ageHours ?? "?"} h old)`,
-              `- Backup bucket: ${r.usage?.objects ?? "?"} objects, ${mb} MB of the 10 GB R2 free tier (alert at 8 GB)`,
-              `- Problems: ${(r.problems ?? ["the check did not run"]).join("; ") || "none"}`]
-            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n")'
+      - run: |
+          echo "::error::Production backups are not active: they need PRODUCTION_BACKUPS_ENABLED=true (after the staging dry run) and the main branch."
+          exit 1

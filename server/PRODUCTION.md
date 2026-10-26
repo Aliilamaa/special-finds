@@ -387,7 +387,9 @@ npm run recovery -- media-backup --manifest D:\special-finds-backups\db\<name>.m
 
 `backup` writes `<name>.dump.age` and `<name>.manifest.json` (no customer data: checksums, migration head, row counts, the media list). Copy both, and new media files, to the backup bucket (D28): its own bucket, a bucket lock rule (for example 35 days), and an Object Read & Write token scoped to that bucket only. R2 has no write-only token, so the lock, not the token, protects the copies; only an account admin can remove a lock rule.
 
-**Automated daily backup (GitHub Actions; approved 2026-10-27; not enabled until its credentials exist).** `.github/workflows/backup.yml` runs daily at 23:15 UTC on a GitHub-hosted runner, so the owner's machine can be off.
+**Automated daily backup (GitHub Actions; approved 2026-10-27).** The workflow `.github/workflows/backup.yml` calls `backup-run.yml` on a GitHub-hosted runner, so the owner's machine can be off.
+
+**Not active yet.** Only manual runs exist, and production refuses to run (a failing "not active" job) until the owner sets the repository variable `PRODUCTION_BACKUPS_ENABLED=true` after the staging dry run. The daily schedule (23:15 UTC backup, 05:45 UTC check) is added in a separate, approved change; the lines below describe it once active.
 - **Run:** `recovery backup` with the PostgreSQL 18 client and `age` (both pinned by hash), then `offsite-upload` and `offsite-media`, then `offsite-verify`.
 - **Freshness check:** a second schedule at 05:45 UTC runs only `offsite-verify`. It fails if the newest backup is over 26 h old or does not match its manifest, or if the backup bucket passes 8 GB (80% of R2's free 10 GB).
 - **Failure visibility:** a failed run emails the owner (GitHub notifications: Settings → Notifications → Actions, "Send notifications for failed workflows only").
@@ -413,12 +415,12 @@ npm run recovery -- media-backup --manifest D:\special-finds-backups\db\<name>.m
 2. **R2 tokens** (Cloudflare → R2 → Manage API tokens):
    - "GitHub backups": Object Read & Write, `special-finds-backups` only. It is separate from the laptop token, so either can be revoked alone.
    - "GitHub media read": Object Read only, `special-finds-media-production` only.
-3. **GitHub** → Settings → Environments → `backup-production` and `backup-staging`:
-   - deployment branches: `main` only;
-   - secrets: `BACKUP_DATABASE_URL`, `OFFSITE_R2_ACCESS_KEY_ID`, `OFFSITE_R2_SECRET_ACCESS_KEY`, `MEDIA_SOURCE_R2_ACCESS_KEY_ID`, `MEDIA_SOURCE_R2_SECRET_ACCESS_KEY`;
-   - variables: `R2_ACCOUNT_ID`, `OFFSITE_R2_BUCKET` (`special-finds-backups`), `MEDIA_SOURCE_R2_BUCKET`, `APP_ORIGIN`, `AGE_RECIPIENT` (the `age1…` public key), and, for staging, `DATABASE_ALLOWED_HOSTS`.
+3. **Staging bucket:** a separate `special-finds-backups-staging` (R2, same free tier) with its own Object Read & Write token, so no staging credential can reach a production backup. Its copies sit under `staging/`, and the upload refuses a manifest whose marker does not match the environment.
+4. **GitHub** → the repository → Settings → Secrets and variables → Actions. GitHub Free has no environments for private repositories, so these are repository secrets with a prefix:
+   - secrets: `STAGING_BACKUP_DATABASE_URL`, `STAGING_OFFSITE_R2_ACCESS_KEY_ID`, `STAGING_OFFSITE_R2_SECRET_ACCESS_KEY`, then for production `PRODUCTION_BACKUP_DATABASE_URL`, `PRODUCTION_OFFSITE_R2_ACCESS_KEY_ID`, `PRODUCTION_OFFSITE_R2_SECRET_ACCESS_KEY`, `PRODUCTION_MEDIA_SOURCE_R2_ACCESS_KEY_ID`, `PRODUCTION_MEDIA_SOURCE_R2_SECRET_ACCESS_KEY`;
+   - variables: `R2_ACCOUNT_ID`, `AGE_RECIPIENT` (the `age1…` public key), `STAGING_OFFSITE_R2_BUCKET`, `STAGING_DATABASE_ALLOWED_HOSTS`, `PRODUCTION_OFFSITE_R2_BUCKET` (`special-finds-backups`), and finally `PRODUCTION_BACKUPS_ENABLED`.
 
-   Staging copies go under `staging/`, and the upload refuses a manifest whose marker does not match the environment.
+   **Separation:** each job passes only its own environment's secrets to `backup-run.yml`, which cannot see the others; inside it each secret reaches only the step that needs it. **Trade-off of repository secrets:** any workflow on any branch of this repository could read them, so the repository must keep a single owner with write access, and no workflow runs on pull requests.
 
 *Cost safeguards (target: no charge):*
 - **GitHub Free:** 2,000 Linux minutes a month for private repositories, and the workflow uses about 120. Keep the Actions budget, or spending limit, at $0, or no payment method on the account, in GitHub's billing settings: then a run past the quota is refused, not billed. Check the Actions usage on the same page monthly. The workflow uploads no artifacts, and its npm cache is free.
