@@ -387,6 +387,44 @@ npm run recovery -- media-backup --manifest D:\special-finds-backups\db\<name>.m
 
 `backup` writes `<name>.dump.age` and `<name>.manifest.json` (no customer data: checksums, migration head, row counts, the media list). Copy both, and new media files, to the backup bucket (D28): its own bucket, a bucket lock rule (for example 35 days), and an Object Read & Write token scoped to that bucket only. R2 has no write-only token, so the lock, not the token, protects the copies; only an account admin can remove a lock rule.
 
+**Automated daily backup (GitHub Actions; approved 2026-10-27; not enabled until its credentials exist).** `.github/workflows/backup.yml` runs daily at 23:15 UTC on a GitHub-hosted runner, so the owner's machine can be off.
+- **Run:** `recovery backup` with the PostgreSQL 18 client and `age` (both pinned by hash), then `offsite-upload` and `offsite-media`, then `offsite-verify`.
+- **Freshness check:** a second schedule at 05:45 UTC runs only `offsite-verify`. It fails if the newest backup is over 26 h old or does not match its manifest, or if the backup bucket passes 8 GB (80% of R2's free 10 GB).
+- **Failure visibility:** a failed run emails the owner (GitHub notifications: Settings → Notifications → Actions, "Send notifications for failed workflows only").
+- **Not covered:** if GitHub stopped running schedules altogether, nothing would email. An independent heartbeat is a later, optional step.
+- **Manual run:** Actions → backup → Run workflow (environment, and backup or verify). Use this for the staging dry run before production.
+
+*Setup, owner only, values never in Git or chat:*
+1. **Read-only database role**, staging first, then production. As the operator, in psql or Neon's SQL Editor on the branch:
+   ```sql
+   CREATE ROLE sf_backup LOGIN NOINHERIT CONNECTION LIMIT 2;
+   ALTER ROLE sf_backup SET default_transaction_read_only = on;
+   GRANT CONNECT ON DATABASE neondb TO sf_backup;
+   GRANT USAGE ON SCHEMA public TO sf_backup;
+   GRANT SELECT ON ALL TABLES IN SCHEMA public TO sf_backup;
+   GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO sf_backup;
+   ALTER DEFAULT PRIVILEGES FOR ROLE neondb_owner IN SCHEMA public GRANT SELECT ON TABLES TO sf_backup;
+   ALTER DEFAULT PRIVILEGES FOR ROLE neondb_owner IN SCHEMA public GRANT SELECT ON SEQUENCES TO sf_backup;
+   ```
+   Then give it a password as for `sf_runtime` (The runtime password): the throwaway `DO` statement, then a console reset.
+   - Its URL: the direct host, `sslmode=verify-full`, `channel_binding=require`.
+   - It cannot write, change the schema or administer anything. `sf_runtime`'s startup check ignores other roles.
+   - Each new migration's tables are covered by the default privileges, since migrations run as `neondb_owner`.
+2. **R2 tokens** (Cloudflare → R2 → Manage API tokens):
+   - "GitHub backups": Object Read & Write, `special-finds-backups` only. It is separate from the laptop token, so either can be revoked alone.
+   - "GitHub media read": Object Read only, `special-finds-media-production` only.
+3. **GitHub** → Settings → Environments → `backup-production` and `backup-staging`:
+   - deployment branches: `main` only;
+   - secrets: `BACKUP_DATABASE_URL`, `OFFSITE_R2_ACCESS_KEY_ID`, `OFFSITE_R2_SECRET_ACCESS_KEY`, `MEDIA_SOURCE_R2_ACCESS_KEY_ID`, `MEDIA_SOURCE_R2_SECRET_ACCESS_KEY`;
+   - variables: `R2_ACCOUNT_ID`, `OFFSITE_R2_BUCKET` (`special-finds-backups`), `MEDIA_SOURCE_R2_BUCKET`, `APP_ORIGIN`, `AGE_RECIPIENT` (the `age1…` public key), and, for staging, `DATABASE_ALLOWED_HOSTS`.
+
+   Staging copies go under `staging/`, and the upload refuses a manifest whose marker does not match the environment.
+
+*Cost safeguards (target: no charge):*
+- **GitHub Free:** 2,000 Linux minutes a month for private repositories, and the workflow uses about 120. Keep the Actions budget, or spending limit, at $0, or no payment method on the account, in GitHub's billing settings: then a run past the quota is refused, not billed. Check the Actions usage on the same page monthly. The workflow uploads no artifacts, and its npm cache is free.
+- **Neon Free:** no payment method, so the plan has hard limits. A nightly read wakes the compute for a few minutes, well under 1 of the 100 CU-hours a month.
+- **R2:** about 0.13 MB a day against 10 GB free; operations are in the dozens against millions free. The daily check fails at 8 GB. The account is on Workers Paid, so R2 is billable past its free tier: enable Cloudflare → Notifications → Billing (usage-based billing) alerts. The 35-day lock keeps every object at least that long; no lifecycle rule is needed at this size.
+
 **Release manifest.** Before each deploy, `npm run recovery -- release-manifest --worker-version <id> --image <digest>` (the IDs from the deploy output). It records the commit, every migration by hash, and the `wrangler.jsonc`, lockfile and Dockerfile hashes. Keep it with the deploy notes: a rollback may only go to a release whose code supports the current migration head.
 
 **Every restore is fenced outside the database.** A restored database brings back its own past: checkout open, old Admin sessions valid, unsent email pending. A pause or a hold stored in the database is undone by the restore itself, so the fence is configuration. With `MAINTENANCE_MODE=on`:

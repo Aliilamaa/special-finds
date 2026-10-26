@@ -11,6 +11,7 @@ import { integrityProblems } from '../recovery/integrity.js'
 import {
   backupDatabase, backupMedia, databaseFacts, postRestore, readManifest, RecoveryError, releaseManifest, restoreDatabase, verifyMedia,
 } from '../recovery/recovery.js'
+import { copyMedia, createOffsiteClient, uploadBackup, verifyLatest } from '../recovery/offsite.js'
 import { createLocalMediaStorage } from '../storage/localMediaStorage.js'
 
 /**
@@ -25,6 +26,12 @@ import { createLocalMediaStorage } from '../storage/localMediaStorage.js'
  *   media-backup --manifest M --to DIR                      copy missing media objects; never deletes
  *   media-verify --manifest M [--from DIR]                  every manifest object present with its size
  *   release-manifest [--worker-version ID] [--image DIGEST] what this checkout would ship
+ * Off-site, in the locked R2 backup bucket (no database connection; OFFSITE_ENVIRONMENT, R2_ACCOUNT_ID and
+ * OFFSITE_R2_ACCESS_KEY_ID / _SECRET_ACCESS_KEY / _BUCKET; media also MEDIA_SOURCE_R2_ACCESS_KEY_ID / _SECRET_ACCESS_KEY
+ * / _BUCKET, a read-only token):
+ *   offsite-upload --manifest M                             archive, then manifest; never replaces an object
+ *   offsite-media --manifest M                              copy media objects missing off-site
+ *   offsite-verify [--max-age-hours 26]                     newest backup fresh and intact; bucket under 80% of free
  */
 function option(argv, name, { many = false, required = true } = {}) {
   const values = argv.flatMap((value, index) => (value === `--${name}` ? [argv[index + 1]] : []))
@@ -41,6 +48,36 @@ async function prompt(question) {
 const tools = () => ({ pgBin: process.env.PG_BIN?.trim() ?? '', ageCommand: [process.env.AGE?.trim() || 'age'] })
 const print = (value) => stdout.write(`${JSON.stringify(value, null, 2)}\n`)
 
+function required(name) {
+  const value = process.env[name]?.trim()
+  if (!value) throw new ConfigError(`${name} is required.`)
+  return value
+}
+
+async function offsite(command, argv) {
+  const environment = required('OFFSITE_ENVIRONMENT')
+  const accountId = required('R2_ACCOUNT_ID')
+  const bucket = required('OFFSITE_R2_BUCKET')
+  const client = createOffsiteClient({ accountId, accessKeyId: required('OFFSITE_R2_ACCESS_KEY_ID'), secretAccessKey: required('OFFSITE_R2_SECRET_ACCESS_KEY') })
+  if (command === 'offsite-upload') return print(await uploadBackup({ client, bucket, environment, manifestFile: path.resolve(option(argv, 'manifest')) }))
+  if (command === 'offsite-media') {
+    const { media } = await readManifest(option(argv, 'manifest'))
+    const source = media.length ? createOffsiteClient({ accountId, accessKeyId: required('MEDIA_SOURCE_R2_ACCESS_KEY_ID'), secretAccessKey: required('MEDIA_SOURCE_R2_SECRET_ACCESS_KEY') }) : null
+    const report = await copyMedia({ source, sourceBucket: media.length ? required('MEDIA_SOURCE_R2_BUCKET') : null, client, bucket, environment, media })
+    print(report)
+    if (report.unavailable.length) process.exitCode = 1
+    return undefined
+  }
+  if (command === 'offsite-verify') {
+    const maxAgeHours = Number(option(argv, 'max-age-hours', { required: false }) ?? 26)
+    const report = await verifyLatest({ client, bucket, environment, maxAgeHours })
+    print(report)
+    if (report.problems.length) process.exitCode = 1
+    return undefined
+  }
+  throw new ConfigError('Use offsite-upload, offsite-media or offsite-verify.')
+}
+
 async function withPool(config, callback, options) {
   if (BOOTSTRAPPED.has(config.deployEnv)) assertDirectHost(config.databaseUrl)
   const pool = createPool({ ...config, pgPoolMax: 1 }, console, options)
@@ -52,6 +89,7 @@ export async function main(argv = process.argv.slice(2)) {
   if (command === 'release-manifest') {
     return print(await releaseManifest({ workerVersion: option(argv, 'worker-version', { required: false }), image: option(argv, 'image', { required: false }) }))
   }
+  if (command?.startsWith('offsite-')) return offsite(command, argv)
   const config = getConfig()
   switch (command) {
     case 'backup': {
@@ -107,7 +145,7 @@ export async function main(argv = process.argv.slice(2)) {
       return undefined
     }
     default:
-      throw new ConfigError('Use one of: backup, restore, post-restore, integrity, facts, media-backup, media-verify, release-manifest.')
+      throw new ConfigError('Use one of: backup, restore, post-restore, integrity, facts, media-backup, media-verify, release-manifest, offsite-upload, offsite-media, offsite-verify.')
   }
 }
 
