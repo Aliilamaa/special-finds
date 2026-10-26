@@ -250,7 +250,7 @@ Rehearsed on 2026-10-23 with disposable resources and dummy credentials (see Rec
 - [x] Verify the Worker-to-Container forwarding topology in staging and commit numeric `TRUST_PROXY=1`.
 - [ ] Neon on Free (owner decision 2026-10-23): history window confirmed at its Free maximum (6 h, 1 GB of changes), the 7-day target deferred; Usage page checked weekly; TLS connection string.
 - [x] Restore fence rehearsed on staging (`MAINTENANCE_MODE`), 2026-10-24: fenced in 4 s, every API path and realtime 503, static pages 200; open again 15 s after the fence came down.
-- [ ] Backups (D28): age identity created offline with a second copy; backup bucket with a lock rule and a bucket-scoped token; first `recovery backup` + `media-backup` run and copied; a restore into a new Neon database timed and recorded (the local drill passed 2026-10-22).
+- [ ] Backups (D28): done on 2026-10-25 except the daily schedule (see Recovery → Production backup and restore drill). Done: the key, the locked bucket with its bucket-scoped token, the first backup copied, and a timed restore into a new Neon database. Original requirement: age identity created offline with a second copy; backup bucket with a lock rule and a bucket-scoped token; first `recovery backup` + `media-backup` run and copied; a restore into a new Neon database timed and recorded (the local drill passed 2026-10-22).
 - [ ] Run migrations separately and confirm the rerun applies zero.
 - [ ] Install all five runtime-only secrets through Cloudflare secret management.
 - [ ] Confirm the R2 custom domain and immutable object responses.
@@ -311,12 +311,18 @@ npx wrangler deployments list                                        # the Worke
 npx wrangler containers info a03006d8-560c-4767-a666-b97391b887e5    # configuration.image
 ```
 
-**Live since 2026-10-25 14:55 UTC:** release `4db1b7e`, the Container application at version 2.
-- Worker version `dfa51e98-b6c2-4643-abe6-4629019ac733`.
-- Image `registry.cloudflare.com/c9d5adc4b36897de692b3cdc3192a540/special-finds-backendcontainer@sha256:1206b390c6c8cddb1059e7cbad17a800ef5b0450d52692b30857f9e6e5b54da9`, the same digest staging verified.
-- Manifest `release-manifest-production-dfa51e98.json`. Its `uncommittedChanges: true` was only an untracked export folder, outside every build.
+**Live since 2026-10-27:** release `e753b40` (the favicon), the Container application at version 3.
+- Worker version `38d2257c-9487-45a2-b159-6103d98b968d`.
+- Image `registry.cloudflare.com/c9d5adc4b36897de692b3cdc3192a540/special-finds-backendcontainer@sha256:62e355a1f224b4bfb97dfcdf135dd2447021367b81f85494c71934968618344f`. The server code is the same as `4db1b7e`; the digest changed because `server/SECURITY-SWEEP.md` is copied into the image.
+- Manifest `release-manifest-production-38d2257c.json`.
+- After the deploy: 37 of 37 public checks passed, and on `/` and `/admin/login` the four icons loaded byte-identical to the committed files.
 
-**Previous release, the rollback target:**
+**Previous release, the first rollback target:** `4db1b7e`, live 2026-10-25 14:55 UTC to 2026-10-27, without the favicon.
+- Worker version `dfa51e98-b6c2-4643-abe6-4629019ac733`.
+- Image `registry.cloudflare.com/c9d5adc4b36897de692b3cdc3192a540/special-finds-backendcontainer@sha256:1206b390c6c8cddb1059e7cbad17a800ef5b0450d52692b30857f9e6e5b54da9`.
+- Manifest `release-manifest-production-dfa51e98.json`. Its `uncommittedChanges: true` (in both manifests) is only an untracked export folder, outside every build.
+
+**Earlier release, never without removing the Bypass first:**
 - Worker version `342d3410-849e-434a-a3d9-5459ff964f7b`.
 - Image `registry.cloudflare.com/c9d5adc4b36897de692b3cdc3192a540/special-finds-backendcontainer@sha256:794c03eb899be875eb26d18e353c4ad17e4b89072135a5cfef586de906fc30a7`, pushed as tag `342d3410`; the registry resolves the tag to this digest.
 - It has no release manifest.
@@ -346,7 +352,26 @@ Between the 2026-10-25 releases there is no migration, so either image runs agai
 | RTO | 1 h (history restore) / 4 h (archive restore) | 8 h | 4 h |
 | Verification | Every run: `pg_restore --list`, SHA-256 of dump and archive, row counts in the manifest. Monthly: `npm run drill:restore` locally; quarterly: a restore into a new Neon database | `recovery media-verify` against the copy | Quarterly review |
 
-**Demonstrated so far: local only** (`npm run drill:restore`, disposable Docker PostgreSQL 18.4, age 1.2.1, 2026-10-23). For a small fixture the recovery work took about 3 s (restore 2.0 s, migrate 0.1 s, post-restore 0.04 s, smoke 0.9 s). Every check passed: the archive is ciphertext, row counts match, the marker is restored, no migration is pending, the quarantine applied, integrity is clean, media verified, checkout refused, Admin sign-in works, no email sent. Tampered archives, the wrong key and non-empty targets were refused with nothing restored. **Not yet demonstrated:** any restore on Neon (history or archive), a real backup on the owner's machine, the R2 media copy, and the fence below on Cloudflare. Record real timings at the first quarterly restore.
+**Demonstrated so far: local only** (`npm run drill:restore`, disposable Docker PostgreSQL 18.4, age 1.2.1, 2026-10-23). For a small fixture the recovery work took about 3 s (restore 2.0 s, migrate 0.1 s, post-restore 0.04 s, smoke 0.9 s). Every check passed: the archive is ciphertext, row counts match, the marker is restored, no migration is pending, the quarantine applied, integrity is clean, media verified, checkout refused, Admin sign-in works, no email sent. Tampered archives, the wrong key and non-empty targets were refused with nothing restored. **Not yet demonstrated:** a Neon history restore, and the fence below on production (rehearsed on staging 2026-10-24).
+
+**Production backup and restore drill, 2026-10-25: passed.**
+- **Backup:** `special-finds-2026-10-25T15-39-22-278Z.dump.age` (126,183 bytes) and its manifest. `pg_dump` 18.6 over `verify-full`, encrypted to the existing age key. Contents: 25 tables, 30 rows, 22 migrations. The production media bucket was empty, so there was nothing to copy.
+- **Verified locally:** the archive and dump SHA-256 match the manifest; there is no plaintext inside; it decrypts with the stored key (in memory); `pg_restore --list` shows 266 entries.
+- **Copied** to `special-finds-backups/db/`, with an upload that refuses to replace an object and SHA-256 checked by R2. Sizes and hashes were read back.
+- **Lock:** `retain-35-days` refused a rewrite of the uploaded manifest and the deletion or overwrite of a sentinel object (409 `ObjectLockedByBucketPolicy`). The sentinel `lock-check/sentinel-2026-10-25T15-51-42-887Z.txt` stays in the bucket for 35 days.
+- **Restore:** from the R2 copy into a new empty database `restore_drill` on a temporary branch of `production` (`restore-drill-2026-10-25`). The restore checked the archive and dump hashes and all 25 row counts. Then:
+  - `db:migrate` applied 0 and re-granted `sf_runtime` (1.9 s);
+  - `post-restore` deleted 1 session, held 0 emails, kept checkout paused, and found no integrity problems (2.6 s);
+  - `facts` showed 22 migrations and the `production` marker, with the counts equal to the manifest except sessions 0 and events +1.
+
+  Each step ran through a guard that refused any database other than the drill target. Our steps took about 10 s, well inside the 4 h archive RTO. Production, staging and the pre-launch backup branch were not touched.
+- **Cleanup:** the owner deleted the branch and its credentials file.
+
+**Prerequisites found in the drill:**
+- `pg_dump` and `pg_restore` verify Neon's certificate against libpq's default root file. On Windows that is `%APPDATA%\postgresql\root.crt`; it holds ISRG Root X1. The tools refuse inherited `PG*` settings such as `PGSSLROOTCERT`.
+- `AGE` must name the age executable when it is not on `PATH`; it accepts one executable, without arguments.
+- Clear any `DATABASE_URL` in the shell first: `node --env-file` does not replace a variable that is already set.
+- `restore` asks you to retype the target, so it needs an interactive terminal.
 
 **Keys (age).** Archives are encrypted with [`age`](https://age-encryption.org) to public recipients, so the backup machine never holds a key that can read them. Create the identity once, offline: `age-keygen -o special-finds-backup.key`. Keep the key file in the password manager and a second, offline copy (a USB key in a safe place); put only its `age1…` public key on the backup machine. Losing every copy of the identity makes every archive unreadable: the monthly drill should decrypt with the stored copy, not a fresh one.
 
