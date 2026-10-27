@@ -5,7 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand } from '@aws-sdk/client-s3'
-import { copyMedia, offsitePrefix, uploadBackup, verifyLatest } from '../recovery/offsite.js'
+import { spawnSync } from 'node:child_process'
+import { copyMedia, describeR2Error, offsitePrefix, offsiteSetting, uploadBackup, verifyLatest } from '../recovery/offsite.js'
 
 // D28 off-site copies: an in-memory R2 that enforces what the code relies on (If-None-Match, the SHA-256 check,
 // read-back, paginated listing). `corrupt` makes the next stored copy differ; `failGet` simulates an unreadable key.
@@ -131,4 +132,48 @@ test('verify: the newest backup must be fresh and intact; staging is separate; t
   assert.match((await verifyLatest({ client: r2, bucket: 'b', environment: 'production', now })).problems.join(), /does not match its manifest/)
   r2.state.failGet.add('db/special-finds-2026-10-26T23-15-00-000Z.dump.age')
   assert.match((await verifyLatest({ client: r2, bucket: 'b', environment: 'production', now })).problems.join(), /is missing/)
+}))
+
+test('settings are checked before any request; a bad one is named with its problem, never echoed', () => {
+  const key = '0123456789abcdef0123456789abcdef'
+  const secret = `${key}${key}`
+  assert.equal(offsiteSetting({ K: ` ${key}\n` }, 'K', 'keyId'), key, 'surrounding whitespace is trimmed')
+  assert.equal(offsiteSetting({ B: 'special-finds-backups' }, 'B', 'bucket'), 'special-finds-backups')
+  for (const [value, shape, message] of [
+    [`OFFSITE_R2_ACCESS_KEY_ID=${key}`, 'keyId', /must be a 32-character lowercase hex R2 access key ID\. Set only the value, without "NAME="\./],
+    [`"${secret}"`, 'secret', /64-character lowercase hex R2 secret access key\. Remove the surrounding quotes\./],
+    [`${key} extra`, 'keyId', /It contains spaces\./],
+    [secret, 'keyId', /32-character lowercase hex R2 access key ID\.$/],
+    ['PRODUCTION_OFFSITE_R2_BUCKET=special-finds-backups', 'bucket', /must be an R2 bucket name\. Set only the value/],
+    ['C9D5ADC4B36897DE692B3CDC3192A540', 'account', /32-character lowercase hex Cloudflare account ID/],
+  ]) {
+    assert.throws(() => offsiteSetting({ X: value }, 'X', shape), (error) => message.test(error.message) && !error.message.includes(key) && !error.message.includes('special-finds-backups'), value.slice(0, 12))
+  }
+  assert.throws(() => offsiteSetting({}, 'X', 'keyId'), /X is required/)
+})
+
+test('an R2 failure names the request, the status or network code and the likely cause', async () => withDir(async (dir) => {
+  const status = (code) => Object.assign(new Error('UnknownError'), { name: 'Unknown', $metadata: { httpStatusCode: code } })
+  assert.match(describeR2Error(status(403), 'HEAD b/k').message, /^R2 refused HEAD b\/k: HTTP 403 \(the key ID, secret or bucket is wrong/)
+  assert.match(describeR2Error(status(400), 'HEAD b/k').message, /HTTP 400 \(the access key ID is malformed/)
+  assert.match(describeR2Error(Object.assign(new Error('x'), { name: 'NoSuchBucket', $metadata: { httpStatusCode: 404 } }), 'PUT b/k').message, /HTTP 404 NoSuchBucket \(the bucket or object does not exist\)/)
+  assert.match(describeR2Error(Object.assign(new Error('x'), { code: 'EPROTO' }), 'HEAD b/k').message, /could not be reached for HEAD b\/k \(EPROTO\): check R2_ACCOUNT_ID/)
+  const plain = new TypeError('bug')
+  assert.equal(describeR2Error(plain, 'x'), plain, 'anything else passes through unchanged')
+
+  const refused = { async send() { throw status(403) } }
+  const { manifestFile } = await localBackup(dir)
+  await assert.rejects(uploadBackup({ client: refused, bucket: 'special-finds-backups', environment: 'production', manifestFile }), /R2 refused HEAD special-finds-backups\/db\/special-finds-.*manifest\.json: HTTP 403/)
+}))
+
+test('the CLI reports a pasted NAME= prefix before contacting R2, without printing the value', async () => withDir(async (dir) => {
+  const { manifestFile } = await localBackup(dir)
+  const key = 'fedcba9876543210fedcba9876543210'
+  const run = spawnSync(process.execPath, ['server/scripts/recovery.js', 'offsite-upload', '--manifest', manifestFile], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, OFFSITE_ENVIRONMENT: 'production', R2_ACCOUNT_ID: 'c9d5adc4b36897de692b3cdc3192a540', OFFSITE_R2_BUCKET: 'special-finds-backups', OFFSITE_R2_ACCESS_KEY_ID: `OFFSITE_R2_ACCESS_KEY_ID=${key}`, OFFSITE_R2_SECRET_ACCESS_KEY: `${key}${key}` },
+  })
+  assert.equal(run.status, 1)
+  assert.match(run.stderr, /OFFSITE_R2_ACCESS_KEY_ID must be a 32-character lowercase hex R2 access key ID\. Set only the value, without "NAME="\./)
+  assert.doesNotMatch(`${run.stdout}${run.stderr}`, new RegExp(key))
 }))

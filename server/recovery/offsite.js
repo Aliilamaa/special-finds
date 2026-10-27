@@ -20,6 +20,45 @@ export function createOffsiteClient({ accountId, accessKeyId, secretAccessKey })
   return new S3Client({ region: 'auto', endpoint: `https://${accountId}.r2.cloudflarestorage.com`, credentials: { accessKeyId, secretAccessKey } })
 }
 
+// What is wrong with a pasted setting, without echoing any of it.
+function shapeHint(value) {
+  if (/^[A-Z][A-Z0-9_]*=/.test(value)) return ' Set only the value, without "NAME=".'
+  if (/^["']|["']$/.test(value)) return ' Remove the surrounding quotes.'
+  if (/\s/.test(value)) return ' It contains spaces.'
+  return ''
+}
+
+const SETTING_SHAPES = {
+  account: [/^[0-9a-f]{32}$/, 'a 32-character lowercase hex Cloudflare account ID'],
+  keyId: [/^[0-9a-f]{32}$/, 'a 32-character lowercase hex R2 access key ID'],
+  secret: [/^[0-9a-f]{64}$/, 'a 64-character lowercase hex R2 secret access key'],
+  bucket: [/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/, 'an R2 bucket name'],
+}
+
+/** Reads and checks one setting before any request; the error names the setting and the problem, never the value. */
+export function offsiteSetting(env, name, shape) {
+  const value = env[name]?.trim()
+  if (!value) throw new RecoveryError(`${name} is required.`)
+  const [pattern, description] = SETTING_SHAPES[shape]
+  if (!pattern.test(value)) throw new RecoveryError(`${name} must be ${description}.${shapeHint(value)}`)
+  return value
+}
+
+/** An R2 or network failure as one line: what was asked, the HTTP status or network code, and the likely cause. */
+export function describeR2Error(error, action) {
+  const status = statusOf(error)
+  if (status) {
+    const cause = status === 400 ? 'the access key ID is malformed or the request is invalid'
+      : status === 403 ? 'the key ID, secret or bucket is wrong, or the token does not cover this bucket'
+        : status === 404 ? 'the bucket or object does not exist'
+          : status === 409 ? 'the object is locked or already exists'
+            : 'see the HTTP status'
+    return new RecoveryError(`R2 refused ${action}: HTTP ${status}${error.name && error.name !== 'Unknown' ? ` ${error.name}` : ''} (${cause}).`)
+  }
+  if (error?.code) return new RecoveryError(`R2 could not be reached for ${action} (${error.code}): check R2_ACCOUNT_ID.`)
+  return error
+}
+
 export function offsitePrefix(environment) {
   if (!Object.hasOwn(OFFSITE_PREFIXES, environment)) throw new RecoveryError('The off-site environment must be production or staging.')
   return OFFSITE_PREFIXES[environment]
@@ -31,19 +70,24 @@ async function exists(client, bucket, key) {
     return true
   } catch (error) {
     if (statusOf(error) === 404) return false
-    throw error
+    throw describeR2Error(error, `HEAD ${bucket}/${key}`)
   }
 }
 
 async function read(client, bucket, key) {
-  const object = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }))
-  return Buffer.from(await object.Body.transformToByteArray())
+  try {
+    const object = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }))
+    return Buffer.from(await object.Body.transformToByteArray())
+  } catch (error) {
+    throw describeR2Error(error, `GET ${bucket}/${key}`)
+  }
 }
 
 /** One new object, read back and compared; an existing key is refused, never replaced. */
 async function putNew(client, bucket, key, bytes, contentType) {
   if (await exists(client, bucket, key)) throw new RecoveryError(`${key} already exists in ${bucket}; nothing was replaced.`)
   await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, IfNoneMatch: '*', ChecksumSHA256: sha256(bytes, 'base64'), ContentType: contentType }))
+    .catch((error) => { throw describeR2Error(error, `PUT ${bucket}/${key}`) })
   const copy = await read(client, bucket, key)
   if (copy.length !== bytes.length || sha256(copy) !== sha256(bytes)) throw new RecoveryError(`${key}: the stored copy does not match the local file.`)
 }
@@ -94,6 +138,7 @@ async function listAll(client, bucket, { prefix, startAfter } = {}) {
   let token
   do {
     const page = await client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, StartAfter: token ? undefined : startAfter, ContinuationToken: token }))
+      .catch((error) => { throw describeR2Error(error, `LIST ${bucket}/${prefix ?? ''}`) })
     objects.push(...(page.Contents ?? []))
     token = page.IsTruncated ? page.NextContinuationToken : undefined
   } while (token)

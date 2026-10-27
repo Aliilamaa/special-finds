@@ -11,7 +11,7 @@ import { integrityProblems } from '../recovery/integrity.js'
 import {
   backupDatabase, backupMedia, databaseFacts, postRestore, readManifest, RecoveryError, releaseManifest, restoreDatabase, verifyMedia,
 } from '../recovery/recovery.js'
-import { copyMedia, createOffsiteClient, uploadBackup, verifyLatest } from '../recovery/offsite.js'
+import { copyMedia, createOffsiteClient, offsiteSetting, uploadBackup, verifyLatest } from '../recovery/offsite.js'
 import { createLocalMediaStorage } from '../storage/localMediaStorage.js'
 
 /**
@@ -56,14 +56,16 @@ function required(name) {
 
 async function offsite(command, argv) {
   const environment = required('OFFSITE_ENVIRONMENT')
-  const accountId = required('R2_ACCOUNT_ID')
-  const bucket = required('OFFSITE_R2_BUCKET')
-  const client = createOffsiteClient({ accountId, accessKeyId: required('OFFSITE_R2_ACCESS_KEY_ID'), secretAccessKey: required('OFFSITE_R2_SECRET_ACCESS_KEY') })
+  // Every R2 setting is checked before any request; a failure names the setting and the problem, never the value.
+  const setting = (name, shape) => offsiteSetting(process.env, name, shape)
+  const accountId = setting('R2_ACCOUNT_ID', 'account')
+  const bucket = setting('OFFSITE_R2_BUCKET', 'bucket')
+  const client = createOffsiteClient({ accountId, accessKeyId: setting('OFFSITE_R2_ACCESS_KEY_ID', 'keyId'), secretAccessKey: setting('OFFSITE_R2_SECRET_ACCESS_KEY', 'secret') })
   if (command === 'offsite-upload') return print(await uploadBackup({ client, bucket, environment, manifestFile: path.resolve(option(argv, 'manifest')) }))
   if (command === 'offsite-media') {
     const { media } = await readManifest(option(argv, 'manifest'))
-    const source = media.length ? createOffsiteClient({ accountId, accessKeyId: required('MEDIA_SOURCE_R2_ACCESS_KEY_ID'), secretAccessKey: required('MEDIA_SOURCE_R2_SECRET_ACCESS_KEY') }) : null
-    const report = await copyMedia({ source, sourceBucket: media.length ? required('MEDIA_SOURCE_R2_BUCKET') : null, client, bucket, environment, media })
+    const source = media.length ? createOffsiteClient({ accountId, accessKeyId: setting('MEDIA_SOURCE_R2_ACCESS_KEY_ID', 'keyId'), secretAccessKey: setting('MEDIA_SOURCE_R2_SECRET_ACCESS_KEY', 'secret') }) : null
+    const report = await copyMedia({ source, sourceBucket: media.length ? setting('MEDIA_SOURCE_R2_BUCKET', 'bucket') : null, client, bucket, environment, media })
     print(report)
     if (report.unavailable.length) process.exitCode = 1
     return undefined
