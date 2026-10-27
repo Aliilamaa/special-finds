@@ -1,6 +1,6 @@
 # Production operations
 
-Special Finds production has been live since 2026-10-25 02:34 UTC, with checkout paused: Worker `special-finds` on `specialfindslb.com` (`www` redirects to it) and one Container application, `a03006d8-560c-4767-a666-b97391b887e5`. Since 2026-10-25 15:05 UTC the Admin signs in with the app's own username and password, with no Cloudflare Access step (Production Admin sign-in). The live release and its rollback are under [Release rollback](#release-rollback-the-worker-and-the-container-image-are-separate). Staging (WP1) has been live behind Cloudflare Access since 2026-10-24; the staging Worker built before WP1 and its Container application were deleted on 2026-10-23 (see [Retiring a Container application](#retiring-a-container-application)).
+Special Finds production has been live since 2026-10-25 02:34 UTC; checkout has been open since 2026-10-27 02:10:55 UTC (owner-authorized, operator SQL; see Checkout pause and resume): Worker `special-finds` on `specialfindslb.com` (`www` redirects to it) and one Container application, `a03006d8-560c-4767-a666-b97391b887e5`. Since 2026-10-25 15:05 UTC the Admin signs in with the app's own username and password, with no Cloudflare Access step (Production Admin sign-in). The live release and its rollback are under [Release rollback](#release-rollback-the-worker-and-the-container-image-are-separate). Staging (WP1) has been live behind Cloudflare Access since 2026-10-24; the staging Worker built before WP1 and its Container application were deleted on 2026-10-23 (see [Retiring a Container application](#retiring-a-container-application)).
 
 ## Architecture
 
@@ -254,7 +254,7 @@ Rehearsed on 2026-10-23 with disposable resources and dummy credentials (see Rec
 - [ ] Run migrations separately and confirm the rerun applies zero.
 - [ ] Install all five runtime-only secrets through Cloudflare secret management.
 - [ ] Confirm the R2 custom domain and immutable object responses.
-- [ ] Confirm the Resend sender/domain, then send one approved staging Order email.
+- [x] Confirm the Resend sender/domain, then send one approved staging Order email. **Production email sending VERIFIED 2026-10-27 01:57:30 UTC** (owner-approved, no Order): a password reset requested on `specialfindslb.com` for the one Admin, to that Admin's own address. The app keeps the reset row only after Resend accepts the email and deletes it on a failed send; the row was kept (expiry 02:27:30 UTC). So the Worker's `RESEND_API_KEY` is the active sending-only key, and `orders@specialfindslb.com` sends through Resend. Order emails use the same transport and were shown on staging.
 - [ ] Create the owner Admin with `npm run admin:create`; there is no default account.
 - [ ] Check both health endpoints through the Worker and confirm one Admin realtime socket.
 - [ ] Exercise login and Track Order rate-limit spoof cases through the Worker.
@@ -314,7 +314,7 @@ npx wrangler containers info a03006d8-560c-4767-a666-b97391b887e5    # configura
 ```
 
 **Public checks.** After every production deploy, and after any change to Cloudflare zone settings, run `npm run check:public` (`cloudflare/check-public.js`): 44 unauthenticated checks with no credentials and no data change; exit 1 on any FAIL. They cover:
-- health, readiness, an empty storefront and checkout paused;
+- health, readiness, an empty storefront and checkout paused (both expected to fail after launch: checkout open since 2026-10-27 02:10:55 UTC, then products);
 - the Admin surface (401 without a session, forged headers refused, realtime refused);
 - www → apex with path and query kept: also for the root, a query string and static files, which Static Assets serves without running the Worker;
 - canonical 404s, a 405 for scanner POSTs and the production bundle;
@@ -532,6 +532,10 @@ Limits (owner decisions 2026-10-22, `shared/limits.js`): per client (one IPv4 ad
   SELECT checkout_paused FROM store_settings;
   ```
   It takes effect on the next order attempt. A change made in SQL is not a security event, so note it with its reason in the deploy notes.
+
+  **Operator log** (SQL changes; not security events):
+  - **2026-10-27 02:10:55 UTC: checkout RESUMED** (`checkout_paused` true → false), explicitly authorized by the owner for the launch. Run as the operator (`neondb_owner`) on `ep-bold-field-balnnwf0/neondb` after checking the host, the database, verified TLS and the `production` marker. One transaction, row 1 only, committed only because exactly that row changed and no other column did (`updated_at` set by its trigger). Verified: the database (read as `sf_runtime`) and `GET /api/v1/storefront` both show checkout open; readiness `database: ok`; Worker `de8200e8` unchanged. Last audited change before it: the owner's pause through the Admin, 00:58:00 UTC.
+  - Since then `npm run check:public` reports its "checkout paused" check as FAIL, which is expected while checkout is open; read it as "checkout open". The "storefront empty" check fails likewise once products are published.
 - **Stock:** reservations do not expire (D25). After cancelling fake Orders, check Inventory for anything still reserved.
 - **Products:** an ordered Product can only be archived (D26).
 
