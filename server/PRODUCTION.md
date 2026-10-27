@@ -250,7 +250,7 @@ Rehearsed on 2026-10-23 with disposable resources and dummy credentials (see Rec
 - [x] Verify the Worker-to-Container forwarding topology in staging and commit numeric `TRUST_PROXY=1`.
 - [ ] Neon on Free (owner decision 2026-10-23): history window confirmed at its Free maximum (6 h, 1 GB of changes), the 7-day target deferred; Usage page checked weekly; TLS connection string.
 - [x] Restore fence rehearsed on staging (`MAINTENANCE_MODE`), 2026-10-24: fenced in 4 s, every API path and realtime 503, static pages 200; open again 15 s after the fence came down.
-- [ ] Backups (D28): done on 2026-10-25 except the daily schedule (see Recovery → Production backup and restore drill). Done: the key, the locked bucket with its bucket-scoped token, the first backup copied, and a timed restore into a new Neon database. Original requirement: age identity created offline with a second copy; backup bucket with a lock rule and a bucket-scoped token; first `recovery backup` + `media-backup` run and copied; a restore into a new Neon database timed and recorded (the local drill passed 2026-10-22).
+- [x] Backups (D28): the key (second copy made 2026-10-27), the locked bucket with its bucket-scoped token, the first backup copied, and a timed restore into a new Neon database (2026-10-25); the daily GitHub Actions backup and check active since 2026-10-27 (Recovery → Automated daily backup). Still to observe: the first scheduled 05:45 UTC check and 23:15 UTC backup. Original requirement: age identity created offline with a second copy; backup bucket with a lock rule and a bucket-scoped token; first `recovery backup` + `media-backup` run and copied; a restore into a new Neon database timed and recorded (the local drill passed 2026-10-22).
 - [ ] Run migrations separately and confirm the rerun applies zero.
 - [ ] Install all five runtime-only secrets through Cloudflare secret management.
 - [ ] Confirm the R2 custom domain and immutable object responses.
@@ -259,8 +259,10 @@ Rehearsed on 2026-10-23 with disposable resources and dummy credentials (see Rec
 - [ ] Check both health endpoints through the Worker and confirm one Admin realtime socket.
 - [ ] Exercise login and Track Order rate-limit spoof cases through the Worker.
 - [x] Move staging to its own Neon project, bucket and Access-gated host (WP1-B), verified 2026-10-24. The pre-WP1 Container application and Worker were deleted on 2026-10-23 (see Retiring a Container application).
-- [ ] Enroll a second (backup) Access MFA authenticator; only Face ID on one phone is enrolled (2026-10-23).
-- [ ] Rotate the retained database, R2 and Resend credentials that the old staging Worker held, after checking each for other consumers (register → Credential rotation before launch).
+- [ ] Enroll a second (backup) Access MFA authenticator; only Face ID on one phone is enrolled (2026-10-23). **Deferred by the owner 2026-10-27, with MFA on the provider accounts.**
+- [x] Rotate the retained database, R2 and Resend credentials that the old staging Worker held: `neondb_owner` reset 2026-10-25; the R2 token and Resend key revoked 2026-10-27; the staging harness service token disabled 2026-10-27.
+- [x] Edge (owner, verified 2026-10-27): minimum TLS 1.2; HSTS one month without subdomains or preload; No-Sniff; DMARC `p=none` with DKIM and SPF.
+- [ ] Edge, still open (owner, dashboard): a www → apex Redirect Rule (301, path and query kept); a media `nosniff` Transform Rule; Web Analytics automatic setup off (or a CSP allowance, a release). Then `npm run check:public` must pass every check.
 - [ ] Only then attach apex/`www` routes and make the approved DNS changes.
 
 ## Runbooks
@@ -310,6 +312,16 @@ Rehearsed on 2026-10-23 with disposable resources and dummy credentials (see Rec
 npx wrangler deployments list                                        # the Worker version
 npx wrangler containers info a03006d8-560c-4767-a666-b97391b887e5    # configuration.image
 ```
+
+**Public checks.** After every production deploy, and after any change to Cloudflare zone settings, run `npm run check:public` (`cloudflare/check-public.js`): 44 unauthenticated checks with no credentials and no data change; exit 1 on any FAIL. They cover:
+- health, readiness, an empty storefront and checkout paused;
+- the Admin surface (401 without a session, forged headers refused, realtime refused);
+- www → apex with path and query kept: also for the root, a query string and static files, which Static Assets serves without running the Worker;
+- canonical 404s, a 405 for scanner POSTs and the production bundle;
+- HSTS and `nosniff` on the site, `nosniff` on the media host and no injected third-party script;
+- staging still behind its own Access application.
+
+Releases up to `ce031b0` ran 37 of these from a local script, which missed the www root. First run in the repository (2026-10-27): 38/44, the 6 failures being the open edge items in the launch checklist.
 
 **Live since 2026-10-27 (about 01:05 UTC):** release `ce031b0` (no Checkout card in Store Details), the Container application at version 4.
 - Worker version `de8200e8-a42a-4f57-b142-62092e4c4332`.
