@@ -1,8 +1,14 @@
 // Production public checks after a release or an edge-settings change (server/PRODUCTION.md → Release rollback → Public
 // checks): unauthenticated only. No credentials, no sign-in attempt, no data change (an Origin refusal records nothing),
 // no redirects followed. Also checks that staging is still behind its own Access application. Exit code 1 on any FAIL.
-//   npm run check:public
+// Checkout is expected open (live since 2026-10-27); a FAIL means its state changed unexpectedly. During a planned pause:
+//   npm run check:public                          checkout expected open
+//   npm run check:public -- --checkout paused     checkout expected paused
 import WebSocket from 'ws'
+
+const checkoutFlag = process.argv.indexOf('--checkout')
+const EXPECT_PAUSED = { open: false, paused: true }[checkoutFlag === -1 ? 'open' : process.argv[checkoutFlag + 1]]
+if (EXPECT_PAUSED === undefined) throw new Error('Use --checkout open or --checkout paused.')
 
 const APEX = 'specialfindslb.com'
 const MEDIA = 'media.specialfindslb.com'
@@ -28,11 +34,11 @@ const ready = await get(`https://${APEX}/api/v1/health`)
 check('readiness: database ok', ready.status === 200 && ready.body.includes('"database":"ok"'), ready.body.slice(0, 60))
 const storefront = await get(`https://${APEX}/api/v1/storefront`)
 let data = {}; try { data = JSON.parse(storefront.body) } catch { /* reported below */ }
-check('checkout paused', data.settings?.checkoutPaused === true, data.settings?.checkoutPaused)
+check(`checkout ${EXPECT_PAUSED ? 'paused' : 'open'} as expected`, data.settings?.checkoutPaused === EXPECT_PAUSED, { checkoutPaused: data.settings?.checkoutPaused })
 const products = await get(`https://${APEX}/api/v1/storefront/products`)
 let p = {}; try { p = JSON.parse(products.body) } catch { /* reported below */ }
-const lists = Object.fromEntries(Object.entries(data).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, v.length]))
-check('storefront public and empty', storefront.status === 200 && Object.values(lists).every((n) => n === 0) && (p.products ?? p.items ?? []).length === 0, { lists, products: (p.products ?? p.items ?? []).length })
+const lists = Object.fromEntries(['categories', 'brands'].map((k) => [k, Array.isArray(data[k]) ? data[k].length : null]))
+check('storefront public: settings, content, categories, brands and products readable', storefront.status === 200 && typeof data.content === 'object' && Object.values(lists).every((n) => n !== null) && products.status === 200 && Array.isArray(p.products), { ...lists, products: p.products?.length ?? null })
 for (const path of ['/', '/shop', '/track-order']) {
   const r = await get(`https://${APEX}${path}`)
   check(`storefront page ${path} public`, r.status === 200 && r.body.includes('<div id="root"'), r.status)

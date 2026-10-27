@@ -314,7 +314,7 @@ npx wrangler containers info a03006d8-560c-4767-a666-b97391b887e5    # configura
 ```
 
 **Public checks.** After every production deploy, and after any change to Cloudflare zone settings, run `npm run check:public` (`cloudflare/check-public.js`): 44 unauthenticated checks with no credentials and no data change; exit 1 on any FAIL. They cover:
-- health, readiness, an empty storefront and checkout paused (both expected to fail after launch: checkout open since 2026-10-27 02:10:55 UTC, then products);
+- health, readiness, the storefront readable (settings, content, categories, brands, products; any number of each), and checkout in its expected state: open by default (live since 2026-10-27 02:10:55 UTC), or `npm run check:public -- --checkout paused` during a planned pause. A FAIL there means checkout changed unexpectedly: check the operator log and the `checkout_paused_changed` security events;
 - the Admin surface (401 without a session, forged headers refused, realtime refused);
 - www → apex with path and query kept: also for the root, a query string and static files, which Static Assets serves without running the Worker;
 - canonical 404s, a 405 for scanner POSTs and the production bundle;
@@ -535,7 +535,7 @@ Limits (owner decisions 2026-10-22, `shared/limits.js`): per client (one IPv4 ad
 
   **Operator log** (SQL changes; not security events):
   - **2026-10-27 02:10:55 UTC: checkout RESUMED** (`checkout_paused` true → false), explicitly authorized by the owner for the launch. Run as the operator (`neondb_owner`) on `ep-bold-field-balnnwf0/neondb` after checking the host, the database, verified TLS and the `production` marker. One transaction, row 1 only, committed only because exactly that row changed and no other column did (`updated_at` set by its trigger). Verified: the database (read as `sf_runtime`) and `GET /api/v1/storefront` both show checkout open; readiness `database: ok`; Worker `de8200e8` unchanged. Last audited change before it: the owner's pause through the Admin, 00:58:00 UTC.
-  - Since then `npm run check:public` reports its "checkout paused" check as FAIL, which is expected while checkout is open; read it as "checkout open". The "storefront empty" check fails likewise once products are published.
+  - `npm run check:public` now expects checkout open and allows a populated storefront (44/44 at 02:14 UTC; with `--checkout paused` it fails on the checkout check, as intended).
 - **Stock:** reservations do not expire (D25). After cancelling fake Orders, check Inventory for anything still reserved.
 - **Products:** an ordered Product can only be archived (D26).
 
