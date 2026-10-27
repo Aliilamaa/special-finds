@@ -23,12 +23,20 @@ function parseInteger(value, name, fallback, { min, max }) {
   return parsed
 }
 
+// What is wrong with a pasted URL, without echoing any of it: it can hold a password.
+function urlShapeHint(value, name) {
+  if (value.startsWith(`${name}=`)) return ` Set only the value, without "${name}=".`
+  if (/^["']|["']$/.test(value)) return ' Remove the surrounding quotes.'
+  if (/\s/.test(value)) return ' It contains spaces: set only the URL, not a command around it.'
+  return ''
+}
+
 function parseUrl(value, name, protocols) {
   let url
   try {
     url = new URL(value)
   } catch {
-    throw new ConfigError(`${name} must be a valid URL.`)
+    throw new ConfigError(`${name} must be a valid URL.${urlShapeHint(value, name)}`)
   }
   if (!protocols.includes(url.protocol)) throw new ConfigError(`${name} must use ${protocols.join(' or ')}.`)
   return url

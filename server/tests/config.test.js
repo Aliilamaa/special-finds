@@ -164,6 +164,21 @@ test('production refuses to start when a required setting is missing or unsafe',
   }
 })
 
+test('a pasted DATABASE_URL with a NAME= prefix, quotes or a command around it says so, without echoing the value', () => {
+  const url = 'postgresql://sf_backup:pasted-password-xyz@db.example:5432/special_finds?sslmode=verify-full'
+  for (const [value, hint] of [
+    [`DATABASE_URL=${url}`, /without "DATABASE_URL="/],
+    [`"${url}"`, /surrounding quotes/],
+    [`'${url}'`, /surrounding quotes/],
+    [`psql '${url}`, /contains spaces/],
+    ['not a url', /contains spaces/],
+  ]) {
+    assert.throws(() => loadConfig({ ...PRODUCTION_ENV, DATABASE_URL: value }), (error) => error instanceof ConfigError
+      && /^DATABASE_URL must be a valid URL\./.test(error.message) && hint.test(error.message) && !/pasted-password|sf_backup|db\.example/.test(error.message), value.slice(0, 14))
+  }
+  assert.doesNotThrow(() => loadConfig({ ...PRODUCTION_ENV, DATABASE_URL: `${url}\n` }), 'surrounding whitespace is still trimmed')
+})
+
 test('configuration errors and serialisation never reveal secrets', async () => {
   const { inspect } = await import('node:util')
   const config = loadConfig(PRODUCTION_ENV)
