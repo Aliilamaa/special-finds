@@ -311,13 +311,20 @@ npx wrangler deployments list                                        # the Worke
 npx wrangler containers info a03006d8-560c-4767-a666-b97391b887e5    # configuration.image
 ```
 
-**Live since 2026-10-27:** release `e753b40` (the favicon), the Container application at version 3.
-- Worker version `38d2257c-9487-45a2-b159-6103d98b968d`.
-- Image `registry.cloudflare.com/c9d5adc4b36897de692b3cdc3192a540/special-finds-backendcontainer@sha256:62e355a1f224b4bfb97dfcdf135dd2447021367b81f85494c71934968618344f`. The server code is the same as `4db1b7e`; the digest changed because `server/SECURITY-SWEEP.md` is copied into the image.
-- Manifest `release-manifest-production-38d2257c.json`.
-- After the deploy: 37 of 37 public checks passed, and on `/` and `/admin/login` the four icons loaded byte-identical to the committed files.
+**Live since 2026-10-27 (about 01:05 UTC):** release `ce031b0` (no Checkout card in Store Details), the Container application at version 4.
+- Worker version `de8200e8-a42a-4f57-b142-62092e4c4332`.
+- Image `registry.cloudflare.com/c9d5adc4b36897de692b3cdc3192a540/special-finds-backendcontainer@sha256:b74ddc4408edd04cff79547a7d1c892f5ab46099daa51d515e1ac45b598cf439`.
+- Since `e753b40` it changes, in the running app, only the Store Details card removal and a clearer error for an invalid URL setting. The backup tool's off-site commands are in the image but not used by the app.
+- Manifest `release-manifest-production-de8200e8.json`.
+- Before the deploy, the owner re-paused checkout (2026-10-27 00:58:00 UTC). It had been resumed through the card at 00:48:45.
+- After the deploy: 37 of 37 public checks passed; checkout paused; the live Admin code has no checkout control.
 
-**Previous release, the first rollback target:** `4db1b7e`, live 2026-10-25 14:55 UTC to 2026-10-27, without the favicon.
+**Previous release, the first rollback target** (it brings the Checkout card back): `e753b40` (the favicon), live 2026-10-27 until about 01:05 UTC.
+- Worker version `38d2257c-9487-45a2-b159-6103d98b968d`.
+- Image `registry.cloudflare.com/c9d5adc4b36897de692b3cdc3192a540/special-finds-backendcontainer@sha256:62e355a1f224b4bfb97dfcdf135dd2447021367b81f85494c71934968618344f`.
+- Manifest `release-manifest-production-38d2257c.json`.
+
+**Second rollback target:** `4db1b7e`, live 2026-10-25 14:55 UTC to 2026-10-27, without the favicon.
 - Worker version `dfa51e98-b6c2-4643-abe6-4629019ac733`.
 - Image `registry.cloudflare.com/c9d5adc4b36897de692b3cdc3192a540/special-finds-backendcontainer@sha256:1206b390c6c8cddb1059e7cbad17a800ef5b0450d52692b30857f9e6e5b54da9`.
 - Manifest `release-manifest-production-dfa51e98.json`. Its `uncommittedChanges: true` (in both manifests) is only an untracked export folder, outside every build.
