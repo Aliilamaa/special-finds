@@ -463,7 +463,7 @@ Earlier runs failed before writing anything because of secrets pasted with their
    - Sign in (old sessions are gone) and check Orders and Inventory. Checkout stays paused: post-restore paused it.
    - Review held emails (`npm run email:list`). Release the ones still worth sending (`npm run email:release -- --ids 12,13`; anything older than 24 h expires instead) and cancel the rest.
    - Deploy with email delivery on.
-   - Resume checkout in Store Details.
+   - Resume checkout (Checkout pause and resume, below).
 
 **Rehearsed locally on 2026-10-23** (`npm run drill:restore`, disposable resources only):
 - **Snapshot:** checkout open, one valid old session, 6 pending emails.
@@ -506,7 +506,13 @@ Earlier runs failed before writing anything because of secrets pasted with their
 Limits (owner decisions 2026-10-22, `shared/limits.js`): per client (one IPv4 address or one IPv6 /64) 10 checkout attempts per 10 minutes, every attempt counted, before the request body is read; 60 per 10 minutes for the whole store; at most 3 Orders per mailbox and 3 per phone number in 24 hours (case, `+tags` and Gmail dots count as the same mailbox); at most 20 lines and 5 units per line. The attempt limits are held in memory by the single Container instance (`max_instances: 1`), so they apply store-wide but reset when it restarts; the per-contact caps live in the database. Shoppers see a plain message and keep their cart.
 
 - **Fake Orders:** Admin → Orders → open one → Cancel as spam, or tick several Pending rows → Cancel N as spam. The reservation is released, no email goes to the address used, and each cancellation is a security event. A bulk cancel changes nothing if any selected Order has moved on from Pending.
-- **Under attack:** Store Details → Pause checkout. Browsing and carts keep working, new Orders are refused (503), placed Orders are unaffected, and both the pause and the resume are security events. Resume when the alert clears.
+- **Under attack:** pause checkout (below). Browsing and carts keep working, new Orders are refused (503), placed Orders are unaffected. Resume when the alert clears.
+- **Checkout pause and resume** (owner decision 2026-10-27: no Admin control; the Store Details Checkout card was removed). The backend switch is unchanged: the 503 `checkout_paused` refusal, the storefront notice, and `PUT /api/v1/admin/checkout`, which needs an Admin session and records `checkout_paused_changed`. As the operator, in Neon's SQL Editor on the `production` branch:
+  ```sql
+  UPDATE store_settings SET checkout_paused = true WHERE id = 1;   -- pause; false to resume
+  SELECT checkout_paused FROM store_settings;
+  ```
+  It takes effect on the next order attempt. A change made in SQL is not a security event, so note it with its reason in the deploy notes.
 - **Stock:** reservations do not expire (D25). After cancelling fake Orders, check Inventory for anything still reserved.
 - **Products:** an ordered Product can only be archived (D26).
 

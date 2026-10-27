@@ -14,7 +14,6 @@ import {
   getTransactions,
   markAllNotificationsRead,
   cancelOrdersAsSpam,
-  setCheckoutPaused,
   placeOrder,
   runOrderAction,
   setNotificationRead,
@@ -61,21 +60,20 @@ test('Order API helpers use the public and protected contracts with exact mutati
   assert.equal((await placeOrder(body)).reference, 'SF-ABC234')
   assert.equal((await trackOrder({ trackingId: 'SF-ABC234', phone: '03 123 456' })).reference, 'SF-ABC234')
   await getOrders({ page: 2, search: 'SF-ABC234', status: '', period: '7' })
-  await getOrder('7'); await getOrderEmails('7'); await runOrderAction('7', 'confirm'); await cancelOrdersAsSpam(['7', '8']); await setCheckoutPaused(true)
+  await getOrder('7'); await getOrderEmails('7'); await runOrderAction('7', 'confirm'); await cancelOrdersAsSpam(['7', '8'])
   await getTransactions({ page: 1, status: 'reversed' }); await getRevenue(30); await getOverview(); await getNotifications()
   await setNotificationRead('9', true); await markAllNotificationsRead(); await deleteNotification('9')
   assert.deepEqual(calls.map(({ method, url }) => `${method} ${url}`), [
     'POST /api/v1/storefront/orders', 'POST /api/v1/storefront/track-order',
     'GET /api/v1/admin/orders?page=2&search=SF-ABC234&period=7', 'GET /api/v1/admin/orders/7',
-    'GET /api/v1/admin/orders/7/emails', 'POST /api/v1/admin/orders/7/confirm', 'POST /api/v1/admin/orders/cancel-spam', 'PUT /api/v1/admin/checkout',
+    'GET /api/v1/admin/orders/7/emails', 'POST /api/v1/admin/orders/7/confirm', 'POST /api/v1/admin/orders/cancel-spam',
     'GET /api/v1/admin/finance/transactions?page=1&status=reversed', 'GET /api/v1/admin/finance/revenue?days=30',
     'GET /api/v1/admin/overview', 'GET /api/v1/admin/notifications', 'PATCH /api/v1/admin/notifications/9',
     'PATCH /api/v1/admin/notifications/read-all', 'DELETE /api/v1/admin/notifications/9',
   ])
   assert.deepEqual(calls[0].body, body)
   assert.deepEqual(calls[6].body, { orderIds: ['7', '8'] })
-  assert.deepEqual(calls[7].body, { paused: true })
-  assert.deepEqual(calls[12].body, { read: true })
+  assert.deepEqual(calls[11].body, { read: true })
 })
 
 test('checkout helpers keep COD-only totals, mandatory fields, real zones, and safe confirmation storage', () => {
@@ -252,6 +250,14 @@ test('checkout, confirmation and tracking UI use real APIs with pending, conflic
   assert.doesNotMatch(track, /order\.(?:paymentStatus|paymentMethod|whishPublicId)|order\.contact\.email/)
   assert.doesNotMatch(`${checkout}\n${track}`, /recipientMasked|lastFailure|email outbox|email status|attempts/i)
   assert.doesNotMatch(orderHelpers, /findOrder\(|useOrders|mock-admin/)
+})
+
+test('Store Details has no checkout control; the backend switch and the storefront notice stay (owner decision 2026-10-27)', async () => {
+  const [settings, ordersApi, adminRoutes, checkout] = await Promise.all([source('pages/admin/SettingsPages.jsx'), source('api/orders.js'),
+    readFile(new URL('../routes/admin.js', import.meta.url), 'utf8'), source('pages/storefront/CheckoutPage.jsx')])
+  assert.doesNotMatch(`${settings}\n${ordersApi}`, /CheckoutCard|setCheckoutPaused|Pause checkout|Resume checkout|store-checkout-title|\/admin\/checkout/)
+  assert.match(adminRoutes, /router\.put\('\/checkout'/, 'the emergency switch stays in the API')
+  assert.match(checkout, /checkout_paused/, 'shoppers still see the paused notice')
 })
 
 test('Overview shows only the owner-chosen cards: no Security card (owner decision 2026-10-25)', async () => {

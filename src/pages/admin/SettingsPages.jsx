@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ApiError } from '../../api/client.js'
 import { getAdminAccount, putAdminAccount } from '../../api/auth.js'
-import { setCheckoutPaused } from '../../api/orders.js'
 import { useAuth } from '../../auth/auth-context.js'
 import {
   POLICIES,
@@ -530,61 +529,7 @@ function StoreDetailsForm({ initial }) {
         onCancel={() => setStepUp(null)}
         onConfirm={(currentPassword) => persist(stepUp, currentPassword)}
       />
-      <CheckoutCard initialPaused={initial.checkoutPaused === true} />
     </div>
-  )
-}
-
-/** The checkout kill switch (security sweep B5.1): takes effect at once, apart from Save Changes. */
-function CheckoutCard({ initialPaused }) {
-  const [paused, setPaused] = useState(initialPaused)
-  const [asking, setAsking] = useState(false)
-  const [busy, setBusy] = useState(false)
-
-  async function change(next) {
-    setBusy(true)
-    try {
-      setPaused((await setCheckoutPaused(next)).paused)
-      showToast(next ? 'Checkout paused.' : 'Checkout resumed.')
-    } catch (error) {
-      showToast(error instanceof ApiError ? error.message : 'Checkout could not be changed. Try again.', 'error')
-    } finally {
-      setAsking(false)
-      setBusy(false)
-    }
-  }
-
-  return (
-    <Card className="admin-settings">
-      <section className="admin-settings__group" aria-labelledby="store-checkout-title">
-        <h2 className="type-title" id="store-checkout-title">Checkout</h2>
-        <p className="admin-hint" role="status">
-          {paused
-            ? 'Paused: shoppers can browse and keep their cart, but no new orders can be placed. Orders already placed are unaffected.'
-            : 'Open: shoppers can place orders. Pause it during an attack or an emergency; it takes effect at once.'}
-        </p>
-        <div className="admin-settings__actions">
-          <Button
-            variant={paused ? 'primary' : 'secondary'}
-            loading={busy && !asking}
-            loadingText="Resuming…"
-            onClick={() => (paused ? change(false) : setAsking(true))}
-          >
-            {paused ? 'Resume checkout' : 'Pause checkout'}
-          </Button>
-        </div>
-      </section>
-      <ConfirmDialog
-        open={asking}
-        onCancel={() => setAsking(false)}
-        onConfirm={() => change(true)}
-        busy={busy}
-        title="Pause checkout?"
-        message="No new orders can be placed until you resume it. Orders already placed are unaffected."
-        confirmLabel="Pause checkout"
-        danger
-      />
-    </Card>
   )
 }
 

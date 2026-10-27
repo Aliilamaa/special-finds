@@ -15,8 +15,6 @@ export const getOrderEmails = (id, { signal } = {}) => apiRequest(`/admin/orders
 export const runOrderAction = (id, action) => apiRequest(`/admin/orders/${id}/${action}`, { method: 'POST', body: {} }).then(({ order }) => order)
 // Cancel as spam (D10): all Pending or nothing; no customer email.
 export const cancelOrdersAsSpam = (orderIds) => apiRequest('/admin/orders/cancel-spam', { method: 'POST', body: { orderIds } })
-// The checkout kill switch (security sweep B5.1).
-export const setCheckoutPaused = (paused) => apiRequest('/admin/checkout', { method: 'PUT', body: { paused } })
 
 export const getTransactions = (filters = {}, { signal } = {}) => apiRequest(`/admin/finance/transactions?${query(filters)}`, { signal })
 export const getRevenue = (days, { signal } = {}) => apiRequest(`/admin/finance/revenue?days=${days}`, { signal })
