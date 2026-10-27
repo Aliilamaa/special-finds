@@ -7,12 +7,16 @@
 # Free-tier budget: a backup run takes about 2-3 minutes and a verify run about 1 (10-minute timeout), so a daily
 # backup plus a daily check is roughly 120 of the 2,000 private-repository minutes a month. No artifacts.
 #
-# NOT ACTIVE YET. Manual runs only, and production refuses to run until the owner sets the repository variable
-# PRODUCTION_BACKUPS_ENABLED to true after the staging dry run. The daily schedule is added in a separate, approved
-# change: on.schedule with '15 23 * * *' (backup) and '45 5 * * *' (independent freshness check).
+# ACTIVE since 2026-10-27 (owner-approved after the first manual production run). Every day at 23:15 UTC the production
+# backup runs; at 05:45 UTC an independent check verifies the newest backup is at most 26 h old and intact, so a skipped
+# or failed night fails there too. Both need the repository variable PRODUCTION_BACKUPS_ENABLED=true and main; without
+# it the run fails visibly ("not active") instead of silently doing nothing. Manual runs keep working.
 name: backup
 
 on:
+  schedule:
+    - cron: '15 23 * * *' # production backup
+    - cron: '45 5 * * *'  # production freshness and integrity check only
   workflow_dispatch:
     inputs:
       environment:
@@ -68,7 +72,9 @@ jobs:
       MEDIA_SOURCE_R2_SECRET_ACCESS_KEY: ${{ secrets.PRODUCTION_MEDIA_SOURCE_R2_SECRET_ACCESS_KEY }}
 
   production-not-active:
-    if: inputs.environment == 'production' && (vars.PRODUCTION_BACKUPS_ENABLED != 'true' || github.ref != 'refs/heads/main')
+    if: >-
+      (github.event_name == 'schedule' || inputs.environment == 'production')
+      && (vars.PRODUCTION_BACKUPS_ENABLED != 'true' || github.ref != 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 1
     steps:

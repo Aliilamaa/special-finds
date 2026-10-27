@@ -389,12 +389,22 @@ npm run recovery -- media-backup --manifest D:\special-finds-backups\db\<name>.m
 
 **Automated daily backup (GitHub Actions; approved 2026-10-27).** The workflow `.github/workflows/backup.yml` calls `backup-run.yml` on a GitHub-hosted runner, so the owner's machine can be off.
 
-**Not active yet.** Only manual runs exist, and production refuses to run (a failing "not active" job) until the owner sets the repository variable `PRODUCTION_BACKUPS_ENABLED=true` after the staging dry run. The daily schedule (23:15 UTC backup, 05:45 UTC check) is added in a separate, approved change; the lines below describe it once active.
+**Active since 2026-10-27.** The production backup runs daily at 23:15 UTC, and a check runs at 05:45 UTC. Both need the repository variable `PRODUCTION_BACKUPS_ENABLED=true` (set) and `main`. If the variable is removed or changed, scheduled and manual production runs fail visibly (the "not active" job) instead of silently skipping. `server/tests/backup-workflow.test.js` pins which cron does what.
+
+**First automated production backup** (manual run #4, 2026-10-27, 1 min 6 s), checked independently:
+- `db/special-finds-2026-10-27T00-37-52-477Z.dump.age` (126,216 bytes) and its manifest, in `special-finds-backups`;
+- the archive matches its manifest, is ciphertext to the backup key, and decrypts (in memory) to the manifest's dump hash;
+- `pg_restore --list` shows 266 entries; dumped by `pg_dump` 18.6;
+- an overwrite was refused by the lock (409).
+
+Earlier runs failed before writing anything because of secrets pasted with their `NAME=` prefix. The tools now name such a setting without echoing it.
+
+**Owner decision 2026-10-27:** no staging backup bucket and no GitHub staging run, because the staging role checks and an encrypted staging dump passed locally. The workflow's staging job is unused.
 - **Run:** `recovery backup` with the PostgreSQL 18 client and `age` (both pinned by hash), then `offsite-upload` and `offsite-media`, then `offsite-verify`.
 - **Freshness check:** a second schedule at 05:45 UTC runs only `offsite-verify`. It fails if the newest backup is over 26 h old or does not match its manifest, or if the backup bucket passes 8 GB (80% of R2's free 10 GB).
-- **Failure visibility:** a failed run emails the owner (GitHub notifications: Settings → Notifications → Actions, "Send notifications for failed workflows only").
+- **Failure visibility:** GitHub emails the account that last changed the workflow's schedule (the owner, `Aliilamaa`, who pushed the activation) when a scheduled run fails. Keep Settings → Notifications → System → Actions set to email, failed workflows only. A missed or failed nightly backup also fails the 05:45 UTC check, which sends its own email. Every run's summary shows the newest backup's age and the bucket's use of the free tier.
 - **Not covered:** if GitHub stopped running schedules altogether, nothing would email. An independent heartbeat is a later, optional step.
-- **Manual run:** Actions → backup → Run workflow (environment, and backup or verify). Use this for the staging dry run before production.
+- **Manual run:** Actions → backup → Run workflow (environment production; backup, or verify only).
 
 *Setup, owner only, values never in Git or chat:*
 1. **Read-only database role**, staging first, then production. As the operator, in psql or Neon's SQL Editor on the branch:
