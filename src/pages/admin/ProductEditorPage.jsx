@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { useLocation, useNavigate, useParams } from 'react-router-dom'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useBeforeUnload, useBlocker, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Icon } from '../../components/admin/AdminIcons.jsx'
 import { Card, PageHeading, RowMenu, StatusBadge } from '../../components/admin/AdminUI.jsx'
 import { stockStatus } from '../../components/admin/admin-helpers.js'
@@ -10,9 +10,10 @@ import { ConfirmDialog, Modal } from '../../components/common/Overlays.jsx'
 import { uploadMediaBatch } from '../../api/media.js'
 import { ApiError } from '../../api/client.js'
 import {
-  createAdminProductOnce,
+  createAdminProduct,
   deleteAdminProduct,
   getAdminProduct,
+  getAdminProductByCreationKey,
   productForEditor,
   productPayload,
   saveAdminProduct,
@@ -47,7 +48,7 @@ import {
 // description on the left, the media row and the options and variants
 // modules on the right, each managed in its own centred dialog. Field edits
 // stay a draft until Save, which writes the PostgreSQL Product aggregate.
-// Save only refuses malformed values, so an unfinished Draft saves. Activate is the strict gate (readiness): it
+// Save requires Brand and Category; other unfinished Draft fields may remain empty. Activate is the strict gate (readiness): it
 // saves the product as Active only when it is ready to sell; otherwise
 // nothing changes, an error toast says so and every problem is marked where
 // it is (the field, and its card's exact lines). Return to Draft, Archive
@@ -235,6 +236,8 @@ const MEDIA_TABS = [
   ['archived', 'Archived images'],
 ]
 const MEDIA_START = { tab: 'active', pending: [], refused: [], summary: null, over: false, describing: null }
+const CREATION_KEY_STORAGE = 'sf-product-creation-key'
+const CREATION_PENDING_STORAGE = 'sf-product-creation-pending'
 
 function formFor(product, catalog) {
   if (!product) {
@@ -328,14 +331,16 @@ function formFor(product, catalog) {
 
 /**
  * Save's check, in page order (basics, then media, options, variants):
- * malformed values only. A Draft may lack anything else: its name (listed as
- * "Untitled product" meanwhile), brand, category, SKU, base price, photos or
+ * Brand and Category plus valid values. A Draft may lack its name (listed as
+ * "Untitled product" meanwhile), SKU, base price, photos or
  * their descriptions, option values, variant SKUs, gallery images or stock.
  * Completeness is Activate's (readiness); a product already live or archived
  * keeps a description on every photo.
  */
 function productErrors(form) {
   const errors = {}
+  if (!form.brandSlug) errors['product-brand'] = 'Choose a brand.'
+  if (!form.category) errors['product-category'] = 'Choose a category.'
   const sku = liveGroups(form.groups).length ? '' : form.sku.trim()
   if (sku && !SKU.test(sku)) errors['product-sku'] = 'Use letters, numbers and dashes only.'
   const price = form.basePrice.trim()
@@ -508,7 +513,6 @@ function ProductEditor({ id }) {
   const [saving, setSaving] = useState(false)
   const [serverErrors, setServerErrors] = useState({})
   const [stockWarning, setStockWarning] = useState(false)
-  const createRequest = useRef(null)
   // Which problems show, live as the form changes: Save's ('save'), Activate's ('activate', Save's
   // included), or none until one of them is tried.
   const [check, setCheck] = useState(null)
@@ -522,15 +526,67 @@ function ProductEditor({ id }) {
   // being edited (one history entry per edit).
   const mediaPreviews = useRef(new Set())
   const mediaUploading = useRef(false)
+  const savingRef = useRef(false)
+  const creationKey = useRef(null)
+  const adoptedId = useRef(null)
+  const allowNavigation = useRef(false)
+  const dirty = Boolean(form && initial && JSON.stringify(form) !== JSON.stringify(initial)) || media.pending.length > 0
+  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+    dirty && !allowNavigation.current && currentLocation.pathname !== nextLocation.pathname,
+  )
+  useBeforeUnload(useCallback((event) => {
+    if (!dirty || allowNavigation.current) return
+    event.preventDefault()
+    event.returnValue = ''
+  }, [dirty]))
   // Back to the list as it was left (its filters ride in the address).
   const backTo = `/admin/products${location.state?.back ?? ''}`
 
   useEffect(() => {
     let active = true
     if (!id) {
-      createAdminProductOnce(createRequest)
-        .then((created) => active && navigate(`/admin/products/${created.id}`, { replace: true, state: location.state }))
-        .catch(() => active && setLoadState('error'))
+      // oxlint-disable-next-line react/set-state-in-effect -- the route change starts a fresh asynchronous recovery.
+      setLoadState('loading')
+      const unresolved = sessionStorage.getItem(CREATION_PENDING_STORAGE) === 'true'
+      const key = unresolved ? sessionStorage.getItem(CREATION_KEY_STORAGE) : crypto.randomUUID()
+      if (!key) sessionStorage.removeItem(CREATION_PENDING_STORAGE)
+      const nextKey = key || crypto.randomUUID()
+      sessionStorage.setItem(CREATION_KEY_STORAGE, nextKey)
+      creationKey.current = nextKey
+      if (!unresolved || !key) {
+        const next = formFor(null, { products: [] })
+        setProduct(null)
+        setInitial(next)
+        setForm(next)
+        allowNavigation.current = false
+        setLoadState('ready')
+        return () => { active = false }
+      }
+      getAdminProductByCreationKey(nextKey)
+        .then((created) => {
+          if (!active) return
+          sessionStorage.removeItem(CREATION_KEY_STORAGE)
+          sessionStorage.removeItem(CREATION_PENDING_STORAGE)
+          creationKey.current = null
+          allowNavigation.current = true
+          navigate(`/admin/products/${created.id}`, { replace: true, state: location.state })
+        })
+        .catch((error) => {
+          if (!active) return
+          if (!(error instanceof ApiError) || error.status !== 404) { setLoadState('error'); return }
+          const next = formFor(null, { products: [] })
+          setProduct(null)
+          setInitial(next)
+          setForm(next)
+          allowNavigation.current = false
+          setLoadState('ready')
+        })
+      return () => { active = false }
+    }
+    if (adoptedId.current === id) {
+      adoptedId.current = null
+      allowNavigation.current = false
+      setLoadState('ready')
       return () => { active = false }
     }
     // Always the saved Product: history state survives a reload, so a copy kept there would show a
@@ -543,6 +599,7 @@ function ProductEditor({ id }) {
         const next = formFor(adapted, { products: [adapted] })
         setInitial(next)
         setForm(next)
+        allowNavigation.current = false
         setLoadState('ready')
       })
       .catch((error) => active && setLoadState(error instanceof ApiError && error.status === 404 ? 'not_found' : 'error'))
@@ -595,7 +652,7 @@ function ProductEditor({ id }) {
     return <div className="admin-page pe-page"><PageHeading title="Product couldn’t be loaded" description="Check your connection, then try again." /><Button onClick={() => window.location.reload()}>Try again</Button></div>
   }
 
-  if (loadState === 'not_found' || !product || !form) {
+  if (loadState === 'not_found' || (id && !product) || !form) {
     return (
       <div className="admin-page pe-page">
         <PageHeading title="Product not found" description="It may have been deleted." />
@@ -645,20 +702,35 @@ function ProductEditor({ id }) {
    * editor open: an existing product takes its saved state (nothing left
    * unsaved), a new one takes its own address. The toast confirms.
    */
-  const API_FIELDS = { name: 'product-name', productSku: 'product-sku', basePriceCents: 'product-price', salePriceCents: 'product-sale', media: 'product-images', variants: 'product-variants' }
+  const API_FIELDS = { brandId: 'product-brand', categoryId: 'product-category', name: 'product-name', productSku: 'product-sku', basePriceCents: 'product-price', salePriceCents: 'product-sale', media: 'product-images', variants: 'product-variants' }
   async function store(status, acknowledge = false) {
-    if (saving) return false
+    if (savingRef.current) return false
+    savingRef.current = true
     setSaving(true)
     setServerErrors({})
     try {
       const built = buildProduct(live, context)
-      let stored = await saveAdminProduct(product.id, productPayload(built, catalog, acknowledge))
-      if (status && stored.status !== status) stored = await setAdminProductStatus(product.id, status)
-      const adapted = productForEditor(stored)
-      setProduct(adapted)
-      const saved = formFor(adapted, { ...catalog, products: [adapted] })
-      setInitial(saved)
-      setForm(saved)
+      const payload = productPayload(built, catalog, acknowledge)
+      if (!product) sessionStorage.setItem(CREATION_PENDING_STORAGE, 'true')
+      let stored = product ? await saveAdminProduct(product.id, payload) : await createAdminProduct(payload, creationKey.current)
+      const adopt = (value) => {
+        const adapted = productForEditor(value)
+        setProduct(adapted)
+        const saved = formFor(adapted, { ...catalog, products: [adapted] })
+        setInitial(saved)
+        setForm(saved)
+      }
+      if (!product) {
+        adopt(stored)
+        sessionStorage.removeItem(CREATION_KEY_STORAGE)
+        sessionStorage.removeItem(CREATION_PENDING_STORAGE)
+        creationKey.current = null
+        adoptedId.current = stored.id
+        allowNavigation.current = true
+        navigate(`/admin/products/${stored.id}`, { replace: true, state: location.state })
+      }
+      if (status && stored.status !== status) stored = await setAdminProductStatus(stored.id, status)
+      adopt(stored)
       setCheck(null)
       setStockWarning(false)
       showToast(status === 'active' ? 'Product activated.' : 'Product saved.')
@@ -678,7 +750,11 @@ function ProductEditor({ id }) {
         if (!found['product-sku'] && variant) setPanel('variants')
         setFocusId(found['product-sku'] ? 'product-sku' : variant ?? 'pe-manage-variants')
         showToast(status === 'active' ? 'Product can’t be activated. Fix the highlighted fields.' : 'Couldn’t save the product. Fix the highlighted fields.', 'error')
+      } else if (error instanceof ApiError && error.code === 'product_creation_conflict') {
+        setServerErrors({ form: `${error.message} Refresh this page to open the product already created with this key.` })
+        showToast('This creation request already produced a different product. Refresh to recover it.', 'error')
       } else {
+        if (!product && error instanceof ApiError && error.status < 500) sessionStorage.removeItem(CREATION_PENDING_STORAGE)
         const mapped = error instanceof ApiError && error.fields
           ? Object.fromEntries(Object.entries(error.fields).map(([key, message]) => [API_FIELDS[key] ?? key, message]))
           : { form: 'Product could not be saved. Your changes are still here; try again.' }
@@ -688,6 +764,7 @@ function ProductEditor({ id }) {
       }
       return false
     } finally {
+      savingRef.current = false
       setSaving(false)
     }
   }
@@ -699,7 +776,7 @@ function ProductEditor({ id }) {
     setFocusId(keys.find((key) => !panelOf(key)) ?? `pe-manage-${panelName}`)
   }
 
-  /** Save refuses only malformed values (an unfinished Draft saves): an error toast, and each one marked where it is. */
+  /** Save requires Brand and Category and refuses malformed values (an unfinished Draft saves): an error toast, and each one marked where it is. */
   async function save(event) {
     event.preventDefault()
     const found = productErrors(live)
@@ -736,6 +813,7 @@ function ProductEditor({ id }) {
     setSaving(true)
     try {
       await deleteAdminProduct(product.id)
+      allowNavigation.current = true
       navigate(backTo)
       showToast('Product deleted.')
     } catch (error) {
@@ -791,7 +869,7 @@ function ProductEditor({ id }) {
   const cardMenu = (src) => `[data-image="${CSS.escape(src)}"] .admin-row-action`
   const retryButton = (src) => `[data-pending="${CSS.escape(src)}"] .pe-retry`
   function openMedia() {
-    setMediaState(MEDIA_START)
+    setMediaState((current) => ({ ...current, refused: [], summary: null, over: false }))
     setPanel('media')
   }
   /** Chosen or dropped files wait as previews for Upload; a file of another type, over 3 MB or past the cap is turned away, and says why. */
@@ -812,6 +890,7 @@ function ProductEditor({ id }) {
    * the mock Product association. Results stay in selection order.
    */
   async function uploadItems(chosen) {
+    if (!product) return []
     if (mediaUploading.current) return
     if (chosen.length === 0) return
     mediaUploading.current = true
@@ -916,14 +995,10 @@ function ProductEditor({ id }) {
     variantSku({ sku: form.sku.trim() || 'SKU' }, { options: Object.fromEntries(values.map((value, i) => [i, value])) })
   const stocks = rows.map(({ key }) => live.variants[key]?.stock.trim() ?? '')
   const inStock = stocks.reduce((sum, stock) => sum + (Number(stock) || 0), 0)
-  const dirty = JSON.stringify(form) !== JSON.stringify(initial)
   const cover = form.images[0]
   const close = () => setPanel(null)
   const closeMedia = () => {
     if (mediaUploading.current) return
-    releaseProductMedia(media.pending)
-    mediaPreviews.current.clear()
-    setMediaState(MEDIA_START)
     setPanel(null)
   }
   const groupNames = valued.map((group) => group.name.trim()).filter(Boolean)
@@ -963,7 +1038,7 @@ function ProductEditor({ id }) {
             <div className="admin-fields pe-fields">
               <Input {...field('name', 'name')} label="Name" maxLength={80} required />
               <div className="pe-row pe-row--2">
-                <Select {...field('brand', 'brandSlug')} label={optional('Brand')}>
+                <Select {...field('brand', 'brandSlug')} label="Brand" required>
                   <option value="">Choose a brand</option>
                   {catalog.brands.map((brand) => (
                     <option key={brand.slug} value={brand.slug}>
@@ -972,7 +1047,7 @@ function ProductEditor({ id }) {
                     </option>
                   ))}
                 </Select>
-                <Select {...field('category', 'category')} label={optional('Category')}>
+                <Select {...field('category', 'category')} label="Category" required>
                   <option value="">Choose a category</option>
                   {flattenTree(catalog.categories).map(({ node }) => (
                     <option key={node.slug} value={node.slug}>
@@ -1172,12 +1247,12 @@ function ProductEditor({ id }) {
                   <span className="pe-pending__details">
                     <span className="pe-pending__name">{item.file.name}</span>
                     <span className={`pe-pending__status is-${item.status}`}>
-                      {item.status === 'pending' ? 'Ready to upload' : item.status === 'uploading' ? 'Uploading\u2026' : 'Upload failed'}
+                      {item.status === 'pending' ? (product ? 'Ready to upload' : 'Ready after the product is saved') : item.status === 'uploading' ? 'Uploading\u2026' : 'Upload failed'}
                     </span>
                     {item.error && <span className="pe-pending__error">{item.error}</span>}
                   </span>
                   <span className="pe-pending__actions">
-                    {item.status === 'error' && (
+                    {product && item.status === 'error' && (
                       <button className="pe-text-button pe-retry" type="button" onClick={() => uploadItems([item])}>
                         Retry<span className="visually-hidden"> {item.file.name}</span>
                       </button>
@@ -1201,16 +1276,18 @@ function ProductEditor({ id }) {
               : spaces > 0
                 ? 'No space remaining after the selected images.'
                 : 'The gallery is full: archive an image to add another.'}{' '}
-            Uploaded files and their Product assignment persist when you save the Product.
+            {product ? 'Uploaded files and their Product assignment persist when you save the Product.' : 'Selected files stay on this device until you save the Product.'}
           </p>
           <Button
             className="pe-upload"
-            disabled={readyToUpload.length === 0 && failedUploads.length === 0}
+            disabled={!product || (readyToUpload.length === 0 && failedUploads.length === 0)}
             loading={isUploading}
             loadingText={'Uploading\u2026'}
             onClick={uploadChosen}
           >
-            {readyToUpload.length > 0
+            {!product
+              ? 'Save product before uploading'
+              : readyToUpload.length > 0
               ? `Upload selected images (${readyToUpload.length})`
               : failedUploads.length > 0
                 ? `Retry failed uploads (${failedUploads.length})`
@@ -1648,14 +1725,28 @@ function ProductEditor({ id }) {
         danger
         busy={saving}
       />
+      <ConfirmDialog
+        open={blocker.state === 'blocked'}
+        onCancel={() => blocker.reset?.()}
+        onConfirm={() => {
+          if (savingRef.current) return
+          allowNavigation.current = true
+          blocker.proceed?.()
+        }}
+        title="Leave without saving?"
+        message="Your unsaved product changes and any images still on this device will be lost."
+        confirmLabel="Leave page"
+        cancelLabel="Stay"
+        danger
+        busy={saving}
+      />
     </div>
   )
 }
 
-/** Keyed by product, so moving from one product's editor to another starts a fresh form. */
 function ProductEditorPage() {
   const { id } = useParams()
-  return <ProductEditor key={id ?? 'new'} id={id} />
+  return <ProductEditor id={id === 'new' ? undefined : id} />
 }
 
 export default ProductEditorPage

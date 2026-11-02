@@ -13,7 +13,7 @@ import {
   getRevenue,
   getTransactions,
   markAllNotificationsRead,
-  cancelOrdersAsSpam,
+  markWhishPaid,
   placeOrder,
   runOrderAction,
   setNotificationRead,
@@ -60,19 +60,19 @@ test('Order API helpers use the public and protected contracts with exact mutati
   assert.equal((await placeOrder(body)).reference, 'SF-ABC234')
   assert.equal((await trackOrder({ trackingId: 'SF-ABC234', phone: '03 123 456' })).reference, 'SF-ABC234')
   await getOrders({ page: 2, search: 'SF-ABC234', status: '', period: '7' })
-  await getOrder('7'); await getOrderEmails('7'); await runOrderAction('7', 'confirm'); await cancelOrdersAsSpam(['7', '8'])
+  await getOrder('7'); await getOrderEmails('7'); await runOrderAction('7', 'confirm'); await markWhishPaid('7', 'WH-7')
   await getTransactions({ page: 1, status: 'reversed' }); await getRevenue(30); await getOverview(); await getNotifications()
   await setNotificationRead('9', true); await markAllNotificationsRead(); await deleteNotification('9')
   assert.deepEqual(calls.map(({ method, url }) => `${method} ${url}`), [
     'POST /api/v1/storefront/orders', 'POST /api/v1/storefront/track-order',
     'GET /api/v1/admin/orders?page=2&search=SF-ABC234&period=7', 'GET /api/v1/admin/orders/7',
-    'GET /api/v1/admin/orders/7/emails', 'POST /api/v1/admin/orders/7/confirm', 'POST /api/v1/admin/orders/cancel-spam',
+    'GET /api/v1/admin/orders/7/emails', 'POST /api/v1/admin/orders/7/confirm', 'POST /api/v1/admin/orders/7/mark-whish-paid',
     'GET /api/v1/admin/finance/transactions?page=1&status=reversed', 'GET /api/v1/admin/finance/revenue?days=30',
     'GET /api/v1/admin/overview', 'GET /api/v1/admin/notifications', 'PATCH /api/v1/admin/notifications/9',
     'PATCH /api/v1/admin/notifications/read-all', 'DELETE /api/v1/admin/notifications/9',
   ])
   assert.deepEqual(calls[0].body, body)
-  assert.deepEqual(calls[6].body, { orderIds: ['7', '8'] })
+  assert.deepEqual(calls[6].body, { publicId: 'WH-7' })
   assert.deepEqual(calls[11].body, { read: true })
 })
 
@@ -274,13 +274,14 @@ test('Admin Orders, finance and bell are server-backed with guarded actions and 
   ])
   for (const text of [orders, finance, overview, layout, api]) assert.doesNotMatch(text, /mock-admin|useOrders|transactionsOf|revenueCents\(|useNotifications/)
   assert.match(orders, /shown\.allowedActions/)
-  for (const action of ['confirm', 'cancel', 'out_for_delivery', 'delivery_failed', 'cancel_spam', 'bulk_spam']) assert.match(orders, new RegExp(action))
-  // COD only (D24): no Whish recording; a Whish reference recorded before is still shown.
-  assert.doesNotMatch(orders, /markWhishPaid|mark-whish-paid|whish-form/)
-  assert.match(orders, /cancelOrdersAsSpam\(\[\.\.\.selected\]\)[\s\S]*orders_not_pending/)
+  for (const action of ['confirm', 'cancel', 'out_for_delivery', 'delivery_failed', 'mark_whish_paid']) assert.match(orders, new RegExp(action))
+  assert.match(orders, /Record verified Whish payment/)
+  assert.match(orders, /Record verified payment/)
+  assert.doesNotMatch(orders, /cancel_spam|bulk_spam|cancelOrdersAsSpam|Cancel as spam/)
+  assert.match(orders, /markWhishPaid\(id, publicId\)/)
   assert.match(orders, /busyAction/)
   assert.match(orders, /dispatch_stock_shortage[\s\S]*Restore stock before dispatch/)
-  assert.match(orders, /Whish Public ID/)
+  assert.match(orders, /Whish transaction reference/)
   assert.match(orders, /ConfirmDialog[\s\S]*Cancel order[\s\S]*delivery as failed/)
   assert.match(orders, /getOrderEmails/)
   assert.match(orders, /Customer acknowledgment/)
@@ -324,17 +325,17 @@ test('Admin Order email delivery loads on its own, drops stale responses and kee
   for (const banned of ['Delivered', 'Opened', 'Bounced']) assert.doesNotMatch(adminHelpers, new RegExp(`label: '${banned}'`))
   assert.match(adminHelpers, /pending: \{ label: 'Pending', tone: 'neutral' \}/)
   // An Order action keeps the drawer on the acted Order (it used to drop the id and stick on "Loading Order…").
-  assert.match(orders, /setDetail\(\{ status: 'ready', id: selectedId, order \}\); setAsking\(null\)/)
+  assert.match(orders, /setDetail\(\(current\) => current\.id === id \? \{ status: 'ready', id, order \} : current\)/)
   assert.match(adminCss, /\.order-email \.order-facts > div \{\s*flex-direction: column;/)
 })
 
 test('a refused Order action re-reads the Order, and a lost-answer checkout explains itself', async () => {
   // A successful action re-reads the email state too: a cancellation queues the customer's email.
-  assert.ok((await (await import('node:fs/promises')).readFile(new URL('../../src/pages/admin/OrdersPage.jsx', import.meta.url), 'utf8')).includes('load(); setEmailAttempt((n) => n + 1);'))
+  assert.ok((await (await import('node:fs/promises')).readFile(new URL('../../src/pages/admin/OrdersPage.jsx', import.meta.url), 'utf8')).includes('load(); setEmailAttempt((n) => n + 1)'))
   const { readFile } = await import('node:fs/promises')
   const read = (file) => readFile(new URL(`../../${file}`, import.meta.url), 'utf8')
   const [orders, checkout] = await Promise.all([read('src/pages/admin/OrdersPage.jsx'), read('src/pages/storefront/CheckoutPage.jsx')])
-  assert.match(orders, /const id = detail\.order\.id; load\(\); getOrder\(id\)\.then\(\(order\) => setDetail\(\(current\) => current\.id === id \? \{ status: 'ready', id, order \} : current\)/)
+  assert.match(orders, /load\(\); getOrder\(id\)\.then\(\(order\) => setDetail\(\(current\) => current\.id === id \? \{ status: 'ready', id, order \} : current\)/)
   assert.match(checkout, /error\.code === 'checkout_already_processed'[\s\S]*This Order was already placed/)
 })
 

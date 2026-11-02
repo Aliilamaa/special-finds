@@ -8,7 +8,7 @@ import {
   validateOrderId,
   validateOrderList,
   validateRevenue,
-  validateSpamCancel,
+  validateWhishPayment,
   validateTrackOrder,
   validateTransactionList,
 } from '../validation/orders.js'
@@ -57,12 +57,9 @@ export function createAdminOrdersRouter({ service }) {
   router.get('/', handle(async (req, res) => res.json(await service.list(validateOrderList(req.query)))))
   router.get('/:id/emails', handle(async (req, res) => res.json({ emails: await service.emails(validateOrderId(req.params.id)) })))
   router.get('/:id', handle(async (req, res) => res.json({ order: await service.get(validateOrderId(req.params.id)) })))
-  // Bulk cancel as spam (D10): all or nothing, no customer email, audited per Order.
-  router.post('/cancel-spam', handle(async (req, res) => res.json(await service.cancelSpam(validateSpamCancel(req.body).orderIds, req.admin.id, { req }))))
-  // COD only (D24): refused with 409 for any Order; kept so an old client gets a clear answer rather than a 404.
-  router.post('/:id/mark-whish-paid', handle(async (req) => {
-    validateOrderId(req.params.id)
-    await service.markWhishPaid()
+  router.post('/:id/mark-whish-paid', handle(async (req, res) => {
+    const id = validateOrderId(req.params.id)
+    res.json({ order: await service.markWhishPaid(id, validateWhishPayment(req.body), req.admin.id) })
   }))
   router.post('/:id/:action', handle(async (req, res) => {
     const id = validateOrderId(req.params.id)

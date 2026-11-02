@@ -89,7 +89,8 @@ test('no Inventory mock ownership or browser persistence remains', async () => {
   const files = await Promise.all(['data/mock-store.js', 'pages/admin/CatalogPages.jsx', 'pages/admin/OverviewPage.jsx', 'pages/admin/ProductEditorPage.jsx', 'api/inventory.js'].map(source))
   const all = files.join('\n')
   assert.doesNotMatch(all, /\b(adjustStock|setVariantStock|setStockThreshold|stockLog|inventoryRows|stockHistory|reservedUnits|SAMPLE_HISTORY|SEED_STOCK|inventoryLink)\b/)
-  assert.doesNotMatch(all, /localStorage|sessionStorage/)
+  assert.doesNotMatch(files.filter((_, index) => index !== 3).join('\n'), /localStorage|sessionStorage/)
+  assert.doesNotMatch(files[3], /localStorage|sessionStorage.*(?:stock|inventory)/i)
   assert.doesNotMatch(files[0], /stock:|\.stock \+|stockUnset: undefined/)
 })
 

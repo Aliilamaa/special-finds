@@ -342,6 +342,29 @@ test('Website Content publishes append-only versions with the authenticated Admi
   )
 })
 
+test('each public policy selects its own latest published version and preserves earlier versions', async () => {
+  const policies = {
+    delivery: 'delivery_policy', cancellationRefund: 'cancellation_refund_policy',
+    privacy: 'privacy_policy', termsAndConditions: 'terms_and_conditions',
+  }
+  for (const [key, section] of Object.entries(policies)) {
+    for (let version = 1; version <= 2; version++) {
+      const response = await request('POST', `/api/v1/admin/website-content/${section}`, {
+        body: { title: `${key} ${version}`, body: `${key} version ${version}\n\n<script>plain text</script>` },
+      })
+      assert.equal(response.status, 201)
+      assert.equal((await response.json()).content.version, version)
+    }
+    const result = await request('GET', '/api/v1/storefront', { authenticated: false })
+    assert.equal(result.headers.get('cache-control'), 'no-store')
+    const current = (await result.json()).content.policies[key]
+    assert.equal(current.title, `${key} 2`)
+    assert.equal(current.body, `${key} version 2\n\n<script>plain text</script>`)
+    assert.ok(current.publishedAt)
+    assert.equal((await pool.query('SELECT version FROM content_versions WHERE section=$1 ORDER BY version', [section])).rows.length, 2)
+  }
+})
+
 test('Website Content validates sections, bar limits, policy structure, and mass assignment', async () => {
   for (const section of ['not_real', 'invalid_section', 'null']) {
     assert.equal((await request('POST', `/api/v1/admin/website-content/${section}`, { body: {} })).status, 422)

@@ -1,4 +1,6 @@
+import { draftProduct } from './product-fixture.js'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { after, before, beforeEach, test } from 'node:test'
 import sharp from 'sharp'
@@ -47,7 +49,7 @@ const client = {
 async function json(method, route, body) {
   const response = await fetch(`${baseUrl}${route}`, {
     method,
-    headers: { Cookie: cookie, Origin: config.appOrigin, 'Content-Type': 'application/json' },
+    headers: { Cookie: cookie, Origin: config.appOrigin, 'Content-Type': 'application/json', ...(method === 'POST' && route === '/api/v1/admin/products' ? { 'Idempotency-Key': randomUUID() } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   return response
@@ -131,7 +133,7 @@ test('R2 upload feeds Product, Category, Brand, and storefront DTOs through the 
   const brand = (await brandResponse.json()).brand
   assert.equal(brand.logo.url, media.url)
 
-  const draftResponse = await json('POST', '/api/v1/admin/products')
+  const draftResponse = await json('POST', '/api/v1/admin/products', draftProduct({ categoryId: category.id, brandId: brand.id }))
   assert.equal(draftResponse.status, 201)
   const draft = (await draftResponse.json()).product
   const productResponse = await json('PUT', `/api/v1/admin/products/${draft.id}`, {
@@ -164,7 +166,7 @@ test('an R2 write failure is safe and creates no media row or association', asyn
   assert.equal((await json('POST', '/api/v1/admin/brands', {
     name: 'Unchanged Brand', logoMediaId: null, position: 1,
   })).status, 201)
-  assert.equal((await json('POST', '/api/v1/admin/products')).status, 201)
+  assert.equal((await json('POST', '/api/v1/admin/products', draftProduct({ categoryId: '1', brandId: '1' }))).status, 201)
   failWrites = true
   const response = await upload()
   const body = await response.text()

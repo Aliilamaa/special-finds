@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { withTransaction } from '../db/pool.js'
 import {
   findProduct,
@@ -14,6 +15,7 @@ const conflict = (code, message, fields) => new HttpError(409, code, message, fi
 const invalid = (fields) => new HttpError(422, 'validation_error', 'The request contains invalid fields.', { fields })
 
 const SKU_TAKEN = 'This SKU is already in use. Enter a unique SKU.'
+const creationHash = (values) => createHash('sha256').update(JSON.stringify(values)).digest('hex')
 
 /**
  * The payload fields (productSku, variants.<index>.sku) whose SKU is in `taken` (lowercase keys owned
@@ -358,6 +360,8 @@ function structuralErrors(product, { activation = false } = {}) {
   const activeVariants = product.variants.filter(({ isActive }) => isActive)
   if (activeVariants.some(({ configuredSalePriceCents, priceCents }) => configuredSalePriceCents != null && priceCents != null && configuredSalePriceCents >= priceCents)) fields.variants = 'Each sale price must be lower than its effective regular price.'
   if (!product.name) fields.name = 'Add a product name.'
+  if (!product.brand) fields.brandId = 'Choose a brand.'
+  if (!product.category) fields.categoryId = 'Choose a category.'
   // A simple Product sells under its Product SKU; a configurable one under each Variant's SKU.
   if (!configurable(product.options) && !product.productSku) fields.productSku = 'Add a Product SKU.'
   if (!(product.basePriceCents > 0)) fields.basePriceCents = 'Add a base price above 0.'
@@ -376,6 +380,66 @@ function structuralErrors(product, { activation = false } = {}) {
 }
 
 export function createProductService({ db, baseUrl, adminId, storage, logger = console }) {
+  async function saveProduct(id, values, currentAdminId, creationKey = null) {
+    try {
+      // A configurable Product has no Product SKU: it is dropped, so it never blocks a Variant SKU.
+      if (configurable(values.options)) values = { ...values, productSku: null }
+      const payloadHash = creationKey && creationHash(values)
+      await withTransaction(db, async (client) => {
+        const references = {}
+        const existing = (await client.query(
+          `SELECT EXISTS(SELECT id FROM brands WHERE id=$1 FOR KEY SHARE) AS brand,
+                  EXISTS(SELECT id FROM categories WHERE id=$2 FOR KEY SHARE) AS category`,
+          [values.brandId, values.categoryId],
+        )).rows[0]
+        if (!existing.brand) references.brandId = 'Choose an existing brand.'
+        if (!existing.category) references.categoryId = 'Choose an existing category.'
+        if (Object.keys(references).length) throw invalid(references)
+        if (!id) {
+          const inserted = await client.query(
+            `INSERT INTO products (status,creation_key,creation_payload_hash)
+             VALUES ('draft',$1,$2) ON CONFLICT (creation_key) DO NOTHING RETURNING id`,
+            [creationKey, payloadHash],
+          )
+          if (!inserted.rowCount) {
+            const existing = (await client.query('SELECT id,creation_payload_hash FROM products WHERE creation_key=$1 FOR UPDATE', [creationKey])).rows[0]
+            if (!existing || existing.creation_payload_hash !== payloadHash) {
+              throw conflict('product_creation_conflict', 'This product creation key was already used with different details. Reload the Product Editor to recover the original product.')
+            }
+            id = String(existing.id)
+            return
+          }
+          id = String(inserted.rows[0].id)
+        }
+        const row = await findProduct(client, id, { lock: true }); if (!row) throw notFound()
+        // A SKU owned by another Product or Variant, or repeated in this payload, is named on its own field.
+        const skus = [values.productSku, ...values.variants.map(({ sku }) => sku)].filter(Boolean).map((sku) => sku.toLowerCase())
+        if (skus.length) {
+          const taken = new Set((await client.query(
+            `SELECT registry.sku_key FROM sku_registry registry LEFT JOIN product_variants variant ON variant.id = registry.variant_id
+             WHERE registry.sku_key = ANY($1::text[]) AND COALESCE(registry.product_id, variant.product_id) <> $2`,
+            [skus, id],
+          )).rows.map(({ sku_key: key }) => key))
+          const fields = skuFields(values, taken)
+          if (Object.keys(fields).length) throw skuTaken(fields)
+        }
+        const slug = row.slug ?? (values.name ? await allocateSlug(client, values.name) : null)
+        await client.query(`UPDATE products SET name=$2,slug=$3,sku=$4,description=$5,brand_id=$6,category_id=$7,base_price_cents=$8,base_sale_price_cents=$9,is_best_seller=$10 WHERE id=$1`, [id, values.name, slug, values.productSku, values.description, values.brandId, values.categoryId, values.basePriceCents, values.salePriceCents, values.isBestSeller])
+        await normalizeKd(client, id, values.isKdRecommendation, values.kdRecommendationOrder ?? 1)
+        const media = await reconcileMedia(client, id, values.media)
+        const options = await reconcileOptions(client, id, values.options)
+        await reconcileVariants(client, id, values.variants, options, media, values.acknowledgeStockBelowReserved, currentAdminId ?? adminId)
+        const product = productDto(await findProduct(client, id), await findProductParts(client, id), baseUrl)
+        const fields = structuralErrors(product)
+        if (product.variants.some(({ isActive, configuredSalePriceCents, priceCents }) => isActive && configuredSalePriceCents != null && priceCents != null && configuredSalePriceCents >= priceCents)) throw invalid({ variants: fields.variants })
+        if (row.status === 'active') {
+          if (Object.keys(fields).length) throw invalid(fields)
+        }
+      })
+    } catch (error) { throw translate(error, values) }
+    return detail(db, id, baseUrl)
+  }
+
   return Object.freeze({
     async list(filters) {
       const [{ rows, total }, counts] = await Promise.all([findProducts(db, filters), productCounts(db)])
@@ -389,47 +453,13 @@ export function createProductService({ db, baseUrl, adminId, storage, logger = c
       }
     },
     get: (id) => detail(db, id, baseUrl),
-    async create() {
-      const id = await withTransaction(db, async (client) => {
-        const row = (await client.query("INSERT INTO products (status) VALUES ('draft') RETURNING id")).rows[0]
-        await client.query("INSERT INTO product_variants (product_id,combination_key,is_active) VALUES ($1,'',true)", [row.id])
-        return String(row.id)
-      })
-      return detail(db, id, baseUrl)
+    async getByCreationKey(key) {
+      const row = (await db.query('SELECT id FROM products WHERE creation_key=$1', [key])).rows[0]
+      if (!row) throw notFound()
+      return detail(db, String(row.id), baseUrl)
     },
-    async update(id, values, currentAdminId) {
-      try {
-        // A configurable Product has no Product SKU: it is dropped, so it never blocks a Variant SKU.
-        if (configurable(values.options)) values = { ...values, productSku: null }
-        await withTransaction(db, async (client) => {
-          const row = await findProduct(client, id, { lock: true }); if (!row) throw notFound()
-          // A SKU owned by another Product or Variant, or repeated in this payload, is named on its own field.
-          const skus = [values.productSku, ...values.variants.map(({ sku }) => sku)].filter(Boolean).map((sku) => sku.toLowerCase())
-          if (skus.length) {
-            const taken = new Set((await client.query(
-              `SELECT registry.sku_key FROM sku_registry registry LEFT JOIN product_variants variant ON variant.id = registry.variant_id
-               WHERE registry.sku_key = ANY($1::text[]) AND COALESCE(registry.product_id, variant.product_id) <> $2`,
-              [skus, id],
-            )).rows.map(({ sku_key: key }) => key))
-            const fields = skuFields(values, taken)
-            if (Object.keys(fields).length) throw skuTaken(fields)
-          }
-          const slug = row.slug ?? (values.name ? await allocateSlug(client, values.name) : null)
-          await client.query(`UPDATE products SET name=$2,slug=$3,sku=$4,description=$5,brand_id=$6,category_id=$7,base_price_cents=$8,base_sale_price_cents=$9,is_best_seller=$10 WHERE id=$1`, [id, values.name, slug, values.productSku, values.description, values.brandId, values.categoryId, values.basePriceCents, values.salePriceCents, values.isBestSeller])
-          await normalizeKd(client, id, values.isKdRecommendation, values.kdRecommendationOrder ?? 1)
-          const media = await reconcileMedia(client, id, values.media)
-          const options = await reconcileOptions(client, id, values.options)
-          await reconcileVariants(client, id, values.variants, options, media, values.acknowledgeStockBelowReserved, currentAdminId ?? adminId)
-          const product = productDto(await findProduct(client, id), await findProductParts(client, id), baseUrl)
-          const fields = structuralErrors(product)
-          if (product.variants.some(({ isActive, configuredSalePriceCents, priceCents }) => isActive && configuredSalePriceCents != null && priceCents != null && configuredSalePriceCents >= priceCents)) throw invalid({ variants: fields.variants })
-          if (row.status === 'active') {
-            if (Object.keys(fields).length) throw invalid(fields)
-          }
-        })
-      } catch (error) { throw translate(error, values) }
-      return detail(db, id, baseUrl)
-    },
+    create: (values, currentAdminId, creationKey) => saveProduct(null, values, currentAdminId, creationKey),
+    update: saveProduct,
     async setStatus(id, status) {
       try {
         await withTransaction(db, async (client) => {

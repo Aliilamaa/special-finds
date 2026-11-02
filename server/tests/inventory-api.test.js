@@ -1,4 +1,6 @@
+import { draftProduct, productReferences } from './product-fixture.js'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { after, before, beforeEach, test } from 'node:test'
 import { createApp } from '../app.js'
 import { loadConfig } from '../config.js'
@@ -16,6 +18,7 @@ function request(method, route, { body, session = cookie, origin = config.appOri
   if (session) headers.Cookie = session
   if (origin) headers.Origin = origin
   if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (method === 'POST' && route === '/products') headers['Idempotency-Key'] = randomUUID()
   return fetch(`${baseUrl}/api/v1/admin${route}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
 }
 const getJson = (route) => request('GET', route).then((response) => response.json())
@@ -245,9 +248,10 @@ test('Restock needed counts out-of-stock Variants (SKUs), never Products', async
 })
 
 test('Product Editor: a new Variant’s entered stock is logged like any editor change, atomically and once', async () => {
-  const create = await request('POST', '/products')
+  const references = await productReferences(pool)
+  const create = await request('POST', '/products', { body: draftProduct(references) })
   const product = (await create.json()).product
-  const base = { name: 'Editor', description: null, productSku: 'EDIT-1', categoryId: null, brandId: null, basePriceCents: 5000, salePriceCents: null, isBestSeller: false, isKdRecommendation: false, kdRecommendationOrder: null, media: [], acknowledgeStockBelowReserved: false }
+  const base = { name: 'Editor', description: null, productSku: 'EDIT-1', categoryId: references.categoryId, brandId: references.brandId, basePriceCents: 5000, salePriceCents: null, isBestSeller: false, isKdRecommendation: false, kdRecommendationOrder: null, media: [], acknowledgeStockBelowReserved: false }
   const options = [{ id: null, key: 'size', name: 'Size', position: 1, isActive: true, values: ['s', 'm', 'l'].map((key, index) => ({ id: null, key, label: key.toUpperCase(), position: index + 1, isActive: true, priceAdjustmentCents: 0 })) }]
   const variant = (key, sku, onHand) => ({ id: null, key, valueKeys: [key], sku, priceOverrideCents: null, salePriceOverrideCents: null, onHand, threshold: null, mediaKey: null, isActive: true })
   const failing = await request('PUT', `/products/${product.id}`, { body: { ...base, options, variants: [variant('s', 'EDIT-S', 4), variant('m', 'EDIT-S', 2), variant('l', 'EDIT-L', 1)] } })
@@ -275,9 +279,10 @@ test('Product Editor: a new Variant’s entered stock is logged like any editor 
 })
 
 test('Product Editor and Inventory share one stock, one derivation, one history', async () => {
-  const create = await request('POST', '/products')
+  const references = await productReferences(pool)
+  const create = await request('POST', '/products', { body: draftProduct(references) })
   const product = (await create.json()).product
-  const body = (onHand) => ({ name: 'Shared', description: null, productSku: 'SHARED-1', categoryId: null, brandId: null, basePriceCents: 5000, salePriceCents: null, isBestSeller: false, isKdRecommendation: false, kdRecommendationOrder: null, media: [], options: [], variants: [{ id: product.variants[0].id, key: 'default', valueKeys: [], sku: null, priceOverrideCents: null, salePriceOverrideCents: null, onHand, threshold: 3, mediaKey: null, isActive: true }], acknowledgeStockBelowReserved: false })
+  const body = (onHand) => ({ name: 'Shared', description: null, productSku: 'SHARED-1', categoryId: references.categoryId, brandId: references.brandId, basePriceCents: 5000, salePriceCents: null, isBestSeller: false, isKdRecommendation: false, kdRecommendationOrder: null, media: [], options: [], variants: [{ id: product.variants[0].id, key: 'default', valueKeys: [], sku: null, priceOverrideCents: null, salePriceOverrideCents: null, onHand, threshold: 3, mediaKey: null, isActive: true }], acknowledgeStockBelowReserved: false })
   assert.equal((await request('PUT', `/products/${product.id}`, { body: body(5) })).status, 200)
   const variantId = product.variants[0].id
   await order(product.id, variantId, 3)

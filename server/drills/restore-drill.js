@@ -86,7 +86,7 @@ async function seed(pool, mediaDir) {
   }
   await service.transition(ids[0], 'confirm', admin.id)
   await service.dispatch(ids[0], admin.id)
-  await service.transition(ids[1], 'cancel-spam', admin.id)
+  await service.transition(ids[1], 'cancel', admin.id)
   return { items, service, sessionCookie: `sf_admin=${sessionToken}` }
 }
 

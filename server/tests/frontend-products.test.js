@@ -3,9 +3,9 @@ import { readFile } from 'node:fs/promises'
 import { afterEach, test } from 'node:test'
 import {
   createAdminProduct,
-  createAdminProductOnce,
   deleteAdminProduct,
   getAdminProduct,
+  getAdminProductByCreationKey,
   getAdminProducts,
   loadPublicProducts,
   productForEditor,
@@ -31,36 +31,27 @@ const aggregate = {
 test('Product API functions use list, detail, create, aggregate save, lifecycle, and delete contracts', async () => {
   const calls = []
   globalThis.fetch = async (url, options = {}) => {
-    calls.push({ url, method: options.method ?? 'GET', body: options.body && JSON.parse(options.body) })
+    calls.push({ url, method: options.method ?? 'GET', headers: options.headers, body: options.body && JSON.parse(options.body) })
     if ((options.method ?? 'GET') === 'DELETE') return new Response(null, { status: 204 })
     if (url.includes('?')) return json({ items: [], pagination: { page: 1, pageSize: 10, total: 0, pages: 1 }, counts: {} })
     return json({ product: aggregate }, options.method === 'POST' ? 201 : 200)
   }
   await getAdminProducts({ page: 1, pageSize: 10, search: '', status: '', category: '', brand: '' })
   const loaded = await getAdminProduct('1')
-  const created = await createAdminProduct()
+  const recovered = await getAdminProductByCreationKey('d61b6795-1e72-47cc-b48f-b2f5e2c89017')
+  const created = await createAdminProduct({ brandId: '2', categoryId: '3' }, 'd61b6795-1e72-47cc-b48f-b2f5e2c89017')
   await saveAdminProduct('1', { name: null })
   await setAdminProductStatus('1', 'archived')
   await deleteAdminProduct('1')
-  assert.deepEqual(calls.map(({ method }) => method), ['GET','GET','POST','PUT','PATCH','DELETE'])
+  assert.deepEqual(calls.map(({ method }) => method), ['GET','GET','GET','POST','PUT','PATCH','DELETE'])
   assert.equal(calls[1].url, '/api/v1/admin/products/1')
-  assert.deepEqual(calls[4].body, { status: 'archived' })
+  assert.equal(calls[2].url, '/api/v1/admin/products/creation/d61b6795-1e72-47cc-b48f-b2f5e2c89017')
+  assert.deepEqual(calls[3].body, { brandId: '2', categoryId: '3' })
+  assert.equal(calls[3].headers['Idempotency-Key'], 'd61b6795-1e72-47cc-b48f-b2f5e2c89017')
+  assert.deepEqual(calls[5].body, { status: 'archived' })
   assert.deepEqual(loaded, aggregate)
+  assert.deepEqual(recovered, aggregate)
   assert.deepEqual(created, aggregate)
-})
-
-test('blank Draft creation reuses one POST throughout an effect lifecycle', async () => {
-  let posts = 0
-  globalThis.fetch = async () => {
-    posts += 1
-    return json({ product: aggregate }, 201)
-  }
-  const request = { current: null }
-  const first = createAdminProductOnce(request)
-  const replay = createAdminProductOnce(request)
-  assert.strictEqual(replay, first)
-  assert.deepEqual(await replay, aggregate)
-  assert.equal(posts, 1)
 })
 
 test('successful Admin Product changes invalidate the shared Home and Cart catalogue', async () => {
@@ -120,7 +111,8 @@ test('Admin Product pages are API-backed; the mock seed remains only for Admin m
   assert.match(editor, /optionSetup\.flatMap\(\(option\) =>\s*option\.values\.map\(\(value\) => \[value\.key, \{ option: option\.id,/)
   assert.match(editor, /options: Object\.fromEntries\(values\.map\(\(value\) => \[value\.option, value\.label\]\)\),/)
   assert.doesNotMatch(editor, /saveProduct|setProductStatus|deleteProduct|setVariantStock/)
-  assert.doesNotMatch(`${list}\n${editor}`, /localStorage|sessionStorage/)
+  assert.doesNotMatch(`${list}\n${editor}`, /localStorage/)
+  assert.match(editor, /sessionStorage\.getItem\(CREATION_KEY_STORAGE\)/)
   assert.match(seed, /export const MOCK_PRODUCTS/)
   assert.match(store, /useStorefrontCatalog/)
 })

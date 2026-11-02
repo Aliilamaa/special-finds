@@ -658,6 +658,21 @@ html:has(.sf-drawer[open]) {
   }
 }
 
+.sf-footer__policies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-lg);
+  margin-block-start: var(--space-lg);
+}
+
+.sf-footer__policies a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  color: inherit;
+  text-underline-offset: 0.2em;
+}
+
 /* Responsive -------------------------------------------------------------- */
 
 @media (max-width: 48rem) {

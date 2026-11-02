@@ -13,8 +13,7 @@ export const getOrders = (filters = {}, { signal } = {}) => apiRequest(`/admin/o
 export const getOrder = (id, { signal } = {}) => apiRequest(`/admin/orders/${id}`, { signal }).then(({ order }) => order)
 export const getOrderEmails = (id, { signal } = {}) => apiRequest(`/admin/orders/${id}/emails`, { signal }).then(({ emails }) => emails)
 export const runOrderAction = (id, action) => apiRequest(`/admin/orders/${id}/${action}`, { method: 'POST', body: {} }).then(({ order }) => order)
-// Cancel as spam (D10): all Pending or nothing; no customer email.
-export const cancelOrdersAsSpam = (orderIds) => apiRequest('/admin/orders/cancel-spam', { method: 'POST', body: { orderIds } })
+export const markWhishPaid = (id, publicId) => apiRequest(`/admin/orders/${id}/mark-whish-paid`, { method: 'POST', body: { publicId } }).then(({ order }) => order)
 
 export const getTransactions = (filters = {}, { signal } = {}) => apiRequest(`/admin/finance/transactions?${query(filters)}`, { signal })
 export const getRevenue = (days, { signal } = {}) => apiRequest(`/admin/finance/revenue?days=${days}`, { signal })

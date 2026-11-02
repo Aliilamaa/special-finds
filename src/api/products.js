@@ -137,11 +137,8 @@ function invalidatePublicProducts() {
 
 export const getAdminProducts = (filters) => apiRequest(`/admin/products?${params(filters)}`)
 export const getAdminProduct = (id) => apiRequest(`/admin/products/${id}`).then(({ product }) => product)
-export const createAdminProduct = () => apiRequest('/admin/products', { method: 'POST' }).then(({ product }) => product)
-export function createAdminProductOnce(request) {
-  request.current ??= createAdminProduct()
-  return request.current
-}
+export const getAdminProductByCreationKey = (key) => apiRequest(`/admin/products/creation/${key}`).then(({ product }) => product)
+export const createAdminProduct = (product, creationKey) => apiRequest('/admin/products', { method: 'POST', headers: { 'Idempotency-Key': creationKey }, body: product }).then(({ product: saved }) => { invalidatePublicProducts(); return saved })
 export const saveAdminProduct = (id, product) => apiRequest(`/admin/products/${id}`, { method: 'PUT', body: product }).then(({ product: saved }) => { invalidatePublicProducts(); return saved })
 export const setAdminProductStatus = (id, status) => apiRequest(`/admin/products/${id}/status`, { method: 'PATCH', body: { status } }).then(({ product }) => { invalidatePublicProducts(); return product })
 export const deleteAdminProduct = (id) => apiRequest(`/admin/products/${id}`, { method: 'DELETE' }).then(() => { invalidatePublicProducts() })

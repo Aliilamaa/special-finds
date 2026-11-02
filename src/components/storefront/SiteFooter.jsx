@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import { usePublicStorefront } from '../../api/store-content.js'
+import { POLICIES, usePublicStorefront } from '../../api/store-content.js'
 import { STOREFRONT_COPY } from '../../data/mock-store.js'
 import { INSTAGRAM_URL } from '../../data/navigation.js'
 import logoUrl from '../../assets/special-finds-logo.png'
@@ -65,6 +65,9 @@ function SiteFooter() {
           </div>
         </div>
 
+        <nav className="sf-footer__policies" aria-label="Store policies">
+          {POLICIES.map((policy) => <Link key={policy.key} to={`/policies/${policy.slug}`}>{policy.name}</Link>)}
+        </nav>
         <p className="sf-footer__bottom">
           © {CURRENT_YEAR} Special Finds
         </p>

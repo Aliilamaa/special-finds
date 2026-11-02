@@ -14,18 +14,42 @@ test('Product list separates loading, error, and empty states with server pagina
   assert.match(source, /result\.pagination/)
 })
 
-test('new Product creation survives effect replay and replaces /new with the returned Product route', async () => {
+test('new products stay local until a valid save; create and edit share required association controls', async () => {
   const source = await readFile(editorUrl, 'utf8')
-  assert.match(source, /const createRequest = useRef\(null\)/)
-  assert.match(source, /createAdminProductOnce\(createRequest\)/)
-  assert.match(source, /navigate\(`\/admin\/products\/\$\{created\.id\}`,[\s\S]*replace: true/)
-  // The editor always loads the saved Product: a copy kept in history state went stale after Save + reload.
-  assert.doesNotMatch(source, /createdProduct/)
-  assert.match(source, /getAdminProduct\(id\)[\s\S]*setLoadState\('ready'\)/)
-  assert.match(source, /catch\(\(\) => active && setLoadState\('error'\)\)/)
-  assert.match(source, /Product couldn/)
-  assert.match(source, /Try again/)
-  assert.doesNotMatch(source, /createStarted/)
+  assert.doesNotMatch(source, /createAdminProductOnce|createRequest/)
+  assert.match(source, /formFor\(null, \{ products: \[\] \}\)/)
+  assert.match(source, /createAdminProduct\(payload, creationKey\.current\)/)
+  assert.match(source, /getAdminProductByCreationKey\(nextKey\)/)
+  assert.match(source, /sessionStorage\.setItem\(CREATION_KEY_STORAGE, nextKey\)/)
+  assert.match(source, /sessionStorage\.getItem\(CREATION_PENDING_STORAGE\) === 'true'/)
+  assert.match(source, /sessionStorage\.setItem\(CREATION_PENDING_STORAGE, 'true'\)[\s\S]*createAdminProduct\(payload, creationKey\.current\)/)
+  assert.match(source, /sessionStorage\.removeItem\(CREATION_KEY_STORAGE\)[\s\S]*sessionStorage\.removeItem\(CREATION_PENDING_STORAGE\)/)
+  assert.match(source, /navigate\(`\/admin\/products\/\$\{stored\.id\}`,[\s\S]*replace: true/)
+  assert.match(source, /getAdminProduct\(id\)/)
+  assert.match(source, /field\('brand', 'brandSlug'\)\} label="Brand" required/)
+  assert.match(source, /field\('category', 'category'\)\} label="Category" required/)
+  assert.match(source, /errors\['product-brand'\] = 'Choose a brand.'/)
+  assert.match(source, /errors\['product-category'\] = 'Choose a category.'/)
+  assert.match(source, /brandId: 'product-brand', categoryId: 'product-category'/)
+})
+
+test('unsaved Product work blocks application and browser navigation, while successful adoption keeps deferred media', async () => {
+  const [source, main] = await Promise.all([
+    readFile(editorUrl, 'utf8'),
+    readFile(new URL('../../src/main.jsx', import.meta.url), 'utf8'),
+  ])
+  assert.match(main, /createBrowserRouter/)
+  assert.match(source, /useBlocker\([\s\S]*dirty/)
+  assert.match(source, /useBeforeUnload/)
+  assert.match(source, /title="Leave without saving\?"/)
+  assert.match(source, /blocker\.reset/)
+  assert.match(source, /blocker\.proceed/)
+  assert.match(source, /if \(!product\) return \[\]/)
+  assert.match(source, /Ready after the product is saved/)
+  assert.match(source, /Selected files stay on this device until you save the Product/)
+  assert.match(source, /id === 'new' \? undefined : id/)
+  assert.match(source, /adopt\(stored\)[\s\S]*navigate\(`\/admin\/products\/\$\{stored\.id\}`[\s\S]*setAdminProductStatus\(stored\.id, status\)/)
+  assert.doesNotMatch(source, /releaseProductMedia\(media\.pending\)/)
 })
 
 test('Draft editing stays permissive while activation exposes actionable requirements', async () => {

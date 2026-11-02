@@ -337,7 +337,7 @@ test('TRUST_PROXY: 0 ignores forwarded addresses; a hop count lets distinct clie
   assert.deepEqual(await attempts(1, ['198.51.100.9, 203.0.113.1', '198.51.100.8, 203.0.113.1']), [404, 429], 'only the hop the proxy appended is trusted')
 })
 
-test('COD only (D24): Whish recording is refused for the Admin too; COD revenue and stock still move only on dispatch', async () => {
+test('Whish is Admin-only, does not move stock before dispatch, and remains paid after failed delivery', async () => {
   const runtime = await startServer({ config, logger: silent, port: 0, host: '127.0.0.1', appOptions: WITHOUT_ORDER_LIMITS })
   const base = `http://127.0.0.1:${runtime.server.address().port}/api/v1`
   try {
@@ -353,16 +353,16 @@ test('COD only (D24): Whish recording is refused for the Admin too; COD revenue 
     assert.equal((await post(base, `/admin/orders/${id}/mark-whish-paid`, { publicId: 'WH-1' })).status, 401, 'no customer or anonymous path')
     assert.equal((await asAdmin('mark-whish-paid', { publicId: 'WH-1' })).status, 409, 'refused before Confirm')
     assert.equal((await asAdmin('confirm', {})).status, 200)
-    assert.equal((await asAdmin('mark-whish-paid', { publicId: 'WH-PROD-1' })).status, 409, 'refused after Confirm')
+    assert.equal((await asAdmin('mark-whish-paid', { publicId: 'WH-PROD-1' })).status, 200, 'verified receipt recorded by Admin after Confirm')
     assert.deepEqual(await stock(), { stock: 3, reserved: 1 })
-    assert.equal((await one('SELECT count(*)::int AS n FROM payment_transactions')).n, 0)
+    assert.equal((await one('SELECT count(*)::int AS n FROM payment_transactions')).n, 1)
     assert.equal((await asAdmin('out-for-delivery', {})).status, 200)
     assert.deepEqual(await stock(), { stock: 2, reserved: 0 }, 'dispatch moves the stock')
     assert.equal((await asAdmin('delivery-failed', {})).status, 200)
     assert.deepEqual(await stock(), { stock: 3, reserved: 0 }, 'delivery failure restores it')
     assert.deepEqual((await pool.query('SELECT kind,method,amount_cents,whish_public_id FROM payment_transactions ORDER BY id')).rows, [
-      { kind: 'payment', method: 'cod', amount_cents: 4500, whish_public_id: null }, { kind: 'reversal', method: 'cod', amount_cents: -4500, whish_public_id: null },
-    ], 'COD paid at dispatch, reversed on failure')
+      { kind: 'payment', method: 'whish', amount_cents: 4500, whish_public_id: 'WH-PROD-1' },
+    ], 'verified Whish stays recorded after failed delivery')
     const tracked = await (await post(base, '/storefront/track-order', { trackingId: order.reference, phone: '70 123 456' })).text()
     assert.doesNotMatch(tracked, /WH-PROD|whish/i, 'the Public ID is never public')
   } finally { await runtime.close() }
@@ -644,7 +644,7 @@ test('shutdown under load: a stalled request, a live socket and an in-flight sen
   assert.equal((await one('SELECT count(*)::int AS n FROM orders')).n, 1, 'the stalled request created nothing')
 })
 
-test('COD only (D24) under attack: anonymous, cross-site, tampered and concurrent Whish requests all fail and record nothing', async () => {
+test('Admin Whish recording rejects unauthorized and tampered requests; concurrent confirmations record only one payment', async () => {
   const { runtime, base } = await startProduction()
   try {
     const cookie = await adminSession()
@@ -655,10 +655,10 @@ test('COD only (D24) under attack: anonymous, cross-site, tampered and concurren
     assert.equal((await prodPost(base, `/admin/orders/${id}/mark-whish-paid`, { publicId: 'WH-A' })).status, 401)
     assert.equal((await pay({ publicId: 'WH-A' }, { Origin: 'https://evil.example' })).status, 403)
     assert.equal((await prodPost(base, `/admin/orders/${id}/confirm`, {}, { Cookie: cookie })).status, 200)
-    for (const body of [{ publicId: 'WH-A', amountCents: 1 }, { publicId: 'WH-A', status: 'paid' }, { publicId: ['WH-A'] }, { publicId: 'x'.repeat(65) }, {}]) assert.equal((await pay(body)).status, 409, JSON.stringify(body))
+    for (const body of [{ publicId: 'WH-A', amountCents: 1 }, { publicId: 'WH-A', status: 'paid' }, { publicId: ['WH-A'] }, { publicId: 'x'.repeat(65) }, {}]) assert.equal((await pay(body)).status, 422, JSON.stringify(body))
     const results = await Promise.all(Array.from({ length: 6 }, (_, index) => pay({ publicId: `WH-RACE-${index}` })))
-    assert.deepEqual(results.map((response) => response.status), Array(6).fill(409))
-    assert.equal((await one('SELECT count(*)::int AS n FROM payment_transactions')).n, 0)
+    assert.deepEqual(results.map((response) => response.status).sort(), [200, 409, 409, 409, 409, 409])
+    assert.equal((await one('SELECT count(*)::int AS n FROM payment_transactions')).n, 1)
     assert.equal((await one('SELECT count(*)::int AS n FROM stock_movements')).n, 0)
     const publicText = `${await (await prodPost(base, '/storefront/track-order', { trackingId: order.reference, phone: '70 123 456' })).text()}${await (await fetch(`${base}/api/v1/storefront/products`)).text()}`
     assert.doesNotMatch(publicText, /WH-RACE|whish|payment_transactions|admin/i)

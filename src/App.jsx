@@ -8,6 +8,7 @@ import HomePage from './pages/storefront/HomePage.jsx'
 import ProductPage from './pages/storefront/ProductPage.jsx'
 import ShopPage from './pages/storefront/ShopPage.jsx'
 import TrackOrderPage from './pages/storefront/TrackOrderPage.jsx'
+import PolicyPage from './pages/storefront/PolicyPage.jsx'
 
 // The Admin is its own chunk: shoppers never download it (about half of the JavaScript).
 const AdminApp = lazy(() => import('./AdminApp.jsx'))
@@ -26,6 +27,7 @@ function App() {
         <Route path="checkout" element={<CheckoutPage />} />
         <Route path="checkout/confirmation" element={<OrderConfirmationPage />} />
         <Route path="track-order" element={<TrackOrderPage />} />
+        <Route path="policies/:slug" element={<PolicyPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>
 

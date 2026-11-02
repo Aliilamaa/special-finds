@@ -48,11 +48,11 @@ function trackingId() {
   return `SF-${[...bytes].map((byte) => TRACKING_CHARS[byte % TRACKING_CHARS.length]).join('')}`
 }
 
-// COD only at launch (owner decision D24, 2026-10-22): Whish payments are no longer recorded; existing Whish rows stay
-// readable. Cancel as spam sends the customer nothing (D10).
+// Checkout stays COD-only; only an Admin can record a verified Whish transfer after confirmation.
 const allowedActions = (order) => {
-  if (order.status === 'pending_confirmation') return ['confirm', 'cancel', 'cancel_spam']
-  if (order.status === 'confirmed') return ['out_for_delivery']
+  if (order.status === 'pending_confirmation') return ['confirm', 'cancel']
+  if (order.status === 'confirmed') return order.payment_status === 'unpaid' && order.payment_method === 'cod'
+    ? ['out_for_delivery', 'mark_whish_paid'] : ['out_for_delivery']
   if (order.status === 'out_for_delivery') return ['delivery_failed']
   return []
 }
@@ -184,7 +184,7 @@ async function existingConfirmation(db, checkoutKey, values, baseUrl) {
 function translate(error) {
   if (error instanceof HttpError) return error
   if (error?.code === '23505' && error?.constraint === 'payment_transactions_whish_public_id_key') {
-    return new HttpError(409, 'whish_public_id_used', 'This Whish Public ID is already recorded.')
+    return new HttpError(409, 'whish_public_id_used', 'This Whish transaction reference is already recorded.')
   }
   return error
 }
@@ -320,16 +320,11 @@ export function createOrderService({ db, baseUrl = '/media', onEmailsEnqueued, o
           const order = await findOrderById(client, id, { lock: true })
           if (!order) throw notFound()
           const target = {
-            confirm: ['pending_confirmation', 'confirmed'], cancel: ['pending_confirmation', 'cancelled'], 'cancel-spam': ['pending_confirmation', 'cancelled'],
+            confirm: ['pending_confirmation', 'confirmed'], cancel: ['pending_confirmation', 'cancelled'],
           }[action]
           if (!target || order.status !== target[0]) throw transition()
           await updateOrderStatus(client, id, target[1])
           await insertStatusHistory(client, id, target[0], target[1], adminId)
-          // Cancel as spam: no customer email, an audit row instead (D10).
-          if (action === 'cancel-spam') {
-            await insertSecurityEvent(client, { event: SECURITY_EVENTS.orderSpamCancelled, outcome: 'success', adminId, orderId: id, req })
-            return { queued: 0, held: 0 }
-          }
           // The customer's cancellation email commits with the cancellation, to their checkout email snapshot.
           return action === 'cancel'
             ? enqueueCancellationEmail(client, { orderId: id, reference: order.tracking_id, customerEmail: order.customer_email })
@@ -341,33 +336,18 @@ export function createOrderService({ db, baseUrl = '/media', onEmailsEnqueued, o
       return this.get(id)
     },
 
-    /**
-     * Bulk cancel as spam (D10): every given Order must still be Pending, or nothing changes. Locks are taken in id
-     * order. No customer email; one audit row per Order.
-     */
-    async cancelSpam(orderIds, adminId, { req } = {}) {
-      const ids = [...orderIds].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1))
+    async markWhishPaid(id, { publicId }, adminId) {
       try {
         await withTransaction(db, async (client) => {
-          const orders = []
-          for (const id of ids) orders.push(await findOrderById(client, id, { lock: true }))
-          const blocked = ids.filter((id, index) => orders[index]?.status !== 'pending_confirmation')
-          if (blocked.length) {
-            throw new HttpError(409, 'orders_not_pending', 'Only Pending orders can be cancelled as spam. Refresh the list and try again.', { details: { orderIds: blocked } })
-          }
-          for (const id of ids) {
-            await updateOrderStatus(client, id, 'cancelled')
-            await insertStatusHistory(client, id, 'pending_confirmation', 'cancelled', adminId)
-            await insertSecurityEvent(client, { event: SECURITY_EVENTS.orderSpamCancelled, outcome: 'success', adminId, orderId: id, req })
-          }
+          const order = await findOrderById(client, id, { lock: true })
+          if (!order) throw notFound()
+          if (order.status !== 'confirmed' || order.payment_status !== 'unpaid' || order.payment_method !== 'cod'
+            || await findPayment(client, id)) throw transition()
+          await insertPayment(client, { orderId: id, kind: 'payment', method: 'whish', amountCents: order.total_cents, whishPublicId: publicId, adminId })
+          await updateOrderPayment(client, id, 'paid', 'whish')
         })
       } catch (error) { throw translate(error) }
-      return { cancelled: ids }
-    },
-
-    // COD only (D24): the manual Whish recording is refused; nothing is written.
-    async markWhishPaid() {
-      throw new HttpError(409, 'whish_disabled', 'This store accepts cash on delivery only; Whish payments are not recorded.')
+      return this.get(id)
     },
 
     // The checkout kill switch (B5.1), audited.

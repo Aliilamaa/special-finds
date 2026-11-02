@@ -44,7 +44,7 @@ function adapters({ backendResponse = new Response('api', { status: 207, headers
 }
 
 test('app routes that match no file fall back to index.html', async () => {
-  for (const pathname of ['/shop', '/product/test-product', '/admin/login', '/admin/orders', '/track-order', '/does-not-exist', '/assets-guide']) {
+  for (const pathname of ['/shop', '/product/test-product', '/admin/login', '/admin/orders', '/track-order', '/policies/delivery', '/policies/cancellation-and-refund', '/policies/privacy', '/policies/terms-and-conditions', '/does-not-exist', '/assets-guide']) {
     const adapter = adapters()
     const response = await routeRequest(new Request(`https://specialfindslb.com${pathname}?q=1`), adapter)
     assert.equal(response.status, 200, pathname)

@@ -1,6 +1,7 @@
+import { draftProduct } from './product-fixture.js'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:net'
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -60,7 +61,7 @@ test('the Admin and storefront run end to end as the real sf_runtime LOGIN role 
   const call = async (step, method, route, body, headers = {}) => {
     const response = await fetch(`${base}${route}`, {
       method,
-      headers: { Origin: runtimeConfig.appOrigin, ...(cookie ? { Cookie: cookie } : {}), ...(body === undefined || body instanceof Uint8Array ? {} : { 'Content-Type': 'application/json' }), ...headers },
+      headers: { Origin: runtimeConfig.appOrigin, ...(cookie ? { Cookie: cookie } : {}), ...(body === undefined || body instanceof Uint8Array ? {} : { 'Content-Type': 'application/json' }), ...(method === 'POST' && route === '/admin/products' ? { 'Idempotency-Key': randomUUID() } : {}), ...headers },
       body: body === undefined ? undefined : body instanceof Uint8Array ? body : JSON.stringify(body),
     })
     const text = await response.text()
@@ -89,13 +90,13 @@ test('the Admin and storefront run end to end as the real sf_runtime LOGIN role 
     await call('brand delete', 'DELETE', `/admin/brands/${spareBrand.id}`)
     const png = new Uint8Array(await sharp({ create: { width: 3, height: 2, channels: 3, background: '#7e4a53' } }).png().toBuffer())
     const media = (await call('upload', 'POST', '/admin/media', png, { 'Content-Type': 'image/png', 'X-File-Name': 'bag.png' })).media
-    const blank = { name: null, description: null, productSku: null, categoryId: null, brandId: null, basePriceCents: null, salePriceCents: null, isBestSeller: false, isKdRecommendation: false, kdRecommendationOrder: null, media: [], options: [], acknowledgeStockBelowReserved: false }
+    const blank = { name: null, description: null, productSku: null, categoryId: category.id, brandId: brand.id, basePriceCents: null, salePriceCents: null, isBestSeller: false, isKdRecommendation: false, kdRecommendationOrder: null, media: [], options: [], acknowledgeStockBelowReserved: false }
     const variant = (changes) => ({ id: null, key: 'default', valueKeys: [], sku: null, priceOverrideCents: null, salePriceOverrideCents: null, onHand: 5, threshold: 1, mediaKey: null, isActive: true, ...changes })
-    const simple = (await call('draft', 'POST', '/admin/products')).product
+    const simple = (await call('draft', 'POST', '/admin/products', draftProduct({ categoryId: category.id, brandId: brand.id }))).product
     await call('save simple', 'PUT', `/admin/products/${simple.id}`, { ...blank, name: 'Rose Bag', productSku: 'ROSE-1', categoryId: category.id, brandId: brand.id, basePriceCents: 5000,
       media: [{ id: null, key: 'm1', mediaId: media.id, position: 1, isActive: true, description: null }], variants: [variant({ id: simple.variants[0].id })] })
     await call('activate', 'PATCH', `/admin/products/${simple.id}/status`, { status: 'active' })
-    const shoe = (await call('draft 2', 'POST', '/admin/products')).product
+    const shoe = (await call('draft 2', 'POST', '/admin/products', draftProduct({ categoryId: category.id, brandId: brand.id }))).product
     const size = (values) => [{ id: null, key: 'size', name: 'Size', position: 1, isActive: true, values: values.map((value, index) => ({ id: null, key: value, label: value, position: index + 1, isActive: true, priceAdjustmentCents: 0 })) }]
     let saved = (await call('save options', 'PUT', `/admin/products/${shoe.id}`, { ...blank, name: 'Shoe', basePriceCents: 7000, options: size(['38', '39']),
       variants: ['38', '39'].map((key) => variant({ key, valueKeys: [key], sku: `SHOE-${key}` })) })).product
@@ -133,14 +134,13 @@ test('the Admin and storefront run end to end as the real sf_runtime LOGIN role 
     await call('confirm', 'POST', `/admin/orders/${cod}/confirm`, {})
     await call('dispatch', 'POST', `/admin/orders/${cod}/out-for-delivery`, {})
     await call('failed delivery', 'POST', `/admin/orders/${cod}/delivery-failed`, {})
-    // WP3 under the runtime role: spam cancellation (audit rows), the kill switch, the mailbox cap helper (022).
-    const spam = await order()
-    await call('cancel as spam', 'POST', `/admin/orders/${spam}/cancel-spam`, {})
+    // Runtime role can record a verified Whish payment and ordinary cancellation history.
+    const whish = await order()
+    await call('confirm Whish order', 'POST', '/admin/orders/' + whish + '/confirm', {})
+    await call('record Whish', 'POST', '/admin/orders/' + whish + '/mark-whish-paid', { publicId: 'WH-RUNTIME-1' })
     const cancelled = await order()
-    await call('cancel', 'POST', `/admin/orders/${cancelled}/cancel`, {})
-    await call('order emails', 'GET', `/admin/orders/${cancelled}/emails`)
-    const bulk = [await order('sara@gmail.com', '71 222 333'), await order('nour@gmail.com', '71 444 555')]
-    await call('bulk cancel as spam', 'POST', '/admin/orders/cancel-spam', { orderIds: bulk.map(String) })
+    await call('cancel', 'POST', '/admin/orders/' + cancelled + '/cancel', {})
+    await call('order emails', 'GET', '/admin/orders/' + cancelled + '/emails')
     await call('pause checkout', 'PUT', '/admin/checkout', { paused: true })
     await call('checkout status', 'GET', '/admin/checkout')
     await call('resume checkout', 'PUT', '/admin/checkout', { paused: false })

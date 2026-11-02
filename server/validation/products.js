@@ -7,6 +7,7 @@ const PRODUCT_FIELDS = new Set([
   'media', 'options', 'variants', 'acknowledgeStockBelowReserved',
 ])
 const SKU = /^[A-Za-z0-9-]+$/
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 // Control characters are never valid Product display text.
 // eslint-disable-next-line no-control-regex
 const control = /[\u0000-\u001f\u007f-\u009f]/
@@ -45,6 +46,13 @@ export function validateProductId(value) {
   return result
 }
 
+export function validateProductCreationKey(value) {
+  if (typeof value !== 'string' || !UUID.test(value)) {
+    throw invalid({ creationKey: 'Send a valid product creation key.' })
+  }
+  return value.toLowerCase()
+}
+
 export function validateProductList(query) {
   const fields = {}
   own(query, new Set(['page', 'pageSize', 'search', 'status', 'category', 'brand']), fields)
@@ -73,8 +81,13 @@ export function validateProduct(body) {
   const description = body.description == null || body.description === '' ? null : text(body.description, 'description', fields, 1000)
   const productSku = text(body.productSku, 'productSku', fields, 24)
   if (productSku && !SKU.test(productSku)) fields.productSku = 'Use letters, numbers, and hyphens only.'
-  const categoryId = id(body.categoryId, 'categoryId', fields)
-  const brandId = id(body.brandId, 'brandId', fields)
+  const requiredReference = (key, label) => {
+    const result = id(body[key], key, fields, false)
+    if (!result || result.length > 19 || BigInt(result) > 9_223_372_036_854_775_807n) fields[key] = `Choose a valid ${label}.`
+    return result
+  }
+  const categoryId = requiredReference('categoryId', 'category')
+  const brandId = requiredReference('brandId', 'brand')
   const basePriceCents = integer(body.basePriceCents, 'basePriceCents', fields)
   const salePriceCents = integer(body.salePriceCents, 'salePriceCents', fields, { min: 1 })
   if (salePriceCents != null && basePriceCents != null && salePriceCents >= basePriceCents) fields.salePriceCents = 'Sale price must be lower than the base price.'

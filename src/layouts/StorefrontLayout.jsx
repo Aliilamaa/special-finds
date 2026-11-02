@@ -18,7 +18,7 @@ function StorefrontLayout() {
   const { pathname } = useLocation()
   const navigationType = useNavigationType()
 
-  // BrowserRouter does no scroll management, so a link from halfway down Home
+  // The browser router does no scroll management, so a link from halfway down Home
   // used to open Shop at that same offset. New pages (push/replace) start at
   // the top, before paint; Back/Forward (POP) keeps the browser's own
   // restoration. Same-page query changes are the Shop page's concern.

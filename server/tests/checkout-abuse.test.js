@@ -67,7 +67,6 @@ const limiters = (client, global) => ({
   checkoutRateLimiter: createLoginRateLimiter({ limit: client, windowMs: WINDOW }),
   checkoutGlobalRateLimiter: createLoginRateLimiter({ limit: global, windowMs: WINDOW }),
 })
-const statusOf = async (id) => (await one('SELECT status FROM orders WHERE id=$1', [id])).status
 const idOf = async (response) => String((await one('SELECT id FROM orders WHERE tracking_id=$1', [(await response.json()).order.reference])).id)
 /** Ages rows past the 24-hour windows. The immutability trigger is bypassed for this one statement (test owner only). */
 async function age(table, trigger, where = 'true') {
@@ -288,39 +287,21 @@ test('T-C09: the Admin can pause and resume checkout; a paused store refuses new
   assert.deepEqual(await events('checkout_paused_changed'), Array(2).fill({ event: 'checkout_paused_changed', outcome: 'success', admin_id: adminId, order_id: null, ip_prefix: '203.0.113.0/24' }))
 })
 
-test('T-C07: cancel as spam, single and bulk: all-or-nothing, releases stock, no customer email, audited per Order', async () => {
+test('retired single and bulk spam actions cannot mutate Orders; ordinary cancellation stays audited', async () => {
   const api = await serve()
   const item = await product()
-  const ids = []
-  for (let index = 0; index < 4; index += 1) ids.push(await idOf(await api.checkout(order(item, { email: `buyer${index}@gmail.com`, phone: `71 300 00${index}` }))))
-  const [single, confirmed, a, b] = ids
-  assert.deepEqual((await (await api.admin('GET', `/orders/${single}`)).json()).order.allowedActions, ['confirm', 'cancel', 'cancel_spam'])
-  const customerEmails = () => count("SELECT count(*)::int AS n FROM email_outbox WHERE message_type <> 'admin_new_order'")
-  const before = await customerEmails()
-
-  assert.equal((await api.admin('POST', `/orders/${single}/cancel-spam`, {}, { session: null })).status, 401)
-  assert.equal((await api.admin('POST', `/orders/${single}/cancel-spam`, {})).status, 200)
-  assert.equal(await statusOf(single), 'cancelled')
-  assert.equal((await api.admin('POST', `/orders/${single}/cancel-spam`, {})).status, 409, 'only once, only from Pending')
-  assert.equal((await api.admin('POST', `/orders/${confirmed}/confirm`, {})).status, 200)
-
-  for (const orderIds of [[], ['abc'], [a, a], Array.from({ length: 101 }, (_, index) => String(index + 1))]) {
-    assert.equal((await api.admin('POST', '/orders/cancel-spam', { orderIds })).status, 422, JSON.stringify(orderIds).slice(0, 40))
-  }
-  const blocked = await api.admin('POST', '/orders/cancel-spam', { orderIds: [b, confirmed, a, '999999'] })
-  assert.equal(blocked.status, 409)
-  const error = (await blocked.json()).error
-  assert.equal(error.code, 'orders_not_pending')
-  assert.deepEqual(error.details.orderIds.sort(), [confirmed, '999999'].sort())
-  assert.deepEqual([await statusOf(a), await statusOf(b)], ['pending_confirmation', 'pending_confirmation'], 'nothing changed')
-
-  const bulk = await api.admin('POST', '/orders/cancel-spam', { orderIds: [b, a] })
-  assert.deepEqual([bulk.status, (await bulk.json()).cancelled], [200, [a, b]])
-  assert.deepEqual([await statusOf(a), await statusOf(b), await statusOf(confirmed)], ['cancelled', 'cancelled', 'confirmed'])
-  assert.equal(await reserved(item), 1, 'only the confirmed Order still reserves stock')
-  assert.equal(await customerEmails(), before, 'no cancellation email to a spam address')
-  assert.deepEqual((await events('order_spam_cancelled')).map((row) => [String(row.order_id), String(row.admin_id), row.outcome]), [single, a, b].map((id) => [id, adminId, 'success']))
-  assert.equal(await count("SELECT count(*)::int AS n FROM order_status_history WHERE to_status='cancelled' AND admin_id=$1", [adminId]), 3)
+  const id = await idOf(await api.checkout(order(item)))
+  assert.deepEqual((await (await api.admin('GET', '/orders/' + id)).json()).order.allowedActions, ['confirm', 'cancel'])
+  const before = await count('SELECT count(*)::int AS n FROM email_outbox')
+  assert.equal((await api.admin('POST', '/orders/' + id + '/cancel-spam', {})).status, 422)
+  assert.equal((await api.admin('POST', '/orders/cancel-spam', { orderIds: [id] })).status, 404)
+  assert.equal(await reserved(item), 1)
+  assert.equal(await count('SELECT count(*)::int AS n FROM email_outbox'), before)
+  assert.equal((await api.admin('POST', '/orders/' + id + '/cancel', {})).status, 200)
+  assert.equal(await reserved(item), 0)
+  assert.equal(await count('SELECT count(*)::int AS n FROM email_outbox'), before + 1)
+  assert.equal(await count("SELECT count(*)::int AS n FROM order_status_history WHERE to_status='cancelled' AND admin_id=$1", [adminId]), 1)
+  assert.equal((await events('order_spam_cancelled')).length, 0)
 })
 
 test('T-C10: past the daily budget customer emails are held, the Admin email is not, and the alert is raised once', async () => {

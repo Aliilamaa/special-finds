@@ -1,4 +1,6 @@
+import { productReferences } from './product-fixture.js'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -15,10 +17,10 @@ import { resetTestDatabase } from './database.js'
 
 const silent = { error() {} }
 const SKU_TAKEN = 'This SKU is already in use. Enter a unique SKU.'
-let adminId, baseUrl, config, cookie, mediaDir, pool, server, storage
+let references, adminId, baseUrl, config, cookie, mediaDir, pool, server, storage
 
 const simple = (changes = {}) => ({
-  name: null, description: null, productSku: null, categoryId: null, brandId: null,
+  name: null, description: null, productSku: null, categoryId: references.categoryId, brandId: references.brandId,
   basePriceCents: null, salePriceCents: null, isBestSeller: false,
   isKdRecommendation: false, kdRecommendationOrder: null, media: [], options: [],
   variants: [{ id: null, key: 'default', valueKeys: [], sku: null, priceOverrideCents: null, salePriceOverrideCents: null, onHand: null, threshold: null, mediaKey: null, isActive: true }],
@@ -26,16 +28,17 @@ const simple = (changes = {}) => ({
   ...changes,
 })
 
-async function request(method, route, { body, authenticated = true, origin = config.appOrigin, session = cookie } = {}) {
+async function request(method, route, { body, authenticated = true, origin = config.appOrigin, session = cookie, creationKey } = {}) {
   const headers = {}
   if (authenticated) headers.Cookie = session
   if (origin !== null) headers.Origin = origin
   if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (method === 'POST' && route === '/api/v1/admin/products' && creationKey !== null) headers['Idempotency-Key'] = creationKey ?? randomUUID()
   return fetch(`${baseUrl}${route}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
 }
 
 async function createDraft() {
-  const response = await request('POST', '/api/v1/admin/products')
+  const response = await request('POST', '/api/v1/admin/products', { body: simple() })
   assert.equal(response.status, 201)
   return (await response.json()).product
 }
@@ -76,7 +79,7 @@ before(async () => {
 })
 
 beforeEach(async () => {
-  await resetTestDatabase(pool); await rm(mediaDir, { recursive: true, force: true }); await mkdir(mediaDir, { recursive: true })
+  await resetTestDatabase(pool); references = await productReferences(pool); await rm(mediaDir, { recursive: true, force: true }); await mkdir(mediaDir, { recursive: true })
   adminId = (await pool.query("INSERT INTO admins (username,email,name,password_hash) VALUES ('product_admin','products@example.com','Product Admin','unused') RETURNING id")).rows[0].id
   const token = createSessionToken(); await pool.query("INSERT INTO admin_sessions (admin_id,token_hash,last_seen_at,expires_at) VALUES ($1,$2,now(),now()+interval '1 day')", [adminId, hashSessionToken(token)]); cookie = `sf_admin=${token}`
 })
@@ -108,6 +111,7 @@ test('production Product mutations require the exact Origin for every verb', asy
     const headers = { Cookie: cookie.replace('sf_admin=', '__Host-sf_admin=') }
     if (origin !== undefined) headers.Origin = origin
     if (body !== undefined) headers['Content-Type'] = 'application/json'
+    if (method === 'POST' && route === '/api/v1/admin/products') headers['Idempotency-Key'] = randomUUID()
     return fetch(`${productionUrl}${route}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
   }
   try {
@@ -120,20 +124,154 @@ test('production Product mutations require the exact Origin for every verb', asy
     assert.equal((await pool.query('SELECT name FROM products WHERE id=$1', [edit.id])).rows[0].name, null)
     assert.equal((await pool.query('SELECT status FROM products WHERE id=$1', [status.id])).rows[0].status, 'draft')
     assert.equal((await pool.query('SELECT count(*)::int AS count FROM products WHERE id=$1', [removable.id])).rows[0].count, 1)
-    assert.equal((await send('POST','/api/v1/admin/products',undefined,productionConfig.appOrigin)).status, 201)
+    assert.equal((await send('POST','/api/v1/admin/products',simple(),productionConfig.appOrigin)).status, 201)
     assert.equal((await send('PUT',`/api/v1/admin/products/${edit.id}`,simple({name:'Allowed'}),productionConfig.appOrigin)).status, 200)
     assert.equal((await send('PATCH',`/api/v1/admin/products/${status.id}/status`,{status:'archived'},productionConfig.appOrigin)).status, 200)
     assert.equal((await send('DELETE',`/api/v1/admin/products/${removable.id}`,undefined,productionConfig.appOrigin)).status, 204)
   } finally { await new Promise((resolve, reject) => productionServer.close((error) => error ? reject(error) : resolve())) }
 })
 
-test('empty Draft creation supplies one internal default Variant and incomplete Draft saves', async () => {
+test('Draft creation requires associations while other incomplete Draft fields may be saved', async () => {
   const product = await createDraft()
   assert.equal(product.status, 'draft'); assert.equal(product.name, '')
   assert.equal(product.variants.length, 1); assert.equal(product.variants[0].key, 'default'); assert.equal(product.variants[0].onHand, null)
   const response = await save(product.id, simple({ description: 'Still incomplete' }))
   assert.equal(response.status, 200)
   assert.equal((await response.json()).product.description, 'Still incomplete')
+})
+
+test('product creation requires a valid durable creation key', async () => {
+  const missing = await request('POST', '/api/v1/admin/products', { body: simple(), creationKey: null })
+  assert.equal(missing.status, 422)
+  assert.equal((await missing.json()).error.fields.creationKey, 'Send a valid product creation key.')
+  for (const creationKey of ['', 'not-a-uuid', '00000000-0000-0000-0000-000000000000']) {
+    const response = await request('POST', '/api/v1/admin/products', { body: simple(), creationKey })
+    assert.equal(response.status, 422)
+  }
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM products')).rows[0].n, 0)
+})
+
+test('lost responses, repeated requests, and concurrent requests resolve to one created Product', async () => {
+  const creationKey = randomUUID()
+  const body = simple({ name: 'Idempotent draft', productSku: 'IDEMP-1' })
+  const first = await request('POST', '/api/v1/admin/products', { body, creationKey })
+  assert.equal(first.status, 201)
+  const original = (await first.json()).product
+
+  const retry = await request('POST', '/api/v1/admin/products', { body, creationKey })
+  assert.equal(retry.status, 201)
+  assert.equal((await retry.json()).product.id, original.id)
+
+  const concurrentKey = randomUUID()
+  const concurrentBody = simple({ name: 'Concurrent draft', productSku: 'CONCURRENT-1' })
+  const concurrent = await Promise.all(Array.from({ length: 5 }, () => request('POST', '/api/v1/admin/products', { body: concurrentBody, creationKey: concurrentKey })))
+  assert.deepEqual(concurrent.map(({ status }) => status), [201, 201, 201, 201, 201])
+  const concurrentIds = await Promise.all(concurrent.map(async (response) => (await response.json()).product.id))
+  assert.equal(new Set(concurrentIds).size, 1)
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM products WHERE creation_key=$1', [creationKey])).rows[0].n, 1)
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM products WHERE creation_key=$1', [concurrentKey])).rows[0].n, 1)
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM product_variants WHERE product_id=$1', [original.id])).rows[0].n, 1)
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM product_variants WHERE product_id=$1', [concurrentIds[0]])).rows[0].n, 1)
+
+  const recovered = await request('GET', `/api/v1/admin/products/creation/${creationKey}`)
+  assert.equal(recovered.status, 200)
+  assert.equal((await recovered.json()).product.id, original.id)
+})
+
+test('conflicting reuse of a creation key is rejected without changing the original Product', async () => {
+  const creationKey = randomUUID()
+  const original = simple({ name: 'Original request', productSku: 'ORIGINAL-1' })
+  const created = await request('POST', '/api/v1/admin/products', { body: original, creationKey })
+  assert.equal(created.status, 201)
+  const product = (await created.json()).product
+
+  const conflict = await request('POST', '/api/v1/admin/products', { body: simple({ name: 'Conflicting retry', productSku: 'OTHER-1' }), creationKey })
+  assert.equal(conflict.status, 409)
+  const error = (await conflict.json()).error
+  assert.equal(error.code, 'product_creation_conflict')
+  assert.match(error.message, /already used with different details/i)
+  const unchanged = (await request('GET', `/api/v1/admin/products/${product.id}`).then((response) => response.json())).product
+  assert.equal(unchanged.name, 'Original request')
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM products')).rows[0].n, 1)
+})
+
+test('activation failure preserves the created draft and the creation retry returns it', async () => {
+  const creationKey = randomUUID()
+  const body = simple()
+  const created = await request('POST', '/api/v1/admin/products', { body, creationKey })
+  const product = (await created.json()).product
+  const activation = await request('PATCH', `/api/v1/admin/products/${product.id}/status`, { body: { status: 'active' } })
+  assert.equal(activation.status, 409)
+  assert.equal((await activation.json()).error.code, 'product_not_ready')
+
+  const retry = await request('POST', '/api/v1/admin/products', { body, creationKey })
+  assert.equal((await retry.json()).product.id, product.id)
+  assert.equal((await request('GET', `/api/v1/admin/products/${product.id}`).then((response) => response.json())).product.status, 'draft')
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM products')).rows[0].n, 1)
+})
+
+test('create and full update require both valid association fields and reject malformed or nonexistent references atomically', async () => {
+  const product = await createDraft()
+  for (const key of ['brandId', 'categoryId']) {
+    for (const value of [undefined, null, '', ' ', 'invalid', 0, -1, false, [], {}, '9223372036854775808', '999999']) {
+      const body = simple({ [key]: value })
+      for (const [method, route] of [['POST', '/api/v1/admin/products'], ['PUT', `/api/v1/admin/products/${product.id}`]]) {
+        const response = await request(method, route, { body })
+        assert.equal(response.status, 422, `${method} ${key} ${JSON.stringify(value)}`)
+        const error = (await response.json()).error
+        assert.equal(error.code, 'validation_error')
+        assert.ok(error.fields[key], `${key} gets its own message`)
+      }
+    }
+  }
+  assert.equal((await request('POST', '/api/v1/admin/products')).status, 422, 'the old bodyless draft endpoint is retired')
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM products')).rows[0].n, 1)
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM product_variants')).rows[0].n, 1)
+  assert.equal((await pool.query('SELECT name FROM products WHERE id=$1', [product.id])).rows[0].name, null)
+})
+
+test('create persists the complete valid draft once; full edit can change both associations', async () => {
+  const response = await request('POST', '/api/v1/admin/products', { body: simple({ name: 'Created with associations', productSku: 'NEW-1', basePriceCents: 2500 }) })
+  assert.equal(response.status, 201)
+  const created = (await response.json()).product
+  assert.equal(created.name, 'Created with associations')
+  assert.equal(created.brand.id, references.brandId)
+  assert.equal(created.category.id, references.categoryId)
+  const brandId = String((await pool.query("INSERT INTO brands(name,slug,position) VALUES('Other Brand','other-brand',2) RETURNING id")).rows[0].id)
+  const categoryId = String((await pool.query("INSERT INTO categories(name,slug,position) VALUES('Other Category','other-category',2) RETURNING id")).rows[0].id)
+  const edited = await save(created.id, simple({ name: 'Edited', brandId, categoryId }))
+  assert.equal(edited.status, 200)
+  const product = (await edited.json()).product
+  assert.deepEqual([product.brand.id, product.category.id], [brandId, categoryId])
+  const failed = await request('POST', '/api/v1/admin/products', { body: simple({ variants: [{ ...simple().variants[0], id: '999999' }] }) })
+  assert.equal(failed.status, 422, 'a failing aggregate leaves no partially created product')
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM products')).rows[0].n, 1)
+})
+
+test('legacy null associations stay readable; inventory and archiving work while a full save requires repair', async () => {
+  const id = String((await pool.query("INSERT INTO products(status) VALUES('draft') RETURNING id")).rows[0].id)
+  const variantId = String((await pool.query("INSERT INTO product_variants(product_id,combination_key,stock,is_active) VALUES($1,'',3,true) RETURNING id", [id])).rows[0].id)
+  const legacy = (await (await request('GET', `/api/v1/admin/products/${id}`)).json()).product
+  assert.equal(legacy.brand, null)
+  assert.equal(legacy.category, null)
+  assert.equal((await request('PATCH', `/api/v1/admin/inventory/${variantId}/threshold`, { body: { threshold: 2 } })).status, 200)
+  assert.equal((await request('PATCH', `/api/v1/admin/products/${id}/status`, { body: { status: 'archived' } })).status, 200)
+  assert.equal((await save(id, simple({ brandId: null, categoryId: null }))).status, 422)
+  assert.equal((await save(id, simple())).status, 200, 'explicit selections repair the legacy record on normal save')
+})
+
+test('referenced brands and categories cannot be deleted or orphan a product, including archived references', async () => {
+  const product = await createDraft()
+  await pool.query('UPDATE brands SET is_active=false WHERE id=$1', [references.brandId])
+  await pool.query('UPDATE categories SET is_active=false WHERE id=$1', [references.categoryId])
+  assert.equal((await save(product.id, simple())).status, 200, 'existing archived references remain valid')
+  for (const [table, key] of [['brands', 'brandId'], ['categories', 'categoryId']]) {
+    assert.equal((await request('DELETE', `/api/v1/admin/${table}/${references[key]}`)).status, 409)
+    await assert.rejects(pool.query(`DELETE FROM ${table} WHERE id=$1`, [references[key]]), (error) => ['23503', '23001'].includes(error.code))
+  }
+  const saved = (await (await request('GET', `/api/v1/admin/products/${product.id}`)).json()).product
+  assert.equal(saved.brand.id, references.brandId)
+  assert.equal(saved.category.id, references.categoryId)
 })
 
 test('malformed Draft values and mass assignment fail atomically', async () => {

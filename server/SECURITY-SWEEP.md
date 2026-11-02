@@ -1,5 +1,7 @@
 # Security sweep — progress register
 
+**Local corrections, 2026-11-02 (not deployed):** the current owner instructions supersede D10 and D24 for this working tree. Single/bulk spam cancellation is retired; ordinary cancellation retains status history and its customer email. Whish recording is restored only for authenticated Admin on confirmed unpaid Orders, with verified receipt and a unique transaction reference. Customer checkout remains COD-only. Historical rows below remain evidence of the earlier release, not instructions to restore its behavior.
+
 Single register for the Tier 1 sweep (WP1–WP7). Sources: Security Sweep R2 + Addendum R2.1
 (`~/.claude/plans/floofy-watching-quiche.md`), WP1 plan revision 3 (`~/.claude/plans/composed-herding-wilkes.md`),
 WP0 evidence (session 3494fd20 `wp0/evidence/`), and the owner approvals recorded in the project memory.

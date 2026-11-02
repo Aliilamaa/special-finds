@@ -1,4 +1,6 @@
+import { draftProduct, productReferences } from './product-fixture.js'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { after, before, beforeEach, test } from 'node:test'
 import { createApp } from '../app.js'
 import { loadConfig } from '../config.js'
@@ -10,7 +12,7 @@ import { resetTestDatabase } from './database.js'
 // Step 4F Gate 4: adversarial Inventory checks (auth, Origin, mass assignment,
 // validation, concurrency, rollback, leakage, cross-surface consistency).
 const silent = { error() {} }
-let adminId, baseUrl, config, cookie, pool, server
+let references, adminId, baseUrl, config, cookie, pool, server
 
 const listen = (app) => new Promise((resolve, reject) => { const listening = app.listen(0, '127.0.0.1', () => resolve(listening)); listening.once('error', reject) })
 const close = (listening) => new Promise((resolve, reject) => listening.close((error) => (error ? reject(error) : resolve())))
@@ -19,6 +21,7 @@ function request(method, route, { body, raw, session = cookie, origin = config.a
   if (session) headers.Cookie = session
   if (origin) headers.Origin = origin
   if (body !== undefined || raw !== undefined) headers['Content-Type'] = 'application/json'
+  if (method === 'POST' && route === '/products') headers['Idempotency-Key'] = randomUUID()
   return fetch(`${base}${prefix}${route}`, { method, headers, body: raw ?? (body === undefined ? undefined : JSON.stringify(body)) })
 }
 const getJson = (route) => request('GET', route).then((response) => response.json())
@@ -51,9 +54,9 @@ const ordersSnapshot = () => pool.query('SELECT o.*, i.* FROM orders o JOIN orde
 
 /** A simple Product saved through the editor API, as the Admin UI sends it. */
 async function editorProduct(onHand = 5) {
-  const product = (await (await request('POST', '/products')).json()).product
+  const product = (await (await request('POST', '/products', { body: draftProduct(references) })).json()).product
   const body = ({ onHand: stock, expectedOnHand, threshold, name = 'Editor Tote', acknowledge = false }) => ({
-    name, description: null, productSku: 'ED-TOTE', categoryId: null, brandId: null, basePriceCents: 5000, salePriceCents: null,
+    name, description: null, productSku: 'ED-TOTE', categoryId: references.categoryId, brandId: references.brandId, basePriceCents: 5000, salePriceCents: null,
     isBestSeller: false, isKdRecommendation: false, kdRecommendationOrder: null, media: [], options: [], acknowledgeStockBelowReserved: acknowledge,
     variants: [{ id: product.variants[0].id, key: 'default', valueKeys: [], sku: null, priceOverrideCents: null, salePriceOverrideCents: null, onHand: stock, ...(expectedOnHand !== undefined && { expectedOnHand }), ...(threshold !== undefined && { threshold }), mediaKey: null, isActive: true }],
   })
@@ -69,7 +72,7 @@ before(async () => {
   baseUrl = `http://127.0.0.1:${server.address().port}`
 })
 beforeEach(async () => {
-  await resetTestDatabase(pool); orderSequence = 0
+  await resetTestDatabase(pool); references = await productReferences(pool); orderSequence = 0
   adminId = (await one("INSERT INTO admins (username,email,name,password_hash) VALUES ('security_admin','security@example.com','Security Admin','unused') RETURNING id")).id
   const token = createSessionToken()
   await pool.query("INSERT INTO admin_sessions (admin_id,token_hash,last_seen_at,expires_at) VALUES ($1,$2,now(),now()+interval '1 day')", [adminId, hashSessionToken(token)])
@@ -143,11 +146,11 @@ test('mass assignment: derived values, actor, timestamps, source and order refs 
   }
   const product = await editorProduct(4)
   for (const extra of [{ stock: 99 }, { reserved: 1 }, { available: 9 }]) {
-    const response = await request('PUT', `/products/${product.productId}`, { body: { ...extra, name: 'X', description: null, productSku: 'ED-TOTE', categoryId: null, brandId: null, basePriceCents: 5000, salePriceCents: null, isBestSeller: false, isKdRecommendation: false, kdRecommendationOrder: null, media: [], options: [], variants: [], acknowledgeStockBelowReserved: false } })
+    const response = await request('PUT', `/products/${product.productId}`, { body: { ...extra, name: 'X', description: null, productSku: 'ED-TOTE', categoryId: references.categoryId, brandId: references.brandId, basePriceCents: 5000, salePriceCents: null, isBestSeller: false, isKdRecommendation: false, kdRecommendationOrder: null, media: [], options: [], variants: [], acknowledgeStockBelowReserved: false } })
     assert.equal(response.status, 422, JSON.stringify(extra))
   }
   for (const extra of [{ reserved: 0 }, { available: 9 }, { stockState: 'in_stock' }, { stock: 9 }]) {
-    const response = await request('PUT', `/products/${product.productId}`, { body: { name: 'X', description: null, productSku: 'ED-TOTE', categoryId: null, brandId: null, basePriceCents: 5000, salePriceCents: null, isBestSeller: false, isKdRecommendation: false, kdRecommendationOrder: null, media: [], options: [], acknowledgeStockBelowReserved: false, variants: [{ id: product.variantId, key: 'default', valueKeys: [], sku: null, priceOverrideCents: null, salePriceOverrideCents: null, onHand: 4, threshold: null, mediaKey: null, isActive: true, ...extra }] } })
+    const response = await request('PUT', `/products/${product.productId}`, { body: { name: 'X', description: null, productSku: 'ED-TOTE', categoryId: references.categoryId, brandId: references.brandId, basePriceCents: 5000, salePriceCents: null, isBestSeller: false, isKdRecommendation: false, kdRecommendationOrder: null, media: [], options: [], acknowledgeStockBelowReserved: false, variants: [{ id: product.variantId, key: 'default', valueKeys: [], sku: null, priceOverrideCents: null, salePriceOverrideCents: null, onHand: 4, threshold: null, mediaKey: null, isActive: true, ...extra }] } })
     assert.equal(response.status, 422, `variant ${JSON.stringify(extra)}`)
   }
   assert.equal(await stockOf(item.variantId), 5)
@@ -258,7 +261,7 @@ test('rollback: a failure writing the movement or the stock leaves no partial st
       const base = `http://127.0.0.1:${broken.address().port}`
       const responses = []
       if (surfaces.includes('inventory')) responses.push(await adjust(item.variantId, { delta: 2, reason: 'received' }, { base }))
-      if (surfaces.includes('editor')) responses.push(await request('PUT', `/products/${product.productId}`, { base, body: { name: 'Editor Tote', description: null, productSku: 'ED-TOTE', categoryId: null, brandId: null, basePriceCents: 5000, salePriceCents: null, isBestSeller: false, isKdRecommendation: false, kdRecommendationOrder: null, media: [], options: [], acknowledgeStockBelowReserved: false, variants: [{ id: product.variantId, key: 'default', valueKeys: [], sku: null, priceOverrideCents: null, salePriceOverrideCents: null, onHand: 9, expectedOnHand: 3, mediaKey: null, isActive: true }] } }))
+      if (surfaces.includes('editor')) responses.push(await request('PUT', `/products/${product.productId}`, { base, body: { name: 'Editor Tote', description: null, productSku: 'ED-TOTE', categoryId: references.categoryId, brandId: references.brandId, basePriceCents: 5000, salePriceCents: null, isBestSeller: false, isKdRecommendation: false, kdRecommendationOrder: null, media: [], options: [], acknowledgeStockBelowReserved: false, variants: [{ id: product.variantId, key: 'default', valueKeys: [], sku: null, priceOverrideCents: null, salePriceOverrideCents: null, onHand: 9, expectedOnHand: 3, mediaKey: null, isActive: true }] } }))
       for (const response of responses) {
         assert.equal(response.status, 500, `${pattern} ${response.url} ${await response.clone().text()}`)
         const text = await response.text()

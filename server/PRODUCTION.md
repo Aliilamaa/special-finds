@@ -78,6 +78,22 @@ npm run db:migrate
 
 A successful rerun must report zero applied migrations.
 
+### Migration 023: Product creation idempotency
+
+`023_product_creation_idempotency.sql` adds two nullable columns to `products`, a pair check, and a unique constraint on `creation_key`. Existing rows remain unchanged and older application images ignore the columns. The unique constraint is the database-level concurrency boundary for initial Product creation; no new table, sequence, runtime privilege, data rewrite, or Product backfill is involved.
+
+For an approved production release:
+
+1. Record the live Worker version and Container image, confirm a current encrypted database backup plus the provider restore point, and verify the backup before changing the database.
+2. Pause Admin Product creation for the migration and Container rollout window, until the new backend is healthy and the Admin has refreshed to the new frontend. Existing checkout, COD, Orders, and product reads need not be paused.
+3. Use the verified direct operator connection and run `npm run db:migrate`. Migration 023 sets a transaction-local 5-second `lock_timeout`; stop instead of retrying immediately if `ALTER TABLE products` cannot take its brief `ACCESS EXCLUSIVE` lock. The nullable columns themselves are metadata-only, while the unique constraint scans existing rows. Schedule the window according to the measured production `products` table size and write traffic.
+4. Rerun the migrator and require zero pending migrations. Verify both columns, the pair check, and `products_creation_key_unique`, then deploy backend and frontend together. The migrated schema is backward-compatible during the Container rollout when the new Worker can briefly reach the old image. Product creation must stay paused during that interval: the new frontend requires the new creation API, while a cached old frontend is deliberately refused by the new API and must refresh.
+5. Smoke-test one Admin draft creation, a retry with its same key, activation retry, media association, ordinary edit/inventory, COD checkout, and the four Special Finds corrections. Do not create test records on production unless that data-changing smoke test receives separate approval.
+
+Application rollback does not require a database rollback: leave the nullable columns and constraints in place and restore the recorded Worker/image pair. Dropping them during an incident would need another `ACCESS EXCLUSIVE` lock and would discard the durable keys, so do not do it. If a later schema rollback is approved, first prove no new image is running, back up the database, then use a separately reviewed migration to drop the unique constraint, pair check, and columns.
+
+Hard-deleting a never-ordered Product also deletes its only creation-key record. That is acceptable for the current Product lifecycle: the editor clears the key once it adopts the Product, and deletion is an explicit authenticated action. A stale client retry after that deliberate deletion could create a new Product. Preserving keys beyond Product deletion would require a tombstone/idempotency table and is intentionally not part of this release.
+
 ## Runtime configuration
 
 Committed non-secret Worker variables are:
@@ -524,7 +540,8 @@ Earlier runs failed before writing anything because of secrets pasted with their
 
 Limits (owner decisions 2026-10-22, `shared/limits.js`): per client (one IPv4 address or one IPv6 /64) 10 checkout attempts per 10 minutes, every attempt counted, before the request body is read; 60 per 10 minutes for the whole store; at most 3 Orders per mailbox and 3 per phone number in 24 hours (case, `+tags` and Gmail dots count as the same mailbox); at most 20 lines and 5 units per line. The attempt limits are held in memory by the single Container instance (`max_instances: 1`), so they apply store-wide but reset when it restarts; the per-contact caps live in the database. Shoppers see a plain message and keep their cart.
 
-- **Fake Orders:** Admin → Orders → open one → Cancel as spam, or tick several Pending rows → Cancel N as spam. The reservation is released, no email goes to the address used, and each cancellation is a security event. A bulk cancel changes nothing if any selected Order has moved on from Pending.
+- **Review Orders:** review Pending orders before confirming. Ordinary cancellation releases the reservation, records Admin status history, and sends a customer cancellation email. Single and bulk spam-cancellation actions have been retired.
+- **Verified Whish transfers (Admin only):** after confirming an unpaid Order, choose Record Whish payment. Verify receipt of the full Order total and enter the unique transfer reference before choosing Record verified payment. One payment per Order; references cannot be reused. Recording includes the payment in revenue without changing stock or order status. Dispatch does not charge COD for an Order already paid through Whish; a failed delivery restores stock and keeps that Whish payment recorded. Checkout remains COD-only.
 - **Under attack:** pause checkout (below). Browsing and carts keep working, new Orders are refused (503), placed Orders are unaffected. Resume when the alert clears.
 - **Checkout pause and resume** (owner decision 2026-10-27: no Admin control; the Store Details Checkout card was removed). The backend switch is unchanged: the 503 `checkout_paused` refusal, the storefront notice, and `PUT /api/v1/admin/checkout`, which needs an Admin session and records `checkout_paused_changed`. As the operator, in Neon's SQL Editor on the `production` branch:
   ```sql
@@ -550,7 +567,7 @@ SELECT occurred_at, event, outcome, ip_prefix FROM security_events ORDER BY occu
 | Signal | Threshold | First steps |
 |---|---|---|
 | Failed sign-ins, password confirmations and reset attempts | 10 / h | Review events; if not yours: reset the Admin password, Sign out of all devices; on production, remove the temporary Bypass policy so Access protects the Admin again (Production Admin sign-in → Rollback) |
-| Checkout attempts refused by a limit: every refusal by the attempt limits (counted in memory by the single instance, so a restart resets it) plus every per-contact cap refusal (stored events). The event log keeps one row per client per window | 20 / h | Cancel fake Pending Orders as spam; pause checkout if it continues |
+| Checkout attempts refused by a limit: every refusal by the attempt limits (counted in memory by the single instance, so a restart resets it) plus every per-contact cap refusal (stored events). The event log keeps one row per client per window | 20 / h | Review Pending Orders before confirming; ask the operator to pause checkout if it continues |
 | Order email failed, expired, delayed over an hour, or held by the budget | 1 / h | Check the Orders' email status; review held emails (`email:list`) |
 
 Outside the app (manual, weekly and after any alert): Cloudflare Security Analytics and Workers metrics for 5xx bursts; Zero Trust → Logs → Access for sign-ins and MFA outcomes; the Neon Usage page for each project (Free: 100 CU-hours a month per project, then that project's compute is suspended); Cloudflare usage for Workers, Containers and R2; the Resend dashboard for bounces and complaints; `npm run recovery -- integrity`.
@@ -597,3 +614,21 @@ Uploads are stored at most 1600 px on the long edge (the PDP gallery is at most 
 ### Integrity check (read-only)
 
 `server/recovery/integrity.sql` is the single definition. Paste it into the Neon SQL Editor on any branch, or run `npm run recovery -- integrity` (exit code 1 on any problem). Every returned row is a problem except the `info:` rows. Post-restore and the restore drill run the same file.
+
+### Mandatory product Brand and Category — local release preparation
+
+Product creation and full saves now require both existing references. The editor keeps a new product local until its first valid Save; the API creates that aggregate atomically. Inventory adjustments, thresholds, reads and archive/draft operations retain their own contracts. Activation also requires both references. Archived references remain valid for editing; dependency checks and existing RESTRICT foreign keys prevent deletion while any product uses them.
+
+Existing null values are not backfilled, hidden or automatically reassigned. A legacy product remains readable and its inventory manageable, but its next full save requires the Admin to select both references. No NOT NULL migration is included. Before a controlled release, audit production read-only and review any results with the owner:
+
+```sql
+SELECT p.status, count(*) AS products,
+       count(*) FILTER (WHERE b.id IS NULL) AS missing_or_invalid_brand,
+       count(*) FILTER (WHERE c.id IS NULL) AS missing_or_invalid_category
+FROM products p
+LEFT JOIN brands b ON b.id = p.brand_id
+LEFT JOIN categories c ON c.id = p.category_id
+GROUP BY p.status ORDER BY p.status;
+```
+
+This query does not change records. Production counts have not been audited by this local correction. Deploy frontend and backend together: older cached clients that create a bodyless blank draft will now receive validation errors and need a page refresh.

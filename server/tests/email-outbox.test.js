@@ -354,7 +354,7 @@ test('initial emails are not duplicated by Order transitions and worker lifecycl
   const { service, order } = await place()
   const admin = (await one("INSERT INTO admins(username,email,name,password_hash) VALUES('mail_admin','mail-admin@example.com','Mail Admin','unused') RETURNING id")).id
   await service.transition(String(order.id), 'confirm', admin)
-  await assert.rejects(service.markWhishPaid(String(order.id), { publicId: 'WH-MAIL-1' }, admin), (error) => error.code === 'whish_disabled')
+  await service.markWhishPaid(String(order.id), { publicId: 'WH-MAIL-1' }, admin)
   await service.dispatch(String(order.id), admin)
   await service.deliveryFailed(String(order.id), admin)
   assert.equal((await outbox()).length, 2)

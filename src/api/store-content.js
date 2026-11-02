@@ -3,10 +3,10 @@ import { centsToDollarInput } from '../utils/money-input.js'
 import { apiRequest } from './client.js'
 
 export const POLICIES = Object.freeze([
-  { key: 'delivery', section: 'delivery_policy', name: 'Delivery policy' },
-  { key: 'cancellationRefund', section: 'cancellation_refund_policy', name: 'Cancellation and refund policy' },
-  { key: 'privacy', section: 'privacy_policy', name: 'Privacy policy' },
-  { key: 'termsAndConditions', section: 'terms_and_conditions', name: 'Terms and conditions' },
+  { key: 'delivery', section: 'delivery_policy', slug: 'delivery', name: 'Delivery policy' },
+  { key: 'cancellationRefund', section: 'cancellation_refund_policy', slug: 'cancellation-and-refund', name: 'Cancellation and refund policy' },
+  { key: 'privacy', section: 'privacy_policy', slug: 'privacy', name: 'Privacy policy' },
+  { key: 'termsAndConditions', section: 'terms_and_conditions', slug: 'terms-and-conditions', name: 'Terms and conditions' },
 ])
 
 export const getStoreDetails = ({ signal } = {}) =>
@@ -47,18 +47,19 @@ export function loadPublicStorefront({ force = false } = {}) {
   if (publicRequest) return publicRequest
   if (!force && publicSnapshot.status === 'ready') return Promise.resolve(publicSnapshot.data)
   setPublicSnapshot({ ...publicSnapshot, status: 'loading', error: null })
-  publicRequest = getPublicStorefront()
+  const request = getPublicStorefront()
     .then((data) => {
-      setPublicSnapshot({ status: 'ready', data, error: null })
+      if (publicRequest === request) setPublicSnapshot({ status: 'ready', data, error: null })
       return data
     })
     .catch((error) => {
-      setPublicSnapshot({ status: 'error', data: null, error })
+      if (publicRequest === request) setPublicSnapshot({ status: 'error', data: null, error })
       throw error
     })
     .finally(() => {
-      publicRequest = null
+      if (publicRequest === request) publicRequest = null
     })
+  publicRequest = request
   return publicRequest
 }
 

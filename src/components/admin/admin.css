@@ -395,18 +395,6 @@
   text-align: end;
 }
 
-/* Bulk cancel as spam: a checkbox on each Pending Order. */
-.admin-table .is-select {
-  width: 1%;
-}
-
-.admin-table .is-select input {
-  width: 1.125rem;
-  height: 1.125rem;
-  accent-color: var(--color-primary-control);
-  cursor: pointer;
-}
-
 .admin-table__empty {
   height: auto;
   color: var(--color-muted);

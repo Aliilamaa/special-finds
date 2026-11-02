@@ -185,12 +185,12 @@ test('a 401 stops queued batch uploads while keeping every unsent file retryable
   )
 })
 
-test('Product Media uses server uploads, cleans every preview lifecycle, and has no preset picker', async () => {
+test('Product Media uses server uploads, preserves deferred selections, cleans previews, and has no preset picker', async () => {
   const source = await readFile(new URL('../../src/pages/admin/ProductEditorPage.jsx', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /\buploadImage\b|preset (?:photo|image)|mock photo library/i)
   assert.match(source, /releaseProductMedia\(\[item\]\)/)
   assert.match(source, /releaseProductMedia\(successful\.map/)
-  assert.match(source, /releaseProductMedia\(media\.pending\)/)
+  assert.doesNotMatch(source, /releaseProductMedia\(media\.pending\)/)
   assert.match(source, /mediaPreviews\.current\.forEach\(\(src\) => URL\.revokeObjectURL\(src\)\)/)
   assert.match(source, /if \(mediaUploading\.current\) return/)
   assert.match(source, /if \(room <= 0\) return/)

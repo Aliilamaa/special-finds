@@ -45,7 +45,7 @@ owner's single smoke Order needs its own exception, described before it is place
 - **Catalogue:** active Products with stock, a configurable Product, one Product already ordered (archive-only)
   and one never ordered, Categories, Brands and media.
 - **Orders:** at least one in each status (Pending, Confirmed, Out for delivery, Delivery failed, Cancelled, and
-  cancelled as spam); outbox rows that are pending, sent, held and expired; security events.
+  cancelled through ordinary cancellation; historical spam events may remain); outbox rows that are pending, sent, held and expired; security events.
 - The local pattern for seeding through the real services is `server/drills/restore-drill.js` (`seed`).
 - Before testing starts, record a baseline:
   - `npm run recovery -- facts` (row counts, migration head, marker);
@@ -75,10 +75,10 @@ owner's single smoke Order needs its own exception, described before it is place
   - replay and idempotency;
   - the per-contact caps, including mailbox aliasing;
   - stock reservation races;
-  - spam cancel and bulk cancel;
+  - refusal of retired single/bulk spam cancellation; ordinary cancellation and its history;
   - the kill switch;
   - archive-only products;
-  - a refused Whish recording (cash on delivery only).
+  - Admin-only verified Whish recording, unique references, concurrency and invalid transitions; COD-only customer checkout.
 - **Abuse controls, within the limits in section 5:**
   - the checkout attempt limits (per IPv4 address or IPv6 /64, and global);
   - the Track Order, login, reset and step-up limits;
@@ -181,7 +181,7 @@ configuration:
 ## 10. Known and accepted residual risks (do not report as new unless the impact differs)
 
 - Reservations do not expire (D25). Within the caps, a determined abuser can still hold stock until the owner
-  cancels the Orders as spam.
+  cancels the Orders through ordinary cancellation (which sends customer email).
 - The checkout and login attempt limits live in memory in the single instance and reset when it restarts. The
   per-contact caps and the per-Admin reset cap are in the database.
 - Production Admin sign-in is public, with no second factor and no Turnstile (owner decision 2026-10-25; Turnstile

@@ -96,7 +96,7 @@ const SECURITY_NOTICES = Object.freeze({
   alert_checkout_limits: {
     title: 'Checkout limits are being hit',
     body: 'At least 20 checkout attempts were refused by a limit within an hour. This can be someone trying to place many orders.',
-    next: ['Review new Pending orders. Cancel fake ones as spam (no email is sent to the address they used).', 'If it continues, pause checkout in Store Details until it stops.'],
+    next: ['Review new Pending orders before confirming them. Ordinary cancellation sends the customer a cancellation email.', 'If it continues, ask the operator to pause checkout until it stops.'],
   },
   alert_email_delivery: {
     title: 'Order emails need attention',

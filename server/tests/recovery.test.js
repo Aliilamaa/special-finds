@@ -99,7 +99,12 @@ test('integrity SQL is clean after real Order, payment and stock flows, and name
     await service.dispatch(order.id, adminId)
   }
   await service.deliveryFailed(failed.id, adminId)
-  await service.transition(cancelled.id, 'cancel-spam', adminId)
+  await service.transition(cancelled.id, 'cancel', adminId)
+  const whish = await placeOrder(service, 'whish@gmail.com')
+  await service.transition(whish.id, 'confirm', adminId)
+  await service.markWhishPaid(whish.id, { publicId: 'WH-INTEGRITY' }, adminId)
+  await service.dispatch(whish.id, adminId)
+  await service.deliveryFailed(whish.id, adminId)
   assert.deepEqual(await integrityProblems(pool), {})
 
   await bypass('orders', 'orders_protect_snapshot', 'UPDATE orders SET subtotal_cents = subtotal_cents + 1, total_cents = total_cents + 1 WHERE id = $1', [shipped.id])

@@ -225,22 +225,79 @@ test('COD dispatch and failure atomically move stock and append one payment plus
   ])
 })
 
-test('COD only (D24): recording a Whish payment is refused and writes nothing; the Order stays payable by COD', async () => {
+test('Admin records a verified Whish transfer once, with an immutable ledger and accurate revenue', async () => {
   const item = await product()
-  const order = (await (await publicPost('/orders', checkoutBody(item))).json()).order
-  const orderId = await orderIdFor(order)
-  await admin('POST', `/orders/${orderId}/confirm`, {})
-  const detail = await (await admin('GET', `/orders/${orderId}`)).json()
-  assert.deepEqual(detail.order.allowedActions, ['out_for_delivery'], 'no Whish action is offered')
-  for (const body of [{ publicId: 'WH-123' }, { publicId: '' }, {}]) {
-    const refused = await admin('POST', `/orders/${orderId}/mark-whish-paid`, body)
-    assert.equal(refused.status, 409)
-    assert.equal((await refused.json()).error.code, 'whish_disabled')
+  const placed = (await (await publicPost('/orders', checkoutBody(item))).json()).order
+  const orderId = await orderIdFor(placed)
+  const pay = (publicId) => admin('POST', '/orders/' + orderId + '/mark-whish-paid', { publicId })
+  assert.equal((await pay('WH-123')).status, 409, 'pending Orders are ineligible')
+  await admin('POST', '/orders/' + orderId + '/confirm', {})
+  assert.deepEqual((await (await admin('GET', '/orders/' + orderId)).json()).order.allowedActions, ['out_for_delivery', 'mark_whish_paid'])
+  for (const body of [{}, { publicId: '' }, { publicId: 'x'.repeat(65) }, { publicId: 'WH-123', amountCents: 1 }, { publicId: 'ref\u0000' }]) {
+    assert.equal((await admin('POST', '/orders/' + orderId + '/mark-whish-paid', body)).status, 422)
   }
-  assert.equal((await one('SELECT count(*)::int AS count FROM payment_transactions')).count, 0)
-  assert.deepEqual(await one('SELECT payment_status, payment_method FROM orders WHERE id=$1', [orderId]), { payment_status: 'unpaid', payment_method: 'cod' })
-  assert.equal((await admin('POST', `/orders/${orderId}/out-for-delivery`, {})).status, 200)
-  assert.deepEqual((await pool.query('SELECT kind,method,amount_cents FROM payment_transactions')).rows, [{ kind: 'payment', method: 'cod', amount_cents: 4500 }])
+  const paid = await pay(' WH-123 ')
+  assert.equal(paid.status, 200)
+  const detail = (await paid.json()).order
+  assert.deepEqual([detail.status, detail.paymentStatus, detail.paymentMethod, detail.whishPublicId], ['confirmed', 'paid', 'whish', 'WH-123'])
+  assert.deepEqual(detail.allowedActions, ['out_for_delivery'])
+  assert.equal((await pay('WH-456')).status, 409, 'cannot record a second payment')
+  assert.deepEqual((await pool.query('SELECT kind,method,amount_cents,whish_public_id,admin_id FROM payment_transactions')).rows, [
+    { kind: 'payment', method: 'whish', amount_cents: 4500, whish_public_id: 'WH-123', admin_id: adminId },
+  ])
+  assert.equal((await one('SELECT stock FROM product_variants WHERE id=$1', [item.variantId])).stock, 3, 'recording payment does not move stock')
+  assert.equal((await one('SELECT count(*)::int AS n FROM order_status_history')).n, 2, 'payment does not invent a status transition')
+  const revenue = (await (await admin('GET', '/finance/revenue')).json())
+  assert.equal(revenue.current.revenueCents, 4500)
+  const transactions = (await (await admin('GET', '/finance/transactions')).json()).items
+  assert.equal(transactions[0].method, 'whish')
+  assert.equal((await admin('POST', '/orders/' + orderId + '/out-for-delivery', {})).status, 200)
+  assert.equal((await admin('POST', '/orders/' + orderId + '/delivery-failed', {})).status, 200)
+  assert.equal((await one('SELECT count(*)::int AS n FROM payment_transactions')).n, 1, 'no COD charge or Whish reversal')
+  assert.equal((await one('SELECT stock FROM product_variants WHERE id=$1', [item.variantId])).stock, 3)
+  assert.equal((await (await admin('GET', '/finance/revenue')).json()).current.revenueCents, 4500, 'historical Whish stays collected after failed delivery')
+  const tracked = await (await publicPost('/track-order', { trackingId: placed.reference, phone: '70 123 456' })).text()
+  assert.doesNotMatch(tracked, /whish|WH-123|payment/i)
+})
+
+test('Whish reference uniqueness across Orders and concurrent recording/dispatch are atomic', async () => {
+  const item = await product({ stock: 12 })
+  const orders = []
+  for (let n = 0; n < 4; n++) {
+    const placed = (await (await publicPost('/orders', checkoutBody(item))).json()).order
+    const id = await orderIdFor(placed)
+    await admin('POST', '/orders/' + id + '/confirm', {})
+    orders.push(id)
+  }
+  const pay = (id, ref) => admin('POST', '/orders/' + id + '/mark-whish-paid', { publicId: ref })
+  const sameRef = await Promise.all(orders.slice(0, 2).map((id) => pay(id, 'WH-SHARED')))
+  assert.deepEqual(sameRef.map((r) => r.status).sort(), [200, 409])
+  const loser = orders[sameRef.findIndex((r) => r.status === 409)]
+  assert.deepEqual(await one('SELECT payment_status,payment_method FROM orders WHERE id=$1', [loser]), { payment_status: 'unpaid', payment_method: 'cod' })
+  const repeats = await Promise.all(Array.from({ length: 5 }, (_, n) => pay(orders[2], 'WH-RACE-' + n)))
+  assert.deepEqual(repeats.map((r) => r.status).sort(), [200, 409, 409, 409, 409])
+  const dispatchRace = await Promise.all([pay(orders[3], 'WH-DISPATCH'), admin('POST', '/orders/' + orders[3] + '/out-for-delivery', {})])
+  assert.equal(dispatchRace[1].status, 200)
+  assert.ok([200, 409].includes(dispatchRace[0].status))
+  assert.equal((await one('SELECT count(*)::int AS n FROM payment_transactions WHERE order_id=$1', [orders[3]])).n, 1)
+  assert.equal((await one('SELECT count(*)::int AS n FROM payment_transactions')).n, 3)
+})
+
+test('Whish cannot be recorded for cancelled, dispatched, failed or missing Orders', async () => {
+  const item = await product({ stock: 5 })
+  const place = async () => orderIdFor((await (await publicPost('/orders', checkoutBody(item))).json()).order)
+  const pay = (id) => admin('POST', '/orders/' + id + '/mark-whish-paid', { publicId: 'WH-INVALID' })
+  const cancelled = await place()
+  await admin('POST', '/orders/' + cancelled + '/cancel', {})
+  assert.equal((await pay(cancelled)).status, 409)
+  const dispatched = await place()
+  await admin('POST', '/orders/' + dispatched + '/confirm', {})
+  await admin('POST', '/orders/' + dispatched + '/out-for-delivery', {})
+  assert.equal((await pay(dispatched)).status, 409)
+  await admin('POST', '/orders/' + dispatched + '/delivery-failed', {})
+  assert.equal((await pay(dispatched)).status, 409)
+  assert.equal((await pay('999999')).status, 404)
+  assert.equal((await pay('invalid')).status, 422)
 })
 
 test('below-reserved stock blocks dispatch with no side effects until stock is restored', async () => {
@@ -440,7 +497,7 @@ test('hostile text is parameterized and remains plain snapshot data; public resp
   const orderId = await orderIdFor(placed)
   await admin('POST', `/orders/${orderId}/confirm`, {})
   const whish = await admin('POST', `/orders/${orderId}/mark-whish-paid`, { publicId: "WH-1'); DROP TABLE orders;--<script>" })
-  assert.equal(whish.status, 409, 'COD only (D24)')
+  assert.equal(whish.status, 200, 'a verified reference is stored as plain text, never executed')
   const tracked = await publicPost('/track-order', { trackingId: placed.reference, phone: '70 123 456' })
   const publicText = JSON.stringify(await tracked.json())
   assert.doesNotMatch(publicText, /WH-1|payment|revenue|admin|checkoutKey|customer_email|recipientMasked|lastFailure|providerMessageId|email_outbox|attempts/i)
@@ -456,9 +513,11 @@ test('all Step 5 Admin surfaces reject bad session states and production origin 
   await pool.query('DELETE FROM admin_sessions WHERE token_hash=$1', [hashSessionToken(revoked)])
   for (const bad of [undefined, 'sf_admin=invalid', `sf_admin=${expired}`, `sf_admin=${revoked}`]) {
     for (const path of paths) assert.equal((await request('GET', `/admin${path}`, { session: bad })).status, 401, `${bad} ${path}`)
+    assert.equal((await request('POST', '/admin/orders/1/mark-whish-paid', { session: bad, body: { publicId: 'WH-AUTH' } })).status, 401)
   }
   await pool.query('UPDATE admins SET is_enabled=false WHERE id=$1', [adminId])
   for (const path of paths) assert.equal((await request('GET', `/admin${path}`, { session: cookie })).status, 401, `disabled ${path}`)
+  assert.equal((await admin('POST', '/orders/1/mark-whish-paid', { publicId: 'WH-AUTH' })).status, 401)
   await pool.query('UPDATE admins SET is_enabled=true WHERE id=$1', [adminId])
 
   const production = createApp({ db: pool, config: { ...config, nodeEnv: 'production' }, logger: silent, ...WITHOUT_ORDER_LIMITS })
@@ -469,6 +528,7 @@ test('all Step 5 Admin surfaces reject bad session states and production origin 
       const headers = { Cookie: cookie, 'Content-Type': 'application/json' }
       if (origin !== undefined) headers.Origin = origin
       assert.equal((await fetch(`${url}/admin/orders/1/confirm`, { method: 'POST', headers, body: '{}' })).status, 403)
+      assert.equal((await fetch(`${url}/admin/orders/1/mark-whish-paid`, { method: 'POST', headers, body: JSON.stringify({ publicId: 'WH-AUTH' }) })).status, 403)
     }
     const item = await product()
     const publicResponse = await fetch(`${url}/storefront/orders`, { method: 'POST', headers: { Origin: config.appOrigin, 'Content-Type': 'application/json' }, body: JSON.stringify(checkoutBody(item)) })

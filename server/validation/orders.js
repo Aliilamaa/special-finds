@@ -12,8 +12,7 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
 const PHONE_MESSAGE = 'Enter a valid phone number for the chosen country.'
 const ZONES = new Set(['inside_beirut', 'outside_beirut'])
 const STATUSES = new Set(['pending_confirmation', 'confirmed', 'out_for_delivery', 'delivery_failed', 'cancelled'])
-const ACTIONS = new Set(['confirm', 'cancel', 'cancel-spam', 'out-for-delivery', 'delivery-failed'])
-const SPAM_CANCEL_MAX = 100
+const ACTIONS = new Set(['confirm', 'cancel', 'out-for-delivery', 'delivery-failed'])
 
 const object = (value) => value && typeof value === 'object' && !Array.isArray(value)
 const invalid = (fields) => new HttpError(422, 'validation_error', 'The request contains invalid fields.', { fields })
@@ -168,18 +167,6 @@ export function validateNotificationRead(body) {
   if (typeof body.read !== 'boolean') fields.read = 'Choose true or false.'
   if (Object.keys(fields).length) throw invalid(fields)
   return body.read
-}
-
-/** Bulk cancel-as-spam (owner decision D10): 1 to SPAM_CANCEL_MAX distinct Order ids. */
-export function validateSpamCancel(body) {
-  const fields = {}
-  if (!only(body, ['orderIds'], fields)) throw invalid(fields)
-  const ids = Array.isArray(body.orderIds) ? body.orderIds.map((value, index) => id(value, `orderIds.${index}`, fields)) : []
-  if (!Array.isArray(body.orderIds) || ids.length < 1 || ids.length > SPAM_CANCEL_MAX || new Set(ids).size !== ids.length) {
-    fields.orderIds = `Choose 1 to ${SPAM_CANCEL_MAX} different Orders.`
-  }
-  if (Object.keys(fields).length) throw invalid(fields)
-  return { orderIds: ids }
 }
 
 export function validateCheckoutStatus(body) {

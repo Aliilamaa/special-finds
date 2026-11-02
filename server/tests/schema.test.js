@@ -158,6 +158,16 @@ test('concurrent Category reparenting cannot commit a cycle', async () => {
   assert.ok(!(parents.get(String(first)) === String(second) && parents.get(String(second)) === String(first)))
 })
 
+test('Product creation keys are nullable for legacy rows and unique with a paired payload hash', async () => {
+  await pool.query("INSERT INTO products(status) VALUES('draft')")
+  const key = randomUUID()
+  const hash = 'a'.repeat(64)
+  await pool.query("INSERT INTO products(status,creation_key,creation_payload_hash) VALUES('draft',$1,$2)", [key, hash])
+  await expectPgError(pool.query("INSERT INTO products(status,creation_key,creation_payload_hash) VALUES('draft',$1,$2)", [key, hash]), '23505')
+  await expectPgError(pool.query("INSERT INTO products(status,creation_key) VALUES('draft',$1)", [randomUUID()]), '23514')
+  await expectPgError(pool.query("INSERT INTO products(status,creation_key,creation_payload_hash) VALUES('draft',$1,'invalid')", [randomUUID()]), '23514')
+})
+
 test('draft products may be incomplete while active products require only basic sellable fields', async () => {
   await pool.query('INSERT INTO products DEFAULT VALUES')
   await expectPgError(

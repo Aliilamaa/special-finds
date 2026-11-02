@@ -3,6 +3,7 @@ import { afterEach, beforeEach, test } from 'node:test'
 import {
   getStoreDetails,
   getWebsiteContent,
+  POLICIES,
   invalidatePublicStorefront,
   loadPublicStorefront,
   postWebsiteContent,
@@ -37,7 +38,7 @@ function publicDto() {
         text: announcement.text,
         publishedAt: announcement.publishedAt,
       },
-      policies: {},
+      policies: Object.fromEntries(Object.entries(content.policies).map(([key, { title, body, publishedAt }]) => [key, { title, body, publishedAt }])),
     },
   }
 }
@@ -99,6 +100,13 @@ beforeEach(() => {
       }
       return json({ content: content.announcementBar }, 201)
     }
+    const policy = POLICIES.find((item) => path === `/api/v1/admin/website-content/${item.section}`)
+    if (policy && method === 'POST') {
+      if (failSave) return json({ error: { code: 'validation_error', message: 'Invalid.' } }, 422)
+      const saved = { ...body, section: policy.section, version: (content.policies[policy.key]?.version ?? 0) + 1, publishedAt: '2026-11-02T10:00:00.000Z' }
+      content.policies[policy.key] = saved
+      return json({ content: saved }, 201)
+    }
     if (path === '/api/v1/storefront' && method === 'GET') {
       return failPublic
         ? json({ error: { code: 'unavailable', message: 'Unavailable.' } }, 503)
@@ -159,6 +167,33 @@ test('Website Content loads and each successful save advances from the server re
   const second = await postWebsiteContent('announcement_bar', { isEnabled: true, text: 'SECOND TEST 456' })
   assert.equal(second.version, 2)
   assert.equal(second.text, 'SECOND TEST 456')
+})
+
+test('each policy publication invalidates cached public content and the next read sees its new version', async () => {
+  for (const policy of POLICIES) {
+    await loadPublicStorefront()
+    await postWebsiteContent(policy.section, { title: policy.name, body: 'Version one\n\n<script>stays text</script>' })
+    assert.equal((await loadPublicStorefront()).content.policies[policy.key].body, 'Version one\n\n<script>stays text</script>')
+    await postWebsiteContent(policy.section, { title: policy.name, body: 'Version two' })
+    assert.equal((await loadPublicStorefront()).content.policies[policy.key].body, 'Version two')
+  }
+})
+
+test('a storefront read started before publication cannot replace the newer content or clear its pending read', async () => {
+  let oldResponse, newResponse
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = () => new Promise((resolve) => { oldResponse = resolve })
+  const oldRead = loadPublicStorefront()
+  invalidatePublicStorefront()
+  globalThis.fetch = () => new Promise((resolve) => { newResponse = resolve })
+  const newRead = loadPublicStorefront()
+  oldResponse(json({ stale: true }))
+  await oldRead
+  assert.equal(loadPublicStorefront(), newRead, 'old completion cannot clear the newer request')
+  newResponse(json({ current: true }))
+  await newRead
+  assert.deepEqual(await loadPublicStorefront(), { current: true })
+  globalThis.fetch = previousFetch
 })
 
 test('the storefront reads backend content, keeps announcement independent of delivery, and ignores obsolete session data', async () => {
