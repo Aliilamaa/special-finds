@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import { POLICIES, usePublicStorefront } from '../../api/store-content.js'
+import { publishedPolicies, usePublicStorefront } from '../../api/store-content.js'
 import { STOREFRONT_COPY } from '../../data/mock-store.js'
 import { INSTAGRAM_URL } from '../../data/navigation.js'
 import logoUrl from '../../assets/special-finds-logo.png'
@@ -7,7 +7,9 @@ import logoUrl from '../../assets/special-finds-logo.png'
 const CURRENT_YEAR = new Date().getFullYear()
 
 function SiteFooter() {
-  const { supportEmail, businessPhone, instagramUrl } = usePublicStorefront().data?.settings ?? {}
+  const storefront = usePublicStorefront()
+  const { supportEmail, businessPhone, instagramUrl } = storefront.data?.settings ?? {}
+  const policies = publishedPolicies(storefront)
   const { tagline, contactText } = STOREFRONT_COPY
   return (
     <footer className="sf-footer">
@@ -63,11 +65,14 @@ function SiteFooter() {
               </li>
             </ul>
           </div>
-        </div>
 
-        <nav className="sf-footer__policies" aria-label="Store policies">
-          {POLICIES.map((policy) => <Link key={policy.key} to={`/policies/${policy.slug}`}>{policy.name}</Link>)}
-        </nav>
+          {policies.length > 0 && <div>
+            <h2 className="sf-footer__heading">Policies</h2>
+            <ul className="sf-footer__list">
+              {policies.map((policy) => <li key={policy.key}><Link to={`/policies/${policy.slug}`}>{policy.name}</Link></li>)}
+            </ul>
+          </div>}
+        </div>
         <p className="sf-footer__bottom">
           © {CURRENT_YEAR} Special Finds
         </p>

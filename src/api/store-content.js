@@ -9,6 +9,11 @@ export const POLICIES = Object.freeze([
   { key: 'termsAndConditions', section: 'terms_and_conditions', slug: 'terms-and-conditions', name: 'Terms and conditions' },
 ])
 
+export const publishedPolicies = ({ status, data } = {}) => status === 'ready' ? POLICIES.filter(({ key }) => {
+  const policy = data?.content?.policies?.[key]
+  return Boolean(policy?.publishedAt && policy.title && policy.body)
+}) : []
+
 export const getStoreDetails = ({ signal } = {}) =>
   apiRequest('/admin/store-details', { signal }).then((result) => result.storeDetails)
 

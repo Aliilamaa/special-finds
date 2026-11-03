@@ -7,6 +7,7 @@ import {
   invalidatePublicStorefront,
   loadPublicStorefront,
   postWebsiteContent,
+  publishedPolicies,
   putStoreDetails,
   publicDeliverySettings,
 } from '../../src/api/store-content.js'
@@ -177,6 +178,28 @@ test('each policy publication invalidates cached public content and the next rea
     await postWebsiteContent(policy.section, { title: policy.name, body: 'Version two' })
     assert.equal((await loadPublicStorefront()).content.policies[policy.key].body, 'Version two')
   }
+})
+
+test('the footer derives zero, one, two, or four links independently from published public policies', () => {
+  const data = publicDto()
+  const publish = (count) => {
+    data.content.policies = Object.fromEntries(POLICIES.slice(0, count).map((policy) => [policy.key, {
+      title: policy.name,
+      body: `${policy.name} body`,
+      publishedAt: '2026-11-03T00:00:00.000Z',
+    }]))
+    return publishedPolicies({ status: 'ready', data }).map(({ key }) => key)
+  }
+
+  assert.deepEqual(publish(0), [])
+  assert.deepEqual(publish(1), ['delivery'])
+  assert.deepEqual(publish(2), ['delivery', 'cancellationRefund'])
+  assert.deepEqual(publish(4), POLICIES.map(({ key }) => key))
+  data.content.policies.privacy = { title: 'Privacy', body: '', publishedAt: '2026-11-03T00:00:00.000Z' }
+  assert.equal(publishedPolicies({ status: 'ready', data }).some(({ key }) => key === 'privacy'), false)
+  assert.deepEqual(publishedPolicies({ status: 'loading', data }), [])
+  assert.deepEqual(publishedPolicies({ status: 'error', data }), [])
+  assert.deepEqual(publishedPolicies(), [])
 })
 
 test('a storefront read started before publication cannot replace the newer content or clear its pending read', async () => {
