@@ -39,7 +39,7 @@ export function useVariantPurchase(product) {
   const ceiling = variant ? lineMax(variant.availableQuantity) - inCart : lineMax(maxVariantStock(product))
   const hint = missing.length > 0
     ? `Choose a ${joinNames(missing.map((option) => option.name.toLowerCase()))}.`
-    : canAdd ? '' : 'This combination is unavailable.'
+    : canAdd ? '' : variant ? 'This variant is sold out.' : 'This combination is not offered.'
 
   function select(optionId, valueId) {
     setSelection((current) => ({ ...current, [optionId]: valueId }))

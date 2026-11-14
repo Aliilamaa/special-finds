@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { ROUTER_OPTIONS } from './options.js'
-import { validateContentSection, validateContentVersion } from '../validation/storeContent.js'
+import { validateContentSection, validateContentVersion, validateHomepagePictures } from '../validation/storeContent.js'
 
 export function createWebsiteContentRouter({ service }) {
   const router = Router(ROUTER_OPTIONS)
@@ -10,6 +10,10 @@ export function createWebsiteContentRouter({ service }) {
     } catch (error) {
       next(error)
     }
+  })
+  router.put('/homepage-pictures', async (req, res, next) => {
+    try { res.json({ pictures: await service.saveHomepagePictures(validateHomepagePictures(req.body)) }) }
+    catch (error) { next(error) }
   })
   router.post('/:section', async (req, res, next) => {
     try {

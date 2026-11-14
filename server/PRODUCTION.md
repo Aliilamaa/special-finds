@@ -24,7 +24,7 @@ The Worker in `cloudflare/worker.js` is only a deployment adapter. Express remai
 | `/media` and `/media/*` | explicit 404 at the Worker | Never SPA HTML. Production media uses the R2 custom domain directly. |
 | other paths | Cloudflare Static Assets | Existing asset if present, otherwise `index.html` SPA fallback with revalidation. |
 
-`wrangler.jsonc` has no route or custom domain and disables `workers.dev`. It declares one `BackendContainer` maximum and routes every request to the stable `primary` instance. This is deliberate: login and Track Order limits are in-process, as are the realtime registry and email dispatcher. Do not raise `max_instances` or choose multiple Container names until rate limiting uses shared storage and the other process-local behavior has been reviewed. This is an initial deployment constraint, not the permanent scaling design.
+`wrangler.jsonc` declares custom-domain routes for `specialfindslb.com` and `www.specialfindslb.com`; `workers_dev` and preview URLs are disabled. The www-to-apex redirect is a separate Cloudflare zone rule, not a Worker route. A production `wrangler deploy` updates the Worker already serving those domains. It declares one `BackendContainer` maximum and routes every request to the stable `primary` instance. This is deliberate: login and Track Order limits are in-process, as are the realtime registry and email dispatcher. Do not raise `max_instances` or choose multiple Container names until rate limiting uses shared storage and the other process-local behavior has been reviewed. This is an initial deployment constraint, not the permanent scaling design.
 
 In production the Container stays active between requests so the email outbox dispatcher can retry. Staging sleeps after 15 idle minutes (no request and no open socket; a visible Admin tab's realtime socket keeps it awake) and the next request starts it again: on start the dispatcher sends whatever fell due meanwhile, and the in-memory limits and checkout-refusal tally start from zero, as after any restart (`production.test.js` "sleep cycle").
 
@@ -78,11 +78,13 @@ npm run db:migrate
 
 A successful rerun must report zero applied migrations.
 
-### Migration 023: Product creation idempotency
+### Migration 023: Product creation idempotency (historical release)
 
 `023_product_creation_idempotency.sql` adds two nullable columns to `products`, a pair check, and a unique constraint on `creation_key`. Existing rows remain unchanged and older application images ignore the columns. The unique constraint is the database-level concurrency boundary for initial Product creation; no new table, sequence, runtime privilege, data rewrite, or Product backfill is involved.
 
-For an approved production release:
+The following was the release procedure for migration 023; its Product-creation pause and lock analysis do not describe later migrations. See the current direct-production sequence below.
+
+For an approved migration 023 release:
 
 1. Record the live Worker version and Container image, confirm a current encrypted database backup plus the provider restore point, and verify the backup before changing the database.
 2. Pause Admin Product creation for the migration and Container rollout window, until the new backend is healthy and the Admin has refreshed to the new frontend. Existing checkout, COD, Orders, and product reads need not be paused.
@@ -91,6 +93,12 @@ For an approved production release:
 5. Smoke-test one Admin draft creation, a retry with its same key, activation retry, media association, ordinary edit/inventory, COD checkout, and the four Special Finds corrections. Do not create test records on production unless that data-changing smoke test receives separate approval.
 
 Application rollback does not require a database rollback: leave the nullable columns and constraints in place and restore the recorded Worker/image pair. Dropping them during an incident would need another `ACCESS EXCLUSIVE` lock and would discard the durable keys, so do not do it. If a later schema rollback is approved, first prove no new image is running, back up the database, then use a separately reviewed migration to drop the unique constraint, pair check, and columns.
+
+### Migration 024: Homepage Pictures
+
+`024_homepage_pictures.sql` adds the `homepage_pictures` table and ordering index. Each row references an existing `media_files` image with `ON DELETE RESTRICT`; positions are unique and positive, and alternative text is limited to 1–120 characters. It does not rewrite Product, inventory, stock movement, Order, or Order Item data. Existing application images do not query this table and remain compatible. The new application reads and writes it, so apply the migration before deploying that application.
+
+`server/db/runtimePrivileges.js` grants `sf_runtime` only `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on this table. `npm run db:migrate` applies pending migrations and reconciles/verifies the runtime privilege matrix; the new application refuses an incomplete schema or privilege matrix. Migration 024 is additive: application rollback leaves the table and rows in place. Do not reverse it during an application rollback.
 
 Hard-deleting a never-ordered Product also deletes its only creation-key record. That is acceptable for the current Product lifecycle: the editor clears the key once it adopts the Product, and deletion is an explicit authenticated action. A stale client retry after that deliberate deletion could create a new Product. Preserving keys beyond Product deletion would require a tombstone/idempotency table and is intentionally not part of this release.
 
@@ -103,14 +111,14 @@ NODE_ENV=production
 DEPLOY_ENV=production
 APP_ORIGIN=https://specialfindslb.com
 MEDIA_STORAGE=r2
-R2_BUCKET_NAME=special-finds-media
+R2_BUCKET_NAME=special-finds-media-production
 R2_PUBLIC_BASE_URL=https://media.specialfindslb.com
 EMAIL_DELIVERY=resend
 RESEND_FROM_EMAIL=orders@specialfindslb.com
 RESEND_FROM_NAME=Special Finds
 ```
 
-Install these runtime-only values through Cloudflare secret management later; never add values to Git or a `VITE_*` variable:
+These runtime-only secret names must exist on the production Worker; verify names with `npx wrangler secret list --name special-finds` and never print or commit their values or put them in a `VITE_*` variable:
 
 ```text
 DATABASE_URL
@@ -157,26 +165,38 @@ npm run cloudflare:dev
 
 On 2026-10-22 the build hook and artifact check passed under `wrangler dev --enable-containers=false`, but the local Workers runtime (`workerd`) crashed with an access violation on the development machine, even for a hello-world Worker; Wrangler suggests an outdated Microsoft Visual C++ Redistributable. Docker was not running. This end-to-end path therefore still must be executed on a machine where both work.
 
-## Later deployment commands — do not run yet
+## Direct production release sequence (approval required; do not run during preparation)
 
-After the full audit, security fixes, Docker test, and staging `TRUST_PROXY` verification:
+The owner-approved release path is direct to production; it does not require a separate staging deployment. `wrangler.jsonc` already routes the production Worker on `specialfindslb.com` and `www.specialfindslb.com`, with `workers_dev` and preview URLs disabled. Therefore `npx wrangler deploy` is a live production change, not a route-free preview. Attach `media.specialfindslb.com` directly to the R2 bucket; do not proxy normal media through the application Worker.
 
-```powershell
-npm ci
-npm run test:cloudflare
+### Before the release
 
-npx wrangler secret put DATABASE_URL
-npx wrangler secret put R2_ACCOUNT_ID
-npx wrangler secret put R2_ACCESS_KEY_ID
-npx wrangler secret put R2_SECRET_ACCESS_KEY
-npx wrangler secret put RESEND_API_KEY
-npm run db:migrate
-npx wrangler deploy
-```
+1. Use a reviewed, committed release tree. Run `npm ci`, `npm test`, `npm run lint`, `npm run build`, and `npm run test:cloudflare`; require the disposable PostgreSQL staging/bootstrap runtime tests to pass on a machine with Docker. Keep the production and staging databases out of those tests.
+2. Confirm the required production Worker secret names with `npx wrangler secret list --name special-finds`; do not expose values. The required names are listed under Runtime configuration. Supply or change secret values only through the approved secure workflow.
+3. Record the current Worker version and container image before a release:
 
-`wrangler deploy` (and `wrangler versions upload`) runs the environment's `build.command` before reading `dist`: it rebuilds `dist` for that environment and aborts unless `cloudflare/check-dist.js` confirms the artifact (exact `_headers`, no other environment's site or media origin, no `http://localhost`, no `.invalid` placeholder). A stale or wrong `dist` therefore cannot be uploaded.
+   ```powershell
+   npx wrangler deployments list
+   npx wrangler containers info a03006d8-560c-4767-a666-b97391b887e5
+   ```
 
-The last command is documentation only and was not executed while preparing this configuration. The config has no routes, so a later deployment still does not attach `specialfindslb.com` or `www.specialfindslb.com`. Add those routes and change DNS only after the release is approved. Attach `media.specialfindslb.com` directly to the R2 bucket; do not proxy normal media through the application Worker.
+4. Require a current successful production backup verification and a Neon provider restore point before the migration. For an immediate backup, use GitHub Actions â†’ `backup` â†’ **Run workflow**, select `production` and `backup`, on `main`. The supported workflow uses the protected production backup credentials; it creates the encrypted archive and manifest, verifies the archive, copies the backup and media to the locked off-site bucket, then runs the 26-hour freshness/integrity and bucket-size check. Review its run summary and require no problems. Do not paste secrets into commands or logs.
+
+The equivalent supported recovery commands are `npm run recovery -- backup --out <protected-directory> --recipient <age-public-recipient>`, then `npm run recovery -- offsite-upload --manifest <manifest>`, `npm run recovery -- offsite-media --manifest <manifest>`, and `npm run recovery -- offsite-verify --max-age-hours 26`. They require the environment variables and credentials documented under Recovery; use only the direct production database endpoint for the database backup. The backup command records table row counts and the migration head, checks the PostgreSQL archive with `pg_restore --list`, hashes the dump and encrypted archive, encrypts to the public age recipient, and removes the plaintext dump. Upload refuses to replace an object, reads each stored object back for a hash comparison, and writes the manifest after the archive. `offsite-verify` checks the newest backup's age, environment marker, archive hash/size and bucket usage. The media copy reports unavailable objects as a failure.
+
+The last documented production restore drill completed on 2026-10-25 into a new empty database; the archive, manifest, hashes, `pg_restore --list`, restored row counts, migration head, and quarantine checks passed. Confirm the recorded drill evidence and current scheduled backup workflow run before each release. Restore only into a new empty recovery database, never over production. A provider restore point and a successful backup verification do not themselves authorize a restore.
+
+### Apply schema, then deploy
+
+1. With explicit approval, and with `DATABASE_URL` set to the verified direct production operator connection, run `npm run db:migrate`. The deployment migrator requires the existing `sf_runtime` role, applies pending migrations in order, then reconciles and verifies the exact runtime grants in one transaction. Run it a second time; require zero migrations applied and the runtime matrix to verify. Confirm `024_homepage_pictures.sql` is present in `schema_migrations` and `homepage_pictures` exists before continuing. Do not run this command against a pooler endpoint or from application startup.
+2. With separate deployment approval, run `npx wrangler deploy` from the reviewed release commit. Wrangler runs the configured production build and `cloudflare/check-dist.js production`, uploads the Worker/assets and rolls out the changed Container image. It uses the configured routes and the default 100% deployment; do not split traffic between Worker versions with different Container configuration. The Worker version becomes live before the Container rollout completes, so the old image may receive requests briefly. Migration 024 is backward-compatible with that old image.
+
+### After deploy and rollback
+
+1. Record the new Worker version and Container image/location with `npx wrangler deployments list`, `npx wrangler containers info a03006d8-560c-4767-a666-b97391b887e5`, and `npx wrangler containers instances a03006d8-560c-4767-a666-b97391b887e5`. Require one production instance in the configured Europe region.
+2. Run `npm run check:public` and require all checks to pass. It verifies liveness/readiness, public storefront and checkout state, Admin unauthenticated refusals, www redirect, security headers/media, production routing, and staging Access. Then perform approved read-only storefront checks for Homepage Pictures, variant display/selection, cart and current policy visibility. Do not submit a production Order or save/upload production content as a test without separate approval.
+3. If only Worker behavior is faulty and the Container image is healthy, run `npx wrangler rollback <recorded-worker-version>`. This does not restore the image.
+4. If the new Container image fails health or behaves incorrectly, copy `wrangler.jsonc` to `wrangler.image-restore.jsonc`, change only the production `containers[0].image` to the recorded previous image digest, and run `npx wrangler deploy --config wrangler.image-restore.jsonc`. Then run `npx wrangler rollback <recorded-worker-version>` to restore the matching Worker version. Verify both health endpoints and the recorded image, then remove the temporary config. Keep migration 024 and its data; do not run a reverse migration as part of application rollback.
 
 ## Staging (WP1)
 

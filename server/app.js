@@ -117,7 +117,7 @@ export function createApp({
   const brandService = createBrandService({ db, storage: activeMediaStorage, baseUrl: mediaBaseUrl })
   const categoryService = createCategoryService({ db, storage: activeMediaStorage, baseUrl: mediaBaseUrl })
   const storeDetailsService = createStoreDetailsService(db, { authService })
-  const websiteContentService = createWebsiteContentService(db)
+  const websiteContentService = createWebsiteContentService(db, { mediaBaseUrl })
   const storefrontService = createStorefrontService(db, { mediaBaseUrl })
   const storefrontProductService = createStorefrontProductService(db, { mediaBaseUrl })
   const cookie = sessionCookie(config)

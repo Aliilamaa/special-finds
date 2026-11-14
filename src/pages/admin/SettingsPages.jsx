@@ -8,9 +8,12 @@ import {
   getStoreDetails,
   getWebsiteContent,
   postWebsiteContent,
+  putHomepagePictures,
   putStoreDetails,
 } from '../../api/store-content.js'
+import { uploadMedia } from '../../api/media.js'
 import { Card, FormDialog, PageHeading } from '../../components/admin/AdminUI.jsx'
+import { Icon } from '../../components/admin/AdminIcons.jsx'
 import Badge from '../../components/common/Badge.jsx'
 import Button from '../../components/common/Button.jsx'
 import { Skeleton } from '../../components/common/Feedback.jsx'
@@ -555,8 +558,76 @@ const BARS = {
 
 const TABS = [
   { key: 'announcement', label: 'Announcement bar' },
+  { key: 'homepage-pictures', label: 'Homepage Pictures' },
   { key: 'policies', label: 'Policies' },
 ]
+
+function HomepagePicturesSection({ saved = [], onSaved }) {
+  const [pictures, setPictures] = useState(saved)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const dirty = JSON.stringify(pictures.map(({ mediaId, alt }) => ({ mediaId, alt }))) !== JSON.stringify(saved.map(({ mediaId, alt }) => ({ mediaId, alt })))
+
+  async function upload(event) {
+    const files = [...event.target.files]
+    event.target.value = ''
+    if (!files.length) return
+    if (pictures.length + files.length > 10) { setError('Choose up to 10 homepage pictures.'); return }
+    setBusy(true); setError('')
+    try {
+      const uploaded = await Promise.all(files.map((file) => uploadMedia(file).then(({ media }) => media)))
+      setPictures((current) => [...current, ...uploaded.map((media) => ({ mediaId: media.id, url: media.url, alt: '' }))])
+    } catch (failure) {
+      setError(failure.message || 'The picture could not be uploaded. Try again.')
+    } finally { setBusy(false) }
+  }
+
+  function move(index, offset) {
+    setPictures((current) => {
+      const next = [...current]
+      ;[next[index], next[index + offset]] = [next[index + offset], next[index]]
+      return next
+    })
+  }
+
+  async function save(event) {
+    event.preventDefault()
+    if (busy) return
+    if (pictures.some(({ alt }) => !alt.trim())) { setError('Add alternative text for every picture.'); return }
+    setBusy(true); setError('')
+    try {
+      const current = await putHomepagePictures(pictures.map(({ mediaId, alt }) => ({ mediaId, alt: alt.trim() })))
+      setPictures(current); onSaved(current); showToast('Homepage pictures saved.')
+    } catch (failure) {
+      setError(failure.message || 'Homepage pictures could not be saved. Your changes are still here.')
+    } finally { setBusy(false) }
+  }
+
+  return <form className="admin-settings__form" onSubmit={save} aria-busy={busy || undefined}>
+    <p className="admin-hint">Pictures rotate on the homepage in this order. Product, portrait, and landscape photos are supported.</p>
+    <label className="field__label" htmlFor="homepage-pictures-upload">Add pictures</label>
+    <input id="homepage-pictures-upload" className="field__control" type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={busy || pictures.length >= 10} onChange={upload} />
+    {pictures.length === 0 ? <p className="pe-empty">No homepage pictures yet.</p> : <ol className="homepage-pictures">
+      {pictures.map((picture, index) => <li className="homepage-pictures__item" key={picture.mediaId}>
+        <div className="homepage-pictures__preview">
+          <img src={picture.url} alt="" />
+          <span>{String(index + 1).padStart(2, '0')}</span>
+        </div>
+        <div className="homepage-pictures__details">
+          <p>Picture {index + 1}</p>
+          <Input label={`Picture ${index + 1} alternative text`} value={picture.alt} maxLength={120} disabled={busy} onChange={(event) => setPictures((current) => current.map((item, i) => i === index ? { ...item, alt: event.target.value } : item))} />
+        </div>
+        <div className="homepage-pictures__actions">
+          <button className="homepage-pictures__action" type="button" aria-label={`Move picture ${index + 1} up`} title="Move up" disabled={busy || index === 0} onClick={() => move(index, -1)}><Icon name="up" size={16} /></button>
+          <button className="homepage-pictures__action" type="button" aria-label={`Move picture ${index + 1} down`} title="Move down" disabled={busy || index === pictures.length - 1} onClick={() => move(index, 1)}><Icon name="down" size={16} /></button>
+          <button className="homepage-pictures__action is-danger" type="button" aria-label={`Remove picture ${index + 1}`} title="Remove" disabled={busy} onClick={() => setPictures((current) => current.filter((_, i) => i !== index))}><Icon name="trash" size={16} /></button>
+        </div>
+      </li>)}
+    </ol>}
+    {error && <p className="field__message field__message--error" role="alert">{error}</p>}
+    <div className="admin-settings__actions"><Button type="submit" disabled={!dirty || busy} loading={busy} loadingText="Saving…">Save Pictures</Button></div>
+  </form>
+}
 
 /** "Current version: 2 · Last saved 2 October 2026, 2:43 PM", or that nothing is out yet. */
 function VersionLine({ saved, dirty, never = 'Not saved yet' }) {
@@ -725,7 +796,7 @@ function PolicySection({ policy, saved, onSaved }) {
   return (
     <>
       <VersionLine saved={saved} dirty={dirty} never="Not published yet" />
-      <p className="admin-policy__draft">Draft for the next version</p>
+      <p className="admin-policy__draft">Edit the policy below; publishing makes it current immediately.</p>
       <form className="admin-settings__form" onSubmit={publish} noValidate aria-busy={saving || undefined}>
         <ContentField
           id={titleId}
@@ -832,7 +903,7 @@ export function WebsiteContentPage() {
     return (
       <SettingsSkeleton
         page="Website Content"
-        description="The announcement bar and the store's policies. Each saves as its next version."
+        description="Manage homepage pictures, the announcement bar, and published policies."
         content
       />
     )
@@ -866,7 +937,7 @@ export function WebsiteContentPage() {
     <div className="admin-page admin-page--narrow admin-page--content">
       <PageHeading
         title="Website Content"
-        description="The announcement bar and the store's policies. Each saves as its next version."
+        description="Manage homepage pictures, the announcement bar, and published policies."
       />
 
       <Card className="admin-settings">
@@ -901,7 +972,9 @@ export function WebsiteContentPage() {
           >
             {tab.key === 'policies'
               ? <Policies content={content.policies} onSaved={savePolicy} />
-              : (
+              : tab.key === 'homepage-pictures'
+                ? <HomepagePicturesSection saved={content.homepagePictures} onSaved={(homepagePictures) => setState((current) => ({ ...current, content: { ...current.content, homepagePictures } }))} />
+                : (
                   <BarSection
                     name={tab.key}
                     saved={content[BARS[tab.key].contentKey]}

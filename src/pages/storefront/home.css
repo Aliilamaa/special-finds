@@ -4,9 +4,55 @@
 /* minmax(0, 1fr): without it the implicit column grows to its widest child,
    so a scrolling row (the category cards) would widen the page instead. */
 .home {
+  width: 100%;
+}
+
+.home__content {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  width: min(100% - 2rem, var(--content-width));
+  min-width: 0;
+  margin-inline: auto;
+  padding-block: var(--space-xl);
   gap: var(--space-xl);
+}
+
+.home-hero {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  width: 100%;
+  max-width: 100%;
+  height: clamp(32rem, 78svh, 56rem);
+  background: var(--color-surface-subtle);
+}
+
+.home-hero__slides, .home-hero__slide { position: absolute; inset: 0; width: 100%; height: 100%; }
+.home-hero__slide { overflow: hidden; animation: home-hero-enter 600ms ease-out both; }
+.home-hero__product { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; }
+.home-hero__indicators { position: absolute; z-index: 2; inset-inline: 0; bottom: .25rem; display: flex; justify-content: center; gap: .125rem; }
+.home-hero__indicators button { display: grid; width: 1.75rem; height: 1.75rem; place-items: center; padding: 0; border: 0; background: transparent; cursor: pointer; touch-action: manipulation; }
+.home-hero__indicators button::before { width: .45rem; height: .45rem; border: 1px solid var(--color-border-strong); border-radius: var(--radius-pill); background: var(--color-surface); content: ""; transition: width 180ms ease, background-color 180ms ease, border-color 180ms ease; }
+.home-hero__indicators button.is-active::before { width: 1rem; border-color: var(--color-brand); background: var(--color-brand); }
+.home-hero button:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 3px; }
+@keyframes home-hero-enter { from { opacity: 0.25; } to { opacity: 1; } }
+
+@media (max-width: 64rem) {
+  .home-hero { height: clamp(27rem, 64svh, 44rem); }
+}
+@media (max-width: 40rem) {
+  .home__content { width: min(100% - 1.25rem, var(--content-width)); }
+  .home-hero { height: clamp(23rem, 58svh, 34rem); }
+  .home-hero__indicators { bottom: .125rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-hero__slide, .home-hero__indicators button::before { animation: none; transition: none; }
+}
+
+.home-reveal { opacity: 1; transform: none; }
+.home-reveal.is-pending { opacity: 0; transform: translateY(24px); transition: none; }
+.home-reveal.is-revealed { opacity: 1; transform: translateY(0); transition: opacity 600ms ease-out, transform 600ms cubic-bezier(.2, .7, .2, 1); }
+@media (prefers-reduced-motion: reduce) {
+  .home-reveal.is-pending, .home-reveal.is-revealed { opacity: 1; transform: none; transition: none; }
 }
 
 /* Home section titles are signature headings (signature-heading.css: kd's

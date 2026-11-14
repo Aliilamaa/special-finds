@@ -24,6 +24,7 @@ export async function resetTestDatabase(pool) {
       categories,
       brands,
       content_versions,
+      homepage_pictures,
       store_settings,
       media_files,
       admins,

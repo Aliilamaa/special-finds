@@ -250,14 +250,9 @@ const editorMovement = (current, next) => {
   return { change, after, reason: 'correction', source: 'product_editor' }
 }
 
-function cartesian(groups) {
-  return groups.reduce((rows, values) => rows.flatMap((row) => values.map((value) => [...row, value])), [[]])
-}
-
 async function reconcileVariants(db, productId, variants, valueKeyTo, mediaKeyToId, acknowledge, adminId) {
   const activeValues = [...valueKeyTo.values()].filter(({ active }) => active)
   const groups = [...new Set(activeValues.map(({ optionId }) => optionId))].map((optionId) => activeValues.filter((value) => value.optionId === optionId).sort((a,b) => a.valuePosition-b.valuePosition)).sort((a,b) => a[0].optionPosition-b[0].optionPosition)
-  const expected = groups.length ? cartesian(groups).map((values) => values.map(({ id }) => id).join('/')) : ['']
   const current = (await db.query('SELECT variant.*, stock.reserved FROM product_variants variant JOIN variant_stock stock ON stock.variant_id=variant.id WHERE variant.product_id=$1 FOR UPDATE OF variant', [productId])).rows
   const byId = new Map(current.map((row) => [String(row.id), row]))
   const byCombination = new Map(current.map((row) => [row.combination_key, row]))
@@ -266,11 +261,11 @@ async function reconcileVariants(db, productId, variants, valueKeyTo, mediaKeyTo
     const selected = variant.valueKeys.map((key) => valueKeyTo.get(key))
     if (selected.some((value) => !value?.active)) throw invalid({ variants: 'Variant uses an inactive or unknown Option Value.' })
     if (new Set(selected.map(({ optionId }) => optionId)).size !== selected.length) throw invalid({ variants: 'A Variant may use only one Value from each Option.' })
+    if (selected.length !== groups.length) throw invalid({ variants: 'Choose exactly one active value from every Option for each Variant.' })
     const combination = selected.sort((a,b) => a.optionPosition-b.optionPosition).map(({ id }) => id).join('/')
     return { ...variant, selected, combination }
   })
   if (new Set(resolved.map(({ combination }) => combination)).size !== resolved.length) throw invalid({ variants: 'Variant combinations must be unique.' })
-  if (resolved.length !== expected.length || expected.some((key) => !resolved.some(({ combination }) => combination === key))) throw invalid({ variants: 'Every active Option combination must have one active Variant.' })
   const inactive = variants.filter(({ isActive }) => !isActive).map((item) => {
     const selected = item.valueKeys.map((key) => valueKeyTo.get(key))
     if (selected.some((value) => !value)) throw invalid({ variants: 'Variant uses an unknown Option Value.' })
@@ -283,6 +278,14 @@ async function reconcileVariants(db, productId, variants, valueKeyTo, mediaKeyTo
   for (const variant of [...resolved, ...inactive]) {
     if (variant.id && !byId.has(variant.id)) throw invalid({ variants: 'Variant does not belong to this Product.' })
     const existing = (variant.id && byId.get(variant.id)) || byCombination.get(variant.combination)
+    if (existing && variant.id && existing.combination_key !== variant.combination) {
+      const referenced = await db.query(
+        `SELECT EXISTS (SELECT 1 FROM order_items WHERE variant_id=$1) AS ordered,
+                EXISTS (SELECT 1 FROM stock_movements WHERE variant_id=$1) AS moved`,
+        [existing.id],
+      )
+      if (referenced.rows[0].ordered || referenced.rows[0].moved || BigInt(existing.reserved) > 0n) throw conflict('variant_referenced', 'This variant has order or inventory history.', { variants: 'Deactivate this variant and add a new combination; variants with order, reservation, or inventory history cannot be reassigned.' })
+    }
     // A saved Variant's stock comes with the value the editor loaded
     // (expectedOnHand): left as loaded, the current stock stands, so an
     // Inventory change made meanwhile is kept; changed, it applies only if no
@@ -504,6 +507,7 @@ export function createProductService({ db, baseUrl, adminId, storage, logger = c
                   AND NOT EXISTS (SELECT 1 FROM product_media WHERE media_file_id = $1)
                   AND NOT EXISTS (SELECT 1 FROM categories WHERE image_file_id = $1)
                   AND NOT EXISTS (SELECT 1 FROM brands WHERE logo_file_id = $1)
+                  AND NOT EXISTS (SELECT 1 FROM homepage_pictures WHERE media_file_id = $1)
                   AND NOT EXISTS (SELECT 1 FROM order_items WHERE image_file_id = $1)
               RETURNING storage_key`,
               [media.id],

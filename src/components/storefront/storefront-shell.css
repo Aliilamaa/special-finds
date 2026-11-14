@@ -14,6 +14,14 @@
   flex: 1;
 }
 
+.storefront-shell > .layout-main--home {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+
 /* Announcement bar -------------------------------------------------------- */
 
 .sf-announcement {

@@ -66,7 +66,6 @@ import {
 const MONEY = /^\d+(\.\d{1,2})?$/
 const WHOLE = /^\d+$/
 const SKU = /^[A-Za-z0-9-]+$/
-const MAX_GROUPS = 3
 const MAX_VALUES = 100
 const MAX_IMAGES = MAX_PRODUCT_IMAGES
 
@@ -82,9 +81,6 @@ const optional = (label) => (
 /** "black-front.jpg": an uploaded image keeps its file's name; a seed photo shows the file its src names (without the build's content hash). */
 const fileName = (image) => image.fileName ?? image.src.split('/').pop().split('?')[0].replace(/-[\w-]{8}(\.\w+)$/, '$1')
 
-/** Every combination of the groups' values, as mock-storefront.js builds them ("Rose/38"). */
-const combinations = (groups) =>
-  groups.reduce((combos, group) => combos.flatMap((combo) => group.values.map((value) => [...combo, value])), [[]])
 const variantId = (values) => (values.length ? values.join('/') : 'default')
 
 // Each value keeps a key for the editing session: a saved value's key is its
@@ -102,13 +98,25 @@ const liveGroups = (groups) =>
     .filter((group) => group.active && group.values.some((value) => value.active))
     .map((group) => ({ ...group, values: group.values.filter((value) => value.active) }))
 
-/** Every live combination: its form key (the values' keys), its values, and their price adjustments. */
-const variantRows = (groups) =>
-  combinations(liveGroups(groups)).map((picked) => ({
-    key: variantId(picked.map((value) => value.key)),
-    values: picked.map((value) => value.label.trim()),
-    extraCents: picked.reduce((sum, value) => sum + adjustmentCents(value), 0),
-  }))
+/** Only explicitly present variant rows. Existing rows keep their option-value keys. */
+const variantRows = (groups, variants) => {
+  const live = liveGroups(groups)
+  if (!live.length) return [{ key: 'default', values: [], picked: [], extraCents: 0 }]
+  return Object.entries(variants).flatMap(([key, row]) => {
+    if (row.removed || row.isActive === false) return []
+    if (!key.startsWith('manual:') && key !== 'default' && key.split('/').length !== live.length) return []
+    const keys = key.startsWith('manual:')
+      ? live.map((group) => row.selection?.[group.uid] ?? '')
+      : live.map((group, index) => row.selection?.[group.uid] ?? key.split('/')[index] ?? '')
+    const picked = live.map((group, index) => group.values.find((value) => value.key === keys[index]))
+    if (keys.length !== live.length || picked.some((value) => !value)) return (key.startsWith('manual:') || row.selection)
+      ? [{ key, values: picked.map((value) => value?.label.trim() ?? ''), picked, extraCents: picked.reduce((sum, value) => sum + (value ? adjustmentCents(value) : 0), 0), incomplete: true }]
+      : []
+    return [{ key, values: picked.map((value) => value.label.trim()), picked, extraCents: picked.reduce((sum, value) => sum + adjustmentCents(value), 0) }]
+  })
+}
+
+let variantSeq = 0
 
 const EMPTY_ROW = { stock: '', price: '', sale: '', sku: '', image: '' }
 
@@ -154,13 +162,18 @@ function readiness(form) {
     }
     return { errors, lines }
   }
-  const rows = variantRows(form.groups)
+  const rows = variantRows(form.groups, form.variants)
   const imageIds = new Set(form.images.map(mediaId))
   const missing = []
   const lacking = { sku: [], stock: [], image: [] }
   for (const { key, values } of rows) {
     const row = form.variants[key]
     const title = variantTitle(groups, values)
+    if (rows.find((item) => item.key === key)?.incomplete) {
+      errors[`variant-${key}`] = `${title || 'New variant'} needs a value for every option.`
+      lines.push(errors[`variant-${key}`])
+      continue
+    }
     // Nothing entered or saved for this combination yet.
     if (!row) {
       missing.push(title)
@@ -197,7 +210,7 @@ const VARIANT_FIELDS = { sku: 'SKU', price: 'regular price', sale: 'sale price',
 function fieldPlace(key, form) {
   if (key.startsWith('variant-')) {
     const at = key.lastIndexOf('-')
-    const values = variantRows(form.groups).find((row) => row.key === key.slice('variant-'.length, at))?.values ?? []
+    const values = variantRows(form.groups, form.variants).find((row) => row.key === key.slice('variant-'.length, at))?.values ?? []
     return `${values.length ? variantTitle(liveGroups(form.groups), values) : 'Default variant'} ${VARIANT_FIELDS[key.slice(at + 1)]}`
   }
   const [, image] = /^product-image-(\d+)$/.exec(key) ?? []
@@ -214,7 +227,7 @@ function fieldPlace(key, form) {
 
 /** A variant as last saved, live or archived (its threshold comes back with it). */
 const savedVariant = (product, id) =>
-  product?.variants.find((variant) => variant.id === id) ?? product?.archivedVariants?.find((variant) => variant.id === id)
+  [...(product?.variants ?? []), ...(product?.archivedVariants ?? [])].find((variant) => variant.id === id || variant.databaseId === id)
 /** A saved variant as loaded (by database id), with the stock it had then: what Save sends back as expectedOnHand. */
 const loadedStock = (product, databaseId) => {
   const loaded = databaseId && [...(product?.variants ?? []), ...(product?.archivedVariants ?? [])].find((variant) => variant.databaseId === databaseId)
@@ -275,13 +288,14 @@ function formFor(product, catalog) {
   const adjustments = new Map(setup.flatMap((group) => group.values.map((value) => [`${group.id}:${value.label}`, value.adjustmentCents])))
   const calculated = (variant) =>
     Object.entries(variant.options).reduce((sum, [group, label]) => sum + (adjustments.get(`${group}:${label}`) ?? 0), base ?? 0)
-  const row = (variant, price, sale) => ({
+  const row = (variant, price, sale, isActive = true) => ({
     databaseId: variant.databaseId,
     sku: variant.sku ?? '',
     price: toDollars(price),
     sale: toDollars(sale),
     stock: variant.stockUnset ? '' : String(variant.stock),
     image: variant.imageId ?? '',
+    isActive,
   })
   const image = ({ id, mediaFileId, associationId, key, src, alt, fileName: file }) => ({ id, mediaFileId, associationId, key, src, alt: alt ?? '', ...(file && { fileName: file }) })
   return {
@@ -322,9 +336,10 @@ function formFor(product, catalog) {
           variant,
           variant.priceCents === calculated(variant) ? null : variant.priceCents,
           variant.salePriceCents === baseSale ? null : variant.salePriceCents,
+          true,
         ),
       ]),
-      ...(product.archivedVariants ?? []).map((variant) => [variant.id, row(variant, variant.priceCents, variant.salePriceCents)]),
+      ...(product.archivedVariants ?? []).map((variant) => [variant.id, row(variant, variant.priceCents, variant.salePriceCents, false)]),
     ]),
   }
 }
@@ -368,8 +383,11 @@ function productErrors(form) {
       }
     })
   })
-  for (const { key } of variantRows(form.groups)) {
+  for (const { key } of variantRows(form.groups, form.variants)) {
     const row = form.variants[key] ?? EMPTY_ROW
+    if (variantRows(form.groups, form.variants).find((item) => item.key === key)?.incomplete) {
+      errors[`variant-${key}`] = 'Choose a value for every option, or remove this unfinished variant.'
+    }
     const stock = row.stock.trim()
     if (stock && !WHOLE.test(stock)) {
       errors[`variant-${key}-stock`] = Number(stock) < 0 ? 'Stock cannot be below 0.' : 'Enter the stock as a whole number.'
@@ -378,6 +396,8 @@ function productErrors(form) {
     if (row.sale.trim() && !MONEY.test(row.sale.trim())) errors[`variant-${key}-sale`] = 'Enter the sale price like 55.'
     if (row.sku.trim() && !SKU.test(row.sku.trim())) errors[`variant-${key}-sku`] = 'Use letters, numbers and dashes.'
   }
+  const combinations = variantRows(form.groups, form.variants).filter((row) => !row.incomplete).map((row) => row.picked.map(({ key }) => key).join('/'))
+  if (new Set(combinations).size !== combinations.length) errors['product-variants'] = 'Each option combination can have only one variant.'
   return errors
 }
 
@@ -414,8 +434,8 @@ function buildProduct(form, { product, catalog }, status = product ? productLife
   const images = form.images.map(image)
   // A variant keeps its gallery image only while that image is in the active gallery.
   const imageIds = new Set(images.map(mediaId))
-  const rows = variantRows(form.groups)
-  const variants = rows.map(({ key, values, extraCents }) => {
+  const rows = variantRows(form.groups, form.variants)
+  const variants = rows.filter(({ incomplete }) => !incomplete).map(({ key, values, picked, extraCents }) => {
     const row = form.variants[key] ?? EMPTY_ROW
     const priceCents = optionalMoney(row.price) ?? (base ?? 0) + extraCents
     const saleCents = optionalMoney(row.sale) ?? baseSale
@@ -425,7 +445,7 @@ function buildProduct(form, { product, catalog }, status = product ? productLife
       databaseId: row.databaseId,
       ...loadedStock(product, row.databaseId),
       id: variantId(values),
-      options: Object.fromEntries(optionGroups.map((group, i) => [group.id, values[i]])),
+      options: Object.fromEntries(optionGroups.map((group, i) => [group.id, picked[i].label.trim()])),
       priceCents,
       priceOverrideCents: optionalMoney(row.price) ?? null,
       salePriceOverrideCents: optionalMoney(row.sale) ?? null,
@@ -444,11 +464,12 @@ function buildProduct(form, { product, catalog }, status = product ? productLife
       option.values.map((value) => [value.key, { option: option.id, label: value.label, archived: !option.active || !value.active }]),
     ),
   )
-  const live = new Set(rows.map((row) => row.key))
+  const live = new Set(rows.filter(({ incomplete }) => !incomplete).map((row) => row.key))
   const archivedVariants = Object.entries(form.variants).flatMap(([key, row]) => {
+    if (key.startsWith('manual:')) return []
     const values = key === 'default' ? [] : key.split('/').map((part) => parts.get(part))
     const stock = row.stock.trim() || '0'
-    if (live.has(key) || values.some((value) => !value) || !values.some((value) => value.archived) || !WHOLE.test(stock)) return []
+    if (live.has(key) || values.some((value) => !value) || (row.isActive !== false && !row.removed && !values.some((value) => value.archived)) || !WHOLE.test(stock)) return []
     const threshold = savedVariant(product, key)?.lowStockThreshold
     return [
       {
@@ -680,6 +701,21 @@ function ProductEditor({ id }) {
   })
   const setVariant = (key, name, value) =>
     update({ variants: { ...form.variants, [key]: { ...(form.variants[key] ?? EMPTY_ROW), [name]: value } } })
+  const addVariant = () => {
+    const key = `manual:${++variantSeq}`
+    update({ variants: { ...form.variants, [key]: { ...EMPTY_ROW, selection: {} } } })
+  }
+  const removeVariant = (key) => {
+    const row = form.variants[key]
+    if (key.startsWith('manual:') && !row.databaseId) {
+      const variants = { ...form.variants }
+      delete variants[key]
+      update({ variants })
+    } else setVariant(key, 'removed', true)
+  }
+  const setVariantOption = (key, group, valueKey) => setVariant(key, 'selection', {
+    ...(form.variants[key]?.selection ?? {}), [group.uid]: valueKey,
+  })
   const setMedia = (changes) => setMediaState((current) => ({ ...current, ...changes }))
 
   /** What typed stock lacks ('' when it is one): a whole number, 0 or more; empty only while never entered. */
@@ -740,7 +776,7 @@ function ProductEditor({ id }) {
         setStockWarning(true)
       } else if (error instanceof ApiError && error.code === 'sku_taken') {
         // Named on the exact input: the Product SKU, or a Variant's (payload index = its row; else its card).
-        const rows = variantRows(live.groups)
+        const rows = variantRows(live.groups, live.variants)
         const found = Object.fromEntries(Object.entries(error.fields ?? { productSku: error.message }).map(([key, message]) => {
           const index = /^variants\.(\d+)\.sku$/.exec(key)?.[1]
           return [index == null ? API_FIELDS[key] ?? 'product-sku' : rows[index] ? `variant-${rows[index].key}-sku` : 'product-variants', message]
@@ -964,7 +1000,7 @@ function ProductEditor({ id }) {
     if (focus) setFocusId(`pe-media-tab-${tab}`)
   }
 
-  const rows = variantRows(form.groups)
+  const rows = variantRows(form.groups, form.variants)
   const valued = liveGroups(form.groups)
   const activeGroups = form.groups.filter((group) => group.active).length
   // Each card's lines: exactly what its dialog still needs (the dialog marks each field). Activate's own
@@ -1392,14 +1428,12 @@ function ProductEditor({ id }) {
       >
         <div className="pe-dialog__bar">
           <p className="pe-count">
-            {activeGroups}/{MAX_GROUPS} active
+            {activeGroups} active option groups
           </p>
-          {activeGroups < MAX_GROUPS && (
-            <Button className="button--compact" id="pe-add-option" onClick={addOption}>
-              <Icon name="plus" size={16} />
-              Add option
-            </Button>
-          )}
+          <Button className="button--compact" id="pe-add-option" onClick={addOption}>
+            <Icon name="plus" size={16} />
+            Add option
+          </Button>
         </div>
         <div className="pe-options">
           {form.groups.length === 0 && <p className="pe-empty">No options: the product is sold as one item.</p>}
@@ -1407,8 +1441,6 @@ function ProductEditor({ id }) {
             const title = group.name.trim() || `Option ${index + 1}`
             const live = group.values.filter((value) => value.active).length
             const valuesError = errors[`product-group-${index}-values`]
-            // Reactivating takes one of the MAX_GROUPS active places.
-            const full = !group.active && activeGroups >= MAX_GROUPS
             return (
               <fieldset className="pe-option" key={group.uid}>
                 <legend className="visually-hidden">{title}</legend>
@@ -1430,7 +1462,6 @@ function ProductEditor({ id }) {
                     <button
                       className="pe-soft-button"
                       type="button"
-                      disabled={full}
                       onClick={() => setGroup(index, { active: !group.active })}
                     >
                       {group.active ? 'Archive' : 'Reactivate'}
@@ -1438,7 +1469,6 @@ function ProductEditor({ id }) {
                     </button>
                   )}
                 </div>
-                {full && <p className="admin-hint">{MAX_GROUPS} options are active: archive one to reactivate this one.</p>}
                 <Input
                   id={`product-group-${index}`}
                   label="Option type"
@@ -1570,10 +1600,11 @@ function ProductEditor({ id }) {
           <p className="pe-count">
             {plural(rows.length, 'variant')} · {inStock} in stock
           </p>
+          {valued.length > 0 && <Button className="button--compact" onClick={addVariant}>Add variant</Button>}
         </div>
         <p className="pe-variants__note">
           {valued.length
-            ? 'One variant per combination of active option values. To activate the product, each needs its own SKU, its stock entered (0 means that variant is sold out) and a gallery image, and at least one variant needs stock above 0.'
+            ? 'Add only the combinations you stock. Each variant needs its own SKU, stock (0 means sold out) and a gallery image before activation.'
             : 'Sold as one item, under the product’s SKU and photos. To activate the product, its stock must be above 0.'}{' '}
           An empty price follows the calculated price (base price plus adjustments). Low-stock thresholds are set in Inventory.
           {product && ' Stock is shared with Inventory: a saved variant’s stock changes as you type; the other fields save with the product.'}
@@ -1582,7 +1613,7 @@ function ProductEditor({ id }) {
           <p className="field__message field__message--error pe-variants__error">{errors['product-variants']}</p>
         )}
         <ol className="pe-variants">
-          {rows.map(({ key, values, extraCents }) => {
+          {rows.map(({ key, values, picked, extraCents, incomplete }) => {
             const row = live.variants[key] ?? EMPTY_ROW
             const title = values.length ? variantTitle(valued, values) : 'Single item'
             const named = (label) => (
@@ -1613,26 +1644,42 @@ function ProductEditor({ id }) {
             return (
               <li className={`pe-variant${marked ? ' has-error' : ''}`} key={key}>
                 <div className="pe-variant__head">
-                  <h3 className="pe-variant__title">{title}</h3>
-                  <p className="pe-variant__meta">
-                    <span>
-                      SKU <span className="admin-sku">{sku}</span>
-                    </span>
-                    {/* The same Available-based state as Inventory: On hand less what orders hold. */}
-                    {stock != null && <StatusBadge status={stockStatus(Math.max(stock - (saved?.reserved ?? 0), 0), threshold ?? null)} />}
-                  </p>
+                  <div className="pe-variant__identity">
+                    <h3 className="pe-variant__title">{title}</h3>
+                    <p className="pe-variant__meta">
+                      <span>
+                        SKU <span className="admin-sku">{sku}</span>
+                      </span>
+                      {/* The same Available-based state as Inventory: On hand less what orders hold. */}
+                      {stock != null && <StatusBadge status={stockStatus(Math.max(stock - (saved?.reserved ?? 0), 0), threshold ?? null)} />}
+                    </p>
+                  </div>
+                  {valued.length > 0 && (
+                    <button
+                      className={`pe-icon-action${key.startsWith('manual:') && !row.databaseId ? ' is-danger' : ''}`}
+                      type="button"
+                      aria-label={`${key.startsWith('manual:') && !row.databaseId ? 'Remove' : 'Deactivate'} variant ${title}`}
+                      title={key.startsWith('manual:') && !row.databaseId ? 'Remove variant' : 'Deactivate variant'}
+                      disabled={saving}
+                      onClick={() => removeVariant(key)}
+                    >
+                      <Icon name={key.startsWith('manual:') && !row.databaseId ? 'trash' : 'archive'} size={16} />
+                    </button>
+                  )}
                 </div>
                 {missing && <p className="field__message field__message--error">{missing}</p>}
                 <div className="pe-variant__strip">
                   {valued.length > 0 && (
-                    <dl className="pe-selections">
+                    <div className="pe-variant__fields">
                       {valued.map((group, i) => (
-                        <div className="pe-selection" key={group.uid}>
-                          <dt>{group.name.trim() || 'Option'}</dt>
-                          <dd>{values[i]}</dd>
-                        </div>
+                        <Select key={group.uid} id={`variant-${key}-option-${group.uid}`} label={`${group.name.trim() || `Option ${i + 1}`} choice`}
+                          value={incomplete ? (row.selection?.[group.uid] ?? '') : picked[i]?.key ?? ''}
+                          onChange={(event) => setVariantOption(key, group, event.target.value)}>
+                          <option value="">Choose {group.name.trim() || 'option'}</option>
+                          {group.values.map((value) => <option key={value.key} value={value.key}>{value.label}</option>)}
+                        </Select>
                       ))}
-                    </dl>
+                    </div>
                   )}
                   <dl className="pe-variant__pricing">
                     <div>

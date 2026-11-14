@@ -296,19 +296,45 @@ test('simple Product activation requires exact readiness and Active may later re
   assert.equal((await request('GET', `/api/v1/admin/products/${product.id}`).then((response) => response.json())).product.status, 'active')
 })
 
-test('Option Product enforces complete combinations, Variant SKUs, media, and exact price fields', async () => {
+test('Option Product persists only manually selected combinations and keeps per-Variant pricing', async () => {
   const product = await createDraft(); const file = await upload()
   const options = [{ id: null, key: 'color', name: 'Color', position: 1, isActive: true, values: [{ id: null, key: 'black', label: 'Black', position: 1, isActive: true, priceAdjustmentCents: 500 }, { id: null, key: 'white', label: 'White', position: 2, isActive: true, priceAdjustmentCents: 0 }] }]
   const media = [{ id: null, key: 'm1', mediaId: file.id, position: 1, isActive: true, description: 'Product' }]
   const variant = (key, sku, stock) => ({ id: null, key, valueKeys: [key], sku, priceOverrideCents: key === 'black' ? 6000 : null, salePriceOverrideCents: key === 'black' ? 5500 : null, onHand: stock, threshold: null, mediaKey: 'm1', isActive: true })
-  assert.equal((await save(product.id, simple({ name: 'Options', productSku: 'MASTER-1', basePriceCents: 5000, media, options, variants: [variant('black','OPT-B',4)] }))).status, 422)
-  const saved = await save(product.id, simple({ name: 'Options', productSku: 'MASTER-1', basePriceCents: 5000, media, options, variants: [variant('black','OPT-B',4),variant('white','OPT-W',0)] }))
+  const saved = await save(product.id, simple({ name: 'Options', productSku: 'MASTER-1', basePriceCents: 5000, media, options, variants: [variant('black','OPT-B',4)] }))
   assert.equal(saved.status, 200)
   const dto = (await saved.json()).product
-  assert.equal(dto.variants.filter(({ isActive }) => isActive).length, 2)
+  assert.equal(dto.variants.filter(({ isActive }) => isActive).length, 1)
   assert.equal(dto.variants.find(({ sku }) => sku === 'OPT-B').priceOverrideCents, 6000)
   assert.ok(dto.variants.some(({ key, isActive }) => key === 'default' && !isActive))
   assert.equal((await request('PATCH', `/api/v1/admin/products/${product.id}/status`, { body: { status: 'active' } })).status, 200)
+  const duplicateRow = { id:null,key:'duplicate',valueKeys:[dto.options[0].values[0].key],sku:'OPT-C',priceOverrideCents:null,salePriceOverrideCents:null,onHand:1,threshold:null,mediaKey:dto.media[0].key,isActive:true }
+  const duplicate = await save(product.id, simple({ name: 'Options', productSku: 'MASTER-1', basePriceCents: 5000, media: dto.media.map((item) => ({ id:item.id,key:item.key,mediaId:item.mediaId,position:item.position,isActive:item.isActive,description:null })), options: dto.options.map((option) => ({ ...option, values: option.values.map((value) => ({ ...value })) })), variants: [dto.variants.find(({ isActive }) => isActive), { ...duplicateRow, valueKeys:[dto.options[0].values.find(({ label }) => label === 'Black').key] }].map((item) => ({ id:item.id,key:item.key,valueKeys:item.valueIds?.map((id) => `value:${id}`) ?? item.valueKeys,sku:item.sku,priceOverrideCents:item.priceOverrideCents,salePriceOverrideCents:item.salePriceOverrideCents,onHand:item.onHand,expectedOnHand:item.onHand,mediaKey:item.media?.key ?? item.mediaKey,isActive:true })) }))
+  assert.equal(duplicate.status, 422)
+})
+
+test('a Variant with order history cannot be reassigned to a different option combination', async () => {
+  const product = await createDraft(); const file = await upload()
+  const saved = await save(product.id, simple({ name:'Shoe',basePriceCents:5000,
+    media:[{ id:null,key:'photo',mediaId:file.id,position:1,isActive:true,description:null }],
+    options:[{ id:null,key:'color',name:'Color',position:1,isActive:true,values:[
+      { id:null,key:'red',label:'Red',position:1,isActive:true,priceAdjustmentCents:0 },
+      { id:null,key:'black',label:'Black',position:2,isActive:true,priceAdjustmentCents:0 },
+    ] }],
+    variants:[{ id:null,key:'red',valueKeys:['red'],sku:'ORDER-RED',priceOverrideCents:null,salePriceOverrideCents:null,onHand:4,threshold:null,mediaKey:'photo',isActive:true }],
+  }))
+  assert.equal(saved.status, 200)
+  const current = (await saved.json()).product
+  const variant = current.variants.find(({ isActive }) => isActive)
+  await addOrderItem(current, variant)
+  const attempt = await save(product.id, simple({ name:'Shoe',basePriceCents:5000,
+    media:current.media.map((item) => ({ id:item.id,key:item.key,mediaId:item.mediaId,position:item.position,isActive:item.isActive,description:null })),
+    options:current.options.map((option) => ({ id:option.id,key:option.key,name:option.name,position:option.position,isActive:option.isActive,values:option.values.map((value) => ({ id:value.id,key:value.key,label:value.label,position:value.position,isActive:value.isActive,priceAdjustmentCents:value.priceAdjustmentCents })) })),
+    variants:[{ id:variant.id,key:variant.key,valueKeys:[`value:${current.options[0].values.find(({ label }) => label === 'Black').id}`],sku:variant.sku,priceOverrideCents:null,salePriceOverrideCents:null,onHand:variant.onHand,expectedOnHand:variant.onHand,threshold:null,mediaKey:variant.media.key,isActive:true }],
+  }))
+  assert.equal(attempt.status, 409)
+  assert.equal((await attempt.json()).error.code, 'variant_referenced')
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM variant_option_values WHERE variant_id=$1 AND option_value_id=$2', [variant.id, current.options[0].values.find(({ label }) => label === 'Red').id])).rows[0].count, 1)
 })
 
 test('a simple Product needs its own SKU; a configurable one has none and sells under required Variant SKUs', async () => {
@@ -374,6 +400,15 @@ test('Product Media is persistent, ordered, bounded, and arbitrary references fa
   const dto = (await request('GET', `/api/v1/admin/products/${product.id}`).then((response) => response.json())).product
   assert.equal(dto.media.length, 8); assert.equal(dto.media[0].mediaId, files[0].id)
   assert.equal((await save(product.id, { ...simple(), media: [{ id:null,key:'bad',mediaId:'999999',position:1,isActive:true,description:null }] })).status, 422)
+})
+
+test('deleting a Product keeps an image still referenced by Homepage Pictures', async () => {
+  const product = await createDraft(); const file = await upload()
+  assert.equal((await save(product.id, simple({ media: [{ id: null, key: 'shared', mediaId: file.id, position: 1, isActive: true, description: 'Shared' }] }))).status, 200)
+  await pool.query('INSERT INTO homepage_pictures (media_file_id,position,alt_text) VALUES ($1,1,$2)', [file.id, 'Homepage image'])
+  assert.equal((await request('DELETE', `/api/v1/admin/products/${product.id}`)).status, 204)
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM media_files WHERE id=$1', [file.id])).rows[0].count, 1)
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM homepage_pictures WHERE media_file_id=$1', [file.id])).rows[0].count, 1)
 })
 
 test('reserved and available are derived and below-reserved acknowledgement is narrow', async () => {
@@ -640,7 +675,7 @@ test('list pagination, search, filters, counts, and lifecycle/delete are server-
   assert.equal((await request('GET', `/api/v1/admin/products/${two.id}`)).status, 404)
 })
 
-test('a Product save costs the same number of queries for 4 or 16 Variants (no per-row round trips)', async () => {
+test('many option values do not generate variants and saves remain batch-oriented', async () => {
   const { createProductService } = await import('../services/productService.js')
   const { validateProduct } = await import('../validation/products.js')
   let queries = 0
@@ -653,7 +688,8 @@ test('a Product save costs the same number of queries for 4 or 16 Variants (no p
   const service = createProductService({ db: counted(pool), baseUrl: '/media', storage })
   const grid = (size, prefix, media) => {
     const option = (key, name, position) => ({ id: null, key, name, position, isActive: true, values: Array.from({ length: size }, (_, i) => ({ id: null, key: `${key}${i}`, label: `${name} ${i}`, position: i + 1, isActive: true, priceAdjustmentCents: 0 })) })
-    const variants = Array.from({ length: size * size }, (_, i) => ({ id: null, key: `v${i}`, valueKeys: [`c${Math.floor(i / size)}`, `s${i % size}`], sku: `${prefix}-${i}`, priceOverrideCents: null, salePriceOverrideCents: null, onHand: 3, threshold: null, mediaKey: 'm1', isActive: true }))
+    const chosen = size === 2 ? [[0,0],[0,1],[1,0],[1,1]] : [[0,0],[1,1],[2,2],[3,3]]
+    const variants = chosen.map(([color, fit], i) => ({ id: null, key: `v${i}`, valueKeys: [`c${color}`, `s${fit}`], sku: `${prefix}-${i}`, priceOverrideCents: null, salePriceOverrideCents: null, onHand: 3, threshold: null, mediaKey: 'm1', isActive: true }))
     return simple({ name: `Grid ${prefix}`, productSku: prefix, basePriceCents: 5000, media, options: [option('c', 'Color', 1), option('s', 'Size', 2)], variants })
   }
   const edit = (dto) => simple({
@@ -670,7 +706,7 @@ test('a Product save costs the same number of queries for 4 or 16 Variants (no p
     const creating = queries
     queries = 0
     const edited = await service.update(draft.id, validateProduct(edit(created)), adminId)
-    assert.equal(edited.variants.filter(({ isActive }) => isActive).length, size * size)
+    assert.equal(edited.variants.filter(({ isActive }) => isActive).length, 4)
     return { creating, editing: queries }
   }
   const small = await cost('GRID-A', 2)

@@ -142,3 +142,25 @@ export function validateContentVersion(section, body) {
   if (Object.keys(fields).length) validationError(fields)
   return { isEnabled: null, title, body: text }
 }
+
+export function validateHomepagePictures(body) {
+  const fields = {}
+  if (!validObject(body) || Object.keys(body).some((key) => key !== 'pictures')) validationError({ request: 'Send a pictures array.' })
+  if (!Array.isArray(body.pictures) || body.pictures.length > 10) validationError({ pictures: 'Add no more than 10 homepage pictures.' })
+  const pictures = body.pictures.map((picture, index) => {
+    const key = `pictures.${index}`
+    if (!validObject(picture) || Object.keys(picture).some((name) => !['mediaId', 'alt'].includes(name))) {
+      fields[key] = 'Choose an uploaded image and enter its alternative text.'
+      return null
+    }
+    const mediaId = typeof picture.mediaId === 'number' && Number.isSafeInteger(picture.mediaId) ? String(picture.mediaId) : picture.mediaId
+    if (typeof mediaId !== 'string' || !/^[1-9]\d*$/.test(mediaId)) fields[`${key}.mediaId`] = 'Choose a valid uploaded image.'
+    const alt = typeof picture.alt === 'string' ? picture.alt.trim() : ''
+    if (!alt || alt.length > 120) fields[`${key}.alt`] = 'Enter alternative text of 1 to 120 characters.'
+    return { mediaId, alt, position: index + 1 }
+  })
+  const validPictures = pictures.filter(Boolean)
+  if (new Set(validPictures.map(({ mediaId }) => mediaId)).size !== validPictures.length) fields.pictures = 'Each image may appear only once.'
+  if (Object.keys(fields).length) validationError(fields)
+  return pictures
+}

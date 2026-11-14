@@ -289,6 +289,7 @@ test('Store Details rejects mass assignment atomically and stores exact cents', 
 
 test('Website Content requires auth and returns explicit unpublished sections', async () => {
   assert.equal((await request('GET', '/api/v1/admin/website-content', { authenticated: false })).status, 401)
+  assert.equal((await request('PUT', '/api/v1/admin/website-content/homepage-pictures', { authenticated: false, body: { pictures: [] } })).status, 401)
   assert.equal((await request('POST', '/api/v1/admin/website-content/announcement_bar', {
     authenticated: false,
     body: { isEnabled: true, text: 'Not allowed' },
@@ -305,6 +306,24 @@ test('Website Content requires auth and returns explicit unpublished sections', 
   })
   assert.equal(content.policies.privacy.version, null)
   assert.equal(content.policies.privacy.body, '')
+})
+
+test('homepage picture ordering persists, invalid media is rejected, and removal keeps shared media', async () => {
+  const malformed = await request('PUT', '/api/v1/admin/website-content/homepage-pictures', { body: { pictures: [null] } })
+  assert.equal(malformed.status, 422)
+  const first = (await pool.query("INSERT INTO media_files (storage_key,original_filename,content_type,byte_size) VALUES ('hero-a.webp','hero-a.webp','image/webp',10) RETURNING id")).rows[0].id
+  const second = (await pool.query("INSERT INTO media_files (storage_key,original_filename,content_type,byte_size) VALUES ('hero-b.webp','hero-b.webp','image/webp',10) RETURNING id")).rows[0].id
+  const invalid = await request('PUT', '/api/v1/admin/website-content/homepage-pictures', { body: { pictures: [{ mediaId: '999999', alt: 'Missing' }] } })
+  assert.equal(invalid.status, 422)
+  const save = await request('PUT', '/api/v1/admin/website-content/homepage-pictures', { body: { pictures: [{ mediaId: String(second), alt: 'Second slide' }, { mediaId: String(first), alt: 'First slide' }] } })
+  assert.equal(save.status, 200)
+  assert.deepEqual((await save.json()).pictures.map(({ mediaId, position }) => [mediaId, position]), [[String(second), 1], [String(first), 2]])
+  const reopened = await request('GET', '/api/v1/admin/website-content')
+  assert.deepEqual((await reopened.json()).content.homepagePictures.map(({ mediaId }) => mediaId), [String(second), String(first)])
+  const publicContent = await request('GET', '/api/v1/storefront', { authenticated: false })
+  assert.deepEqual((await publicContent.json()).content.homepagePictures.map(({ alt }) => alt), ['Second slide', 'First slide'])
+  assert.equal((await request('PUT', '/api/v1/admin/website-content/homepage-pictures', { body: { pictures: [{ mediaId: String(first), alt: 'First slide' }] } })).status, 200)
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM media_files WHERE id = ANY($1::bigint[])', [[first, second]])).rows[0].count, 2)
 })
 
 test('Website Content publishes append-only versions with the authenticated Admin identity', async () => {
@@ -472,7 +491,7 @@ test('public storefront returns latest eligible content without Admin-only or hi
     'instagramUrl',
     'supportEmail',
   ])
-  assert.deepEqual(Object.keys(dto.content).sort(), ['announcementBar', 'policies'])
+  assert.deepEqual(Object.keys(dto.content).sort(), ['announcementBar', 'homepagePictures', 'policies'])
   assert.deepEqual(Object.keys(dto.content.announcementBar).sort(), ['enabled', 'publishedAt', 'text', 'visible'])
   const serialized = JSON.stringify(dto)
   assert.doesNotMatch(
@@ -578,7 +597,7 @@ test('saved public settings and content survive a fresh backend app instance', a
   }
 })
 
-test('public DTO issues its four independent reads at once (one round trip), with no transaction', async () => {
+test('public DTO issues its five independent reads at once, with no transaction', async () => {
   const queries = []
   let release
   const gate = new Promise((resolve) => { release = resolve })
@@ -608,7 +627,7 @@ test('public DTO issues its four independent reads at once (one round trip), wit
   }
   const pending = createStorefrontService(client).get()
   await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(queries.length, 4, 'all four reads are in flight before any answers')
+  assert.equal(queries.length, 5, 'all five reads are in flight before any answers')
   release()
   const dto = await pending
   assert.equal(dto.settings.supportEmail, 'support@example.com')
@@ -619,6 +638,7 @@ test('public DTO issues its four independent reads at once (one round trip), wit
   ])
   assert.match(queries[2], /^SELECT category\.id, category\.parent_id/)
   assert.match(queries[3], /^SELECT brand\.id, brand\.name/)
+  assert.match(queries[4], /^SELECT picture\.media_file_id/)
   assert.equal(queries.some((sql) => /BEGIN|COMMIT|SET TRANSACTION/.test(sql)), false)
 })
 

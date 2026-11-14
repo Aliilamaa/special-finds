@@ -43,6 +43,35 @@ test('Home loading shows card-shaped placeholders only until the first list, nev
   assert.match(files.homeCss, /\.home \.home-skeleton-title \{[\s\S]*height: var\(--control-height\)/)
 })
 
+test('homepage pictures carousel loops every five seconds with reduced-motion and keyboard controls', () => {
+  assert.match(files.home, /setInterval\([\s\S]*5000\)/)
+  assert.match(files.home, /clearInterval\(timer\)/)
+  assert.match(files.home, /prefers-reduced-motion: reduce/)
+  assert.doesNotMatch(files.home, /Previous homepage picture|Next homepage picture/)
+  assert.match(files.home, /Show picture \$\{index \+ 1\} of \$\{pictures\.length\}/)
+  assert.match(files.home, /if \(!pictures\.length\) return null/)
+  assert.match(files.homeCss, /height: clamp\(32rem, 78svh, 56rem\)/)
+  assert.match(files.homeCss, /height: clamp\(23rem, 58svh, 34rem\)/)
+  assert.match(files.home, /home-hero__product/)
+  assert.match(files.homeCss, /\.home-hero__product \{ position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center/)
+  assert.match(files.homeCss, /\.home \{\s+width: 100%/)
+  assert.match(files.layout, /pathname === '\/' \? ' layout-main--home' : ' container'/)
+  assert.doesNotMatch(files.homeCss, /home-hero__wash|filter: blur/)
+  assert.match(files.homeCss, /@media \(max-width: 64rem\)/)
+})
+
+test('homepage sections reveal once with IntersectionObserver and stay visible without motion support', () => {
+  assert.match(files.home, /new IntersectionObserver\(/)
+  assert.match(files.home, /observer\.unobserve\(element\)/)
+  assert.match(files.home, /return \(\) => observer\.disconnect\(\)/)
+  assert.match(files.home, /!\('IntersectionObserver' in window\)/)
+  assert.match(files.home, /className="home-reveal" aria-labelledby=\{titleId\}/)
+  assert.match(files.home, /className="home-reveal" aria-labelledby="home-categories-title"/)
+  assert.match(files.homeCss, /\.home-reveal\.is-pending \{ opacity: 0; transform: translateY\(24px\)/)
+  assert.match(files.homeCss, /\.home-reveal\.is-revealed \{ opacity: 1; transform: translateY\(0\); transition: opacity 600ms/)
+  assert.match(files.homeCss, /\.home-reveal\.is-pending, \.home-reveal\.is-revealed \{ opacity: 1; transform: none; transition: none/)
+})
+
 test('Home empty sections render nothing and failures use the compact retry notice', () => {
   assert.match(files.home, /\{bestSellers\.length > 0 && \(/)
   assert.match(files.home, /\{kdPicks\.length > 0 && \(/)

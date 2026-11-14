@@ -33,6 +33,7 @@ export const RUNTIME_PRIVILEGES = Object.freeze({
     payment_transactions: [S, I],
     stock_movements: [S, I],
     content_versions: [S, I],
+    homepage_pictures: [S, I, U, D],
     email_outbox: [S, I, U],
     store_settings: [S, U],
     variant_stock: [S], // view

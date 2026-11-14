@@ -88,14 +88,12 @@ export const missingGroups = (product, selection) => product.options.filter((opt
  * added). 'available': in stock with the current other choices.
  */
 export function optionValueState(product, optionId, valueId, selection) {
-  const inStock = product.variants.filter(
-    (variant) => variant.optionValueIds.includes(valueId) && variant.availableQuantity > 0,
-  )
-  if (inStock.length === 0) return 'soldout'
+  const candidates = product.variants.filter((variant) => variant.optionValueIds.includes(valueId))
+  if (candidates.length === 0) return 'unavailable'
   const others = product.options.filter((option) => option.id !== optionId && selection[option.id])
-  return inStock.some((variant) => others.every((option) => variant.optionValueIds.includes(selection[option.id])))
-    ? 'available'
-    : 'unavailable'
+  const matching = candidates.filter((variant) => others.every((option) => variant.optionValueIds.includes(selection[option.id])))
+  if (matching.some((variant) => variant.availableQuantity > 0)) return 'available'
+  return matching.length ? 'soldout' : 'unavailable'
 }
 
 /** Options with a single in-stock value start chosen; everything else waits. */

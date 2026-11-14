@@ -56,7 +56,7 @@ function StorefrontLayout() {
           </div>
         )}
         <SiteHeader />
-        <main className="container layout-main" id="main">
+        <main className={`layout-main${pathname === '/' ? ' layout-main--home' : ' container'}`} id="main">
           <Outlet />
         </main>
         <SiteFooter />

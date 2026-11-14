@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { afterEach, beforeEach, test } from 'node:test'
 import {
   getStoreDetails,
@@ -7,6 +8,7 @@ import {
   invalidatePublicStorefront,
   loadPublicStorefront,
   postWebsiteContent,
+  putHomepagePictures,
   publishedPolicies,
   putStoreDetails,
   publicDeliverySettings,
@@ -39,6 +41,7 @@ function publicDto() {
         text: announcement.text,
         publishedAt: announcement.publishedAt,
       },
+      homepagePictures: content.homepagePictures,
       policies: Object.fromEntries(Object.entries(content.policies).map(([key, { title, body, publishedAt }]) => [key, { title, body, publishedAt }])),
     },
   }
@@ -65,6 +68,7 @@ beforeEach(() => {
   content = {
     announcementBar: { section: 'announcement_bar', version: 0, isEnabled: false, text: '', publishedAt: null },
     policies: {},
+    homepagePictures: [],
   }
   globalThis.sessionStorage = {
     getItem(key) {
@@ -88,6 +92,10 @@ beforeEach(() => {
       return json({ storeDetails })
     }
     if (path === '/api/v1/admin/website-content' && method === 'GET') return json({ content })
+    if (path === '/api/v1/admin/website-content/homepage-pictures' && method === 'PUT') {
+      content.homepagePictures = body.pictures
+      return json({ pictures: content.homepagePictures })
+    }
     if (path === '/api/v1/admin/website-content/announcement_bar' && method === 'POST') {
       content = {
         ...content,
@@ -180,6 +188,37 @@ test('each policy publication invalidates cached public content and the next rea
   }
 })
 
+test('policy editor explains that publishing immediately makes the edited version current', async () => {
+  const source = await readFile(new URL('../../src/pages/admin/SettingsPages.jsx', import.meta.url), 'utf8')
+  assert.match(source, /publishing makes it current immediately/i)
+  assert.doesNotMatch(source, /Draft for the next version/)
+})
+
+test('Homepage Pictures rows stay compact, responsive, and operable through labelled icons', async () => {
+  const [source, css] = await Promise.all([
+    readFile(new URL('../../src/pages/admin/SettingsPages.jsx', import.meta.url), 'utf8'),
+    readFile(new URL('../../src/components/admin/admin.css', import.meta.url), 'utf8'),
+  ])
+  assert.ok(source.includes('aria-label={`Move picture ${index + 1} up`}'))
+  assert.ok(source.includes('aria-label={`Move picture ${index + 1} down`}'))
+  assert.ok(source.includes('aria-label={`Remove picture ${index + 1}`}'))
+  assert.match(source, /Icon name="up"/)
+  assert.match(source, /Icon name="down"/)
+  assert.match(source, /Icon name="trash"/)
+  assert.match(source, /Picture \$\{index \+ 1\} alternative text/)
+  assert.match(css, /\.homepage-pictures__preview \{[^}]*width: 6\.5rem/)
+  assert.match(css, /\.homepage-pictures__preview img \{[^}]*object-fit: contain/)
+  assert.match(css, /@media \(max-width: 40rem\)[\s\S]*\.homepage-pictures__item/)
+})
+
+test('homepage picture save preserves ordering and invalidates the public storefront snapshot', async () => {
+  const pictures = [{ mediaId: '41', alt: 'First' }, { mediaId: '42', alt: 'Second' }]
+  assert.deepEqual(await putHomepagePictures(pictures), pictures)
+  assert.deepEqual(requests.at(-1).body, { pictures })
+  assert.equal(requests.at(-1).method, 'PUT')
+  assert.deepEqual((await loadPublicStorefront()).content.homepagePictures, pictures)
+})
+
 test('the footer derives zero, one, two, or four links independently from published public policies', () => {
   const data = publicDto()
   const publish = (count) => {
@@ -217,6 +256,22 @@ test('a storefront read started before publication cannot replace the newer cont
   await newRead
   assert.deepEqual(await loadPublicStorefront(), { current: true })
   globalThis.fetch = previousFetch
+})
+
+test('a forced policy refresh starts a new request instead of joining a stale in-flight request', async () => {
+  let oldResponse, freshResponse
+  globalThis.fetch = () => new Promise((resolve) => {
+    if (!oldResponse) oldResponse = resolve
+    else freshResponse = resolve
+  })
+  const oldRead = loadPublicStorefront()
+  const freshRead = loadPublicStorefront({ force: true })
+  assert.notEqual(oldRead, freshRead)
+  freshResponse(json({ content: { policies: { delivery: { title: 'New', body: 'Current', publishedAt: 'now' } } } }))
+  await freshRead
+  oldResponse(json({ stale: true }))
+  await oldRead
+  assert.equal((await loadPublicStorefront()).content.policies.delivery.body, 'Current')
 })
 
 test('the storefront reads backend content, keeps announcement independent of delivery, and ignores obsolete session data', async () => {

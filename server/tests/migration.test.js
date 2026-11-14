@@ -11,7 +11,7 @@ import { MigrationError, runMigrations } from '../db/migrate.js'
 const { Pool } = pg
 const silent = { info() {}, error() {} }
 
-test('all migrations build a clean schema including email outbox and Admin password resets', async () => {
+test('all migrations build a clean schema including email outbox, password resets, and homepage pictures', async () => {
   const config = loadConfig(process.env)
   const control = new Pool({ connectionString: config.databaseUrl })
   const schema = `migration_clean_${process.pid}`
@@ -20,13 +20,14 @@ test('all migrations build a clean schema including email outbox and Admin passw
   await control.query(`CREATE SCHEMA ${schema}`)
   const isolated = new Pool({ connectionString: config.databaseUrl, options: `-c search_path=${schema}` })
   try {
-    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 23)
+    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 24)
     const state = (await isolated.query(
       "SELECT to_regclass('email_outbox') AS outbox,to_regclass('admin_password_resets') AS resets,(SELECT count(*)::int FROM schema_migrations) AS migrations,(SELECT count(*)::int FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='order_items' AND column_name='image_url') AS image_url",
     )).rows[0]
     assert.equal(state.outbox, 'email_outbox')
     assert.equal(state.resets, 'admin_password_resets')
-    assert.equal(state.migrations, 23)
+    assert.equal(state.migrations, 24)
+    assert.equal((await isolated.query("SELECT to_regclass('homepage_pictures') AS table_name")).rows[0].table_name, 'homepage_pictures')
     assert.equal(state.image_url, 1)
     // 019: the marker table exists, and no migration writes a marker (only the staging bootstrap does).
     assert.equal((await isolated.query('SELECT count(*)::int AS count FROM deployment_environment')).rows[0].count, 0)
@@ -38,7 +39,7 @@ test('all migrations build a clean schema including email outbox and Admin passw
   }
 })
 
-test('migrations 012 to 023 upgrade a schema already at 011 and then apply nothing more', async () => {
+test('migrations 012 to 024 upgrade a schema already at 011 and then apply nothing more', async () => {
   const config = loadConfig(process.env)
   const control = new Pool({ connectionString: config.databaseUrl })
   const schema = `migration_upgrade_${process.pid}`
@@ -53,7 +54,7 @@ test('migrations 012 to 023 upgrade a schema already at 011 and then apply nothi
     assert.equal(await runMigrations({ pool: isolated, directory: upTo011, logger: silent }), 11)
     const existingProduct = (await isolated.query("INSERT INTO products(status,name) VALUES('draft','Existing product') RETURNING id")).rows[0]
     assert.equal((await isolated.query("SELECT to_regclass('email_outbox') AS outbox")).rows[0].outbox, null)
-    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 12)
+    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 13)
     assert.equal((await isolated.query("SELECT to_regclass('email_outbox') AS outbox")).rows[0].outbox, 'email_outbox')
     assert.equal((await isolated.query("SELECT to_regclass('admin_password_resets') AS resets")).rows[0].resets, 'admin_password_resets')
     assert.equal((await isolated.query("SELECT count(*)::int AS count FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='order_items' AND column_name='image_url'")).rows[0].count, 1)
@@ -76,6 +77,50 @@ test('migrations 012 to 023 upgrade a schema already at 011 and then apply nothi
     await control.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
     await control.end()
     await rm(upTo011, { recursive: true, force: true })
+  }
+})
+
+test('migration 024 upgrades an existing 001-023 schema without changing product, stock, or order data', async () => {
+  const config = loadConfig(process.env)
+  const control = new Pool({ connectionString: config.databaseUrl })
+  const schema = `migration_024_existing_${process.pid}`
+  const source = new URL('../db/migrations/', import.meta.url)
+  const upTo023 = await mkdtemp(path.join(os.tmpdir(), 'sf-migrations-'))
+  await assertTestDatabase(control)
+  await control.query(`CREATE SCHEMA ${schema}`)
+  const isolated = new Pool({ connectionString: config.databaseUrl, options: `-c search_path=${schema}` })
+  try {
+    for (const name of (await readdir(source)).filter((file) => file < '024')) await copyFile(new URL(name, source), path.join(upTo023, name))
+    assert.equal(await runMigrations({ pool: isolated, directory: upTo023, logger: silent }), 23)
+    const product = (await isolated.query("INSERT INTO products(status,name,slug,base_price_cents) VALUES('draft','Existing','existing',1000) RETURNING id")).rows[0].id
+    const variant = (await isolated.query("INSERT INTO product_variants(product_id,combination_key,stock) VALUES($1,'manual',7) RETURNING id", [product])).rows[0].id
+    const order = (await isolated.query(`
+      INSERT INTO orders(tracking_id,checkout_key,status,payment_status,payment_method,customer_name,customer_email,customer_phone,delivery_zone,delivery_area,delivery_address,subtotal_cents,delivery_fee_cents,total_cents,placed_at)
+      VALUES('SF-AAAAAA','00000000-0000-4000-8000-000000000001','pending_confirmation','unpaid','cod','Customer','customer@example.test','+96170123456','inside_beirut','Beirut','Test address',1000,0,1000,now()) RETURNING id
+    `)).rows[0].id
+    await isolated.query("INSERT INTO order_items(order_id,line_number,product_id,variant_id,product_name,sku,quantity,unit_price_cents) VALUES($1,1,$2,$3,'Existing','EXISTING',1,1000)", [order, product, variant])
+    await isolated.query("INSERT INTO stock_movements(variant_id,quantity_change,stock_after,reason,source) VALUES($1,7,7,'received','inventory')", [variant])
+    const before = (await isolated.query(`
+      SELECT (SELECT count(*) FROM products) AS products, (SELECT count(*) FROM product_variants) AS variants,
+        (SELECT count(*) FROM stock_movements) AS movements, (SELECT count(*) FROM orders) AS orders,
+        (SELECT count(*) FROM order_items) AS order_items,
+        (SELECT on_hand FROM variant_stock WHERE variant_id=$1) AS on_hand
+    `, [variant])).rows[0]
+
+    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 1)
+    assert.equal((await isolated.query("SELECT to_regclass('homepage_pictures') AS table_name")).rows[0].table_name, 'homepage_pictures')
+    assert.deepEqual((await isolated.query(`
+      SELECT (SELECT count(*) FROM products) AS products, (SELECT count(*) FROM product_variants) AS variants,
+        (SELECT count(*) FROM stock_movements) AS movements, (SELECT count(*) FROM orders) AS orders,
+        (SELECT count(*) FROM order_items) AS order_items,
+        (SELECT on_hand FROM variant_stock WHERE variant_id=$1) AS on_hand
+    `, [variant])).rows[0], before)
+    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 0)
+  } finally {
+    await isolated.end()
+    await control.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
+    await control.end()
+    await rm(upTo023, { recursive: true, force: true })
   }
 })
 

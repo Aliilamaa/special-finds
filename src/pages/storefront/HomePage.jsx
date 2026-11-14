@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { loadPublicProducts, usePublicProducts } from '../../api/products.js'
+import { usePublicStorefront } from '../../api/store-content.js'
 import { RetryNotice, Skeleton } from '../../components/common/Feedback.jsx'
 import ProductCard, { ProductCardSkeleton } from '../../components/storefront/ProductCard.jsx'
 import SignatureHeading from '../../components/storefront/SignatureHeading.jsx'
@@ -117,10 +118,11 @@ function ProductRail({
   heading = <SignatureHeading id={titleId}>{title}</SignatureHeading>,
 }) {
   const trackRef = useRef(null)
+  const revealRef = useHomeReveal()
   const rail = useRail(trackRef, products)
 
   return (
-    <section aria-labelledby={titleId}>
+    <section ref={revealRef} className="home-reveal" aria-labelledby={titleId}>
       <div className="home-section__header">
         {heading}
         <div className="home-section__actions">
@@ -181,6 +183,24 @@ function CategoryCards({ categories, title }) {
   )
 }
 
+function useHomeReveal(enabled = true) {
+  const ref = useRef(null)
+  useEffect(() => {
+    const element = ref.current
+    if (!enabled || !element || window.matchMedia('(prefers-reduced-motion: reduce)').matches || !('IntersectionObserver' in window)) return undefined
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        element.classList.remove('is-pending')
+        element.classList.add('is-revealed')
+        observer.unobserve(element)
+      } else element.classList.add('is-pending')
+    }, { threshold: 0.08, rootMargin: '0px 0px -48px 0px' })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [enabled])
+  return ref
+}
+
 function StorefrontBrandLogo({ brand }) {
   const [failed, setFailed] = useState(false)
   return brand.logo && !failed ? (
@@ -190,9 +210,41 @@ function StorefrontBrandLogo({ brand }) {
   )
 }
 
+function HeroCarousel({ pictures }) {
+  const [active, setActive] = useState(0)
+  const [paused, setPaused] = useState(false)
+  const [reduced, setReduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+  useEffect(() => {
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const change = () => setReduced(query.matches)
+    query.addEventListener('change', change)
+    return () => query.removeEventListener('change', change)
+  }, [])
+  useEffect(() => {
+    if (pictures.length < 2 || paused || reduced) return undefined
+    const timer = window.setInterval(() => setActive((index) => (index + 1) % pictures.length), 5000)
+    return () => window.clearInterval(timer)
+  }, [pictures.length, paused, reduced])
+  if (!pictures.length) return null
+  const picture = pictures[active % pictures.length]
+  return <section className="home-hero" aria-label="Homepage pictures" aria-roledescription="carousel" onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)} onFocus={() => setPaused(true)} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setPaused(false) }}>
+    <div className="home-hero__slides" aria-live="off">
+      <div className="home-hero__slide" key={picture.url}>
+        <img className="home-hero__product" src={picture.url} alt={picture.alt} fetchPriority={active === 0 ? 'high' : undefined} loading={active === 0 ? 'eager' : 'lazy'} />
+      </div>
+    </div>
+    {pictures.length > 1 && <>
+      <div className="home-hero__indicators" role="group" aria-label="Choose homepage picture">
+        {pictures.map((picture, index) => <button type="button" key={picture.url} className={index === active ? 'is-active' : ''} aria-label={`Show picture ${index + 1} of ${pictures.length}`} aria-current={index === active ? 'true' : undefined} onClick={() => setActive(index)} />)}
+      </div>
+    </>}
+  </section>
+}
+
 function HomePage() {
   const { categories, brands } = useStorefrontCatalog()
   const productList = usePublicProducts()
+  const storefront = usePublicStorefront()
   // The public list only (an empty catalogue shows no rails, never stand-ins).
   const products = productList.data?.products ?? []
   const copy = STOREFRONT_COPY
@@ -204,13 +256,17 @@ function HomePage() {
   const shownBrands = productList.data
     ? brands.filter((brand) => products.some((product) => product.brand?.slug === brand.slug))
     : productList.status === 'error' ? brands : []
+  const categoriesRef = useHomeReveal()
+  const brandsRef = useHomeReveal(shownBrands.length > 0)
 
   return (
     <div className="home">
       {/* No hero: the page opens on the catalogue. The h1 names the page for
           assistive tech without adding visible copy. */}
       <h1 className="visually-hidden">Special Finds</h1>
+      <HeroCarousel pictures={storefront.data?.content.homepagePictures ?? []} />
 
+      <div className="home__content">
       {/* Until the first list arrives: one rail-shaped placeholder where the
           rails go, so they do not push the page down when they appear.
           Categories and brands below stay usable meanwhile. */}
@@ -266,13 +322,13 @@ function HomePage() {
         />
       )}
 
-      <section aria-labelledby="home-categories-title">
+      <section ref={categoriesRef} className="home-reveal" aria-labelledby="home-categories-title">
         <CategoryCards categories={categories} title={copy.categoriesTitle} />
       </section>
 
       {/* Cosmic Beauty's Brands row: a centred serif label over an open, logo-only grid. */}
       {shownBrands.length > 0 && (
-        <section className="home-brands-section" aria-labelledby="home-brands-title">
+        <section ref={brandsRef} className="home-brands-section home-reveal" aria-labelledby="home-brands-title">
           <h2 className="home-brands__title" id="home-brands-title">
             {copy.brandsTitle}
           </h2>
@@ -288,6 +344,7 @@ function HomePage() {
           </ul>
         </section>
       )}
+      </div>
     </div>
   )
 }

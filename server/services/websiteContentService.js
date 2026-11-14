@@ -5,6 +5,8 @@ import {
   insertContentVersion,
   lockContentSection,
 } from '../repositories/contentRepository.js'
+import { findHomepagePictures, saveHomepagePictures as persistHomepagePictures } from '../repositories/homepagePicturesRepository.js'
+import { HttpError } from '../utils/http-error.js'
 
 const BAR_SECTIONS = new Set(['announcement_bar'])
 
@@ -46,10 +48,18 @@ export function publicContentDto(rows) {
   }
 }
 
-export function createWebsiteContentService(db) {
+export function createWebsiteContentService(db, { mediaBaseUrl = '/media' } = {}) {
   return Object.freeze({
     async getCurrent() {
-      return currentContentDto(await findLatestContent(db))
+      const [rows, pictures] = await Promise.all([findLatestContent(db), findHomepagePictures(db)])
+      return { ...currentContentDto(rows), homepagePictures: pictures.map((item) => ({ mediaId: String(item.media_file_id), url: `${mediaBaseUrl}/${item.storage_key}`, alt: item.alt_text, position: item.position })) }
+    },
+    async saveHomepagePictures(pictures) {
+      return withTransaction(db, async (client) => {
+        if (!await persistHomepagePictures(client, pictures)) throw new HttpError(422, 'validation_error', 'Choose valid uploaded images.', { fields: { pictures: 'One or more images are invalid. Upload them again.' } })
+        const saved = await findHomepagePictures(client)
+        return saved.map((item) => ({ mediaId: String(item.media_file_id), url: `${mediaBaseUrl}/${item.storage_key}`, alt: item.alt_text, position: item.position }))
+      })
     },
     async publish(section, values, adminId) {
       const row = await withTransaction(db, async (client) => {

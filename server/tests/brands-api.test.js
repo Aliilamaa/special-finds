@@ -406,7 +406,7 @@ test('public Brand DTO is active-only, ordered, allowlisted, and preserves exist
     'businessPhone', 'checkoutPaused', 'deliveryFeeInsideCents', 'deliveryFeeOutsideCents',
     'freeDelivery', 'instagramUrl', 'supportEmail',
   ])
-  assert.deepEqual(Object.keys(dto.content).sort(), ['announcementBar', 'policies'])
+  assert.deepEqual(Object.keys(dto.content).sort(), ['announcementBar', 'homepagePictures', 'policies'])
   assert.doesNotMatch(
     JSON.stringify(dto),
     /Private|logo_file_id|productCount|isActive|createdAt|updatedAt|storage_key|special-finds-brands-test/i,

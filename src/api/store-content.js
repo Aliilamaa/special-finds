@@ -32,6 +32,12 @@ export async function postWebsiteContent(section, values) {
   return result.content
 }
 
+export async function putHomepagePictures(pictures) {
+  const result = await apiRequest('/admin/website-content/homepage-pictures', { method: 'PUT', body: { pictures } })
+  invalidatePublicStorefront()
+  return result.pictures
+}
+
 export const getPublicStorefront = () => apiRequest('/storefront', { authFailure: false })
 
 let publicSnapshot = { status: 'idle', data: null, error: null }
@@ -49,7 +55,9 @@ export function invalidatePublicStorefront() {
 }
 
 export function loadPublicStorefront({ force = false } = {}) {
-  if (publicRequest) return publicRequest
+  // A forced refresh (policy pages after navigation, or after admin edits)
+  // must not join an older in-flight snapshot.
+  if (publicRequest && !force) return publicRequest
   if (!force && publicSnapshot.status === 'ready') return Promise.resolve(publicSnapshot.data)
   setPublicSnapshot({ ...publicSnapshot, status: 'loading', error: null })
   const request = getPublicStorefront()
