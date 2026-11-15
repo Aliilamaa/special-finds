@@ -32,6 +32,10 @@ const FORMAT = 1
 const CHILD_CONSEQUENCES = new Set(['EPIPE', 'ECONNRESET', 'EOF', 'ERR_STREAM_PREMATURE_CLOSE', 'ERR_STREAM_DESTROYED'])
 const firstLine = (text) => String(text).trim().split('\n')[0]?.slice(0, 300) ?? ''
 const tool = (pgBin, name) => (pgBin ? path.join(pgBin, name) : name)
+const safeFailureCode = (error) => {
+  const code = typeof error?.code === 'string' && /^[A-Z0-9_]{2,32}$/i.test(error.code) ? error.code : null
+  return code ?? (error?.name === 'AggregateError' ? 'AggregateError' : 'unexpected error')
+}
 
 /** The connection for pg_dump/pg_restore as PG* variables: never in argv, where a password shows in process lists. */
 export function pgEnv(databaseUrl) {
@@ -160,23 +164,33 @@ export async function mediaFromDatabase(db) {
  */
 export async function backupDatabase({ pool, databaseUrl, outDir, recipients, pgBin = '', ageCommand = ['age'], now = new Date(), tmpDir = os.tmpdir() }) {
   if (!recipients?.length || recipients.some((recipient) => !AGE_RECIPIENT.test(recipient))) throw new RecoveryError('Give at least one age recipient (age1…).')
-  await mkdir(outDir, { recursive: true })
   const name = `special-finds-${now.toISOString().replace(/[:.]/g, '-')}`
-  const work = await mkdtemp(path.join(tmpDir, 'sf-backup-'))
-  const client = await pool.connect()
+  let stage = 'creating the output directory'
+  let work
+  let client
   try {
+    await mkdir(outDir, { recursive: true })
+    stage = 'creating the temporary workspace'
+    work = await mkdtemp(path.join(tmpDir, 'sf-backup-'))
+    stage = 'connecting to the database'
+    client = await pool.connect()
+    stage = 'reading the database snapshot'
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
     const snapshot = (await client.query('SELECT pg_export_snapshot() AS id')).rows[0].id
     const facts = await databaseFacts(client)
     const source = (await client.query("SELECT current_database() AS database, current_setting('server_version') AS version")).rows[0]
     const dump = path.join(work, 'database.dump')
+    stage = 'running pg_dump'
     await run(tool(pgBin, 'pg_dump'), ['--format=custom', '--no-owner', '--no-privileges', `--snapshot=${snapshot}`, '--file', dump], { env: pgEnv(databaseUrl) })
+    stage = 'committing the database snapshot'
     await client.query('COMMIT')
 
+    stage = 'validating the PostgreSQL archive'
     const toc = await run(tool(pgBin, 'pg_restore'), ['--list', dump])
     if (!/TABLE DATA public schema_migrations/.test(toc)) throw new RecoveryError('The dump has no schema_migrations data; it is not a Special Finds database.')
     const archive = path.join(outDir, `${name}.dump.age`)
     const plain = await digest(dump)
+    stage = 'encrypting the database archive'
     await filterThrough(ageCommand[0], [...ageCommand.slice(1), '--encrypt', ...recipients.flatMap((recipient) => ['--recipient', recipient])], dump, archive)
     const manifest = {
       format: FORMAT,
@@ -187,14 +201,18 @@ export async function backupDatabase({ pool, databaseUrl, outDir, recipients, pg
       archive: { file: path.basename(archive), ...(await digest(archive)), recipients },
     }
     const manifestFile = path.join(outDir, `${name}.manifest.json`)
+    stage = 'writing the manifest'
     await writeFile(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, { flag: 'wx' })
     return { manifest, archive, manifestFile }
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => {})
-    throw error
+    await client?.query('ROLLBACK').catch(() => {})
+    if (error instanceof RecoveryError) throw new RecoveryError(`Backup failed while ${stage}: ${error.message}`)
+    throw new RecoveryError(`Backup failed while ${stage} (${safeFailureCode(error)}).`)
   } finally {
-    client.release()
-    await rm(work, { recursive: true, force: true })
+    client?.release()
+    if (work) await rm(work, { recursive: true, force: true }).catch((error) => {
+      throw new RecoveryError(`Backup failed while removing the temporary workspace (${safeFailureCode(error)}).`)
+    })
   }
 }
 
