@@ -186,6 +186,8 @@ The equivalent supported recovery commands are `npm run recovery -- backup --out
 
 The last documented production restore drill completed on 2026-10-25 into a new empty database; the archive, manifest, hashes, `pg_restore --list`, restored row counts, migration head, and quarantine checks passed. Confirm the recorded drill evidence and current scheduled backup workflow run before each release. Restore only into a new empty recovery database, never over production. A provider restore point and a successful backup verification do not themselves authorize a restore.
 
+**Production backup #47 restore verification, 2026-11-15:** the encrypted backup created at `2026-11-15T14:57:36.711Z` was decrypted and validated, then restored into an isolated PostgreSQL 18.7 database. Archive and plaintext hashes, `pg_restore --list`, restored row counts, migration head, quarantine, and post-restore checks passed except for one `stock movement history disagrees with On hand` integrity finding. Its cause remains uninvestigated at the owner's direction; do not reconcile inventory as part of an application release.
+
 ### Apply schema, then deploy
 
 1. With explicit approval, and with `DATABASE_URL` set to the verified direct production operator connection, run `npm run db:migrate`. The deployment migrator requires the existing `sf_runtime` role, applies pending migrations in order, then reconciles and verifies the exact runtime grants in one transaction. Run it a second time; require zero migrations applied and the runtime matrix to verify. Confirm `024_homepage_pictures.sql` is present in `schema_migrations` and `homepage_pictures` exists before continuing. Do not run this command against a pooler endpoint or from application startup.
