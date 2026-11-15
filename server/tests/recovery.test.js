@@ -3,7 +3,7 @@
 // runs against a disposable PostgreSQL: npm run drill:restore.
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { after, before, beforeEach, test } from 'node:test'
@@ -153,6 +153,32 @@ test('restore refuses the source database and any non-empty target before readin
   await assert.rejects(restoreDatabase({ pool, databaseUrl: config.databaseUrl, archive: missing, manifest, identity: missing }), /not empty/)
   for (const recipients of [[], ['age1short'], ['--decrypt'], [`age1${'b'.repeat(58)}`]]) {
     await assert.rejects(backupDatabase({ pool, databaseUrl: config.databaseUrl, outDir: os.tmpdir(), recipients }), /age recipient/)
+  }
+})
+
+test('backup failures identify the stage and safe error code without leaking the connection string or error message', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sf-backup-diagnostic-'))
+  const tmpDir = path.join(root, 'tmp')
+  const databaseUrl = 'postgresql://sf_backup:private-test-value@127.0.0.1:5432/special_finds_test'
+  await mkdir(tmpDir)
+  try {
+    const failure = Object.assign(new Error(`failed for ${databaseUrl}`), { code: 'ECONNRESET' })
+    await assert.rejects(
+      backupDatabase({
+        pool: { async connect() { throw failure } },
+        databaseUrl,
+        outDir: path.join(root, 'output'),
+        recipients: ['age1a0q3gzqqzqdal52qjn9e8pe3xqspmlpm509qc5aely5w65nmh3zsasrxsr'],
+        tmpDir,
+      }),
+      (error) => error instanceof RecoveryError
+        && /connecting to the database \(ECONNRESET\)/.test(error.message)
+        && !error.message.includes(databaseUrl)
+        && !error.message.includes('private-test-value'),
+    )
+    assert.deepEqual(await readdir(tmpDir), [], 'failed database connection leaves no temporary workspace')
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
 })
 
