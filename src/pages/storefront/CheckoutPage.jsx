@@ -46,7 +46,7 @@ const optional = (label) => (
  * quote has been refreshed.
  */
 export function CheckoutPage() {
-  const revealRef = useScrollReveal()
+  const revealRef = useScrollReveal(true, { revealOnPop: true })
   const cart = useCart()
   const navigate = useNavigate()
   const [values, setValues] = useState(EMPTY)

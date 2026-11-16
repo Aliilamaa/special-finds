@@ -102,7 +102,10 @@
 .checkout__layout.sf-reveal.is-revealed .checkout-fields > *:nth-child(4) { animation-delay: 180ms; }
 .checkout__layout.sf-reveal.is-revealed .checkout-fields > *:nth-child(5) { animation-delay: 240ms; }
 .checkout__layout.sf-reveal.is-revealed .checkout-fields > *:nth-child(n+6) { animation-delay: 300ms; }
-@keyframes sf-content-reveal { to { opacity: 1; transform: translateY(0); } }
+@keyframes sf-content-reveal {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 @media (prefers-reduced-motion: reduce) {
   .sf-reveal.is-pending, .sf-reveal.is-revealed,
   .pdp.sf-reveal.is-pending .pdp-gallery, .pdp.sf-reveal.is-pending .pdp-info,

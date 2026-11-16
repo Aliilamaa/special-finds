@@ -139,7 +139,7 @@ function HeaderSearch() {
       <div className="sf-search__results" id={resultsId} hidden={!open}>
         {query.trim().length < 2 ? <p className="sf-search__message">Type at least two characters to search.</p> : null}
         {visibleState.status === 'loading' && <p className="sf-search__message" role="status">Searching products…</p>}
-        {visibleState.status === 'error' && <p className="sf-search__message" role="status">Search is unavailable. Try again or view all results.</p>}
+        {visibleState.status === 'error' && <p className="sf-search__message" role="status">Search is unavailable. Please try again.</p>}
         {visibleState.status === 'ready' && visibleState.products.length === 0 && <p className="sf-search__message" role="status">No matching products.</p>}
         {visibleState.products.length > 0 && <ul className="sf-search__list" role="listbox" aria-label="Matching products">
           {visibleState.products.map((product, index) => <li key={product.id}>
@@ -150,7 +150,7 @@ function HeaderSearch() {
             </Link>
           </li>)}
         </ul>}
-        {query.trim().length >= 2 && <button className="sf-search__all" type="button" onClick={() => { const search = query.trim(); setOpen(false); navigate(search ? `/shop?${new URLSearchParams({ q: search })}` : '/shop') }}>View all results</button>}
+        {visibleState.products.length > 0 && <button className="sf-search__all" type="button" onClick={() => { const search = query.trim(); setOpen(false); navigate(search ? `/shop?${new URLSearchParams({ q: search })}` : '/shop') }}>View all results</button>}
       </div>
     </form>
   )

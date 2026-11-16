@@ -97,6 +97,17 @@ test('category descendant, Brand, every-word search, and price sorting preserve 
   assert.equal(hiddenDto.category,null); assert.equal(hiddenDto.brand,null)
 })
 
+test('public search matches partial Product and Brand names case-insensitively',async()=>{
+  const marc=await brand('Marc Jacobs','marc-jacobs')
+  await product({name:'The Monogram in Metallic',slug:'marc-monogram',brandId:marc})
+  await product({name:'Private Monogram',slug:'private-monogram',brandId:marc,status:'draft'})
+  const slugs=async(search)=>(await get(`/api/v1/storefront/products?search=${encodeURIComponent(search)}`).then((response)=>response.json())).products.map(({slug})=>slug)
+  assert.deepEqual(await slugs('Marc'),['marc-monogram'])
+  assert.deepEqual(await slugs('mArC'),['marc-monogram'])
+  assert.deepEqual(await slugs('Monogram'),['marc-monogram'])
+  assert.deepEqual(await slugs('marc monogram'),['marc-monogram'])
+})
+
 test('public option values expose their own active product image, independent of variant stock', async () => {
   const item = await product({ name: 'Image Option', slug: 'image-option', stock: 0 })
   const imageId = await photo(item.id, 'option-color')
