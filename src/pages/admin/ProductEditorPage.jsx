@@ -323,6 +323,7 @@ function formFor(product, catalog) {
         databaseId: value.databaseId,
         label: value.label,
         adjustment: value.adjustmentCents ? toDollars(value.adjustmentCents) : '',
+        imageId: value.imageId ?? '',
         active: value.active,
         isNew: false,
       })),
@@ -424,7 +425,7 @@ function buildProduct(form, { product, catalog }, status = product ? productLife
       id,
       name: group.name.trim(),
       active: group.active,
-      values: group.values.map((value) => ({ databaseId: value.databaseId, key: value.key, label: value.label.trim(), active: value.active, adjustmentCents: adjustmentCents(value) })),
+      values: group.values.map((value) => ({ databaseId: value.databaseId, key: value.key, label: value.label.trim(), active: value.active, adjustmentCents: adjustmentCents(value), imageId: value.imageId ?? '' })),
     }
   })
   // What shoppers see: the live options with their active values, in the order variantRows reads them.
@@ -1555,6 +1556,20 @@ function ProductEditor({ id }) {
                                   {adjustError}
                                 </span>
                               )}
+                            </div>
+                            <div className="field pe-value-image">
+                              <label className="field__label" htmlFor={`product-group-${index}-image-${position}`}>
+                                Image for {name} <span className="field__optional">(optional)</span>
+                              </label>
+                              <select
+                                id={`product-group-${index}-image-${position}`}
+                                className="field__control"
+                                value={value.imageId ?? ''}
+                                onChange={(event) => setValue(index, position, { imageId: event.target.value })}
+                              >
+                                <option value="">Use gallery or variant image</option>
+                                {form.images.filter((image) => image.id).map((image) => <option key={image.id} value={image.id}>{image.alt || image.fileName || 'Product image'}</option>)}
+                              </select>
                             </div>
                             <StatusBadge status={value.active ? 'active' : 'archived'} />
                             {value.isNew ? (

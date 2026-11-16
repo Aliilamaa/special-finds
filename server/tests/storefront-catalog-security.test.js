@@ -109,7 +109,7 @@ const LIST_KEYS = ['availableQuantity', 'brand', 'category', 'hasOptions', 'id',
 const DETAIL_KEYS = ['availableQuantity', 'brand', 'category', 'description', 'id', 'isBestSeller', 'isKdRecommendation', 'kdRecommendationOrder', 'media', 'name', 'options', 'price', 'sellableVariantId', 'slug', 'stockState', 'variants']
 const NESTED = {
   brand: ['id', 'name', 'slug'], category: ['id', 'name', 'slug'], primaryImage: ['alt', 'id', 'url'], media: ['alt', 'id', 'url'],
-  price: ['currentCents', 'from', 'regularCents', 'saleCents'], options: ['id', 'name', 'values'], values: ['id', 'label'],
+  price: ['currentCents', 'from', 'regularCents', 'saleCents'], options: ['id', 'name', 'values'], values: ['id', 'image', 'label'],
   variants: ['availableQuantity', 'id', 'isAvailable', 'mediaId', 'optionValueIds', 'price', 'stockState'],
 }
 function assertKeys(value, allowed, path) {
@@ -234,7 +234,7 @@ test('filters accept only real slugs and allowlisted sorts; hidden Categories an
   assert.deepEqual(await slugs(''), ['child', 'parent', 'buried'])
   assert.deepEqual(await slugs('?sort=price-asc'), ['parent', 'buried', 'child'])
   assert.deepEqual(await slugs('?sort=price-desc'), ['child', 'buried', 'parent'])
-  for (const query of ['sort=id;DROP', 'sort=price_asc', 'sort=name', "category='or'1'='1", 'category=Bags', 'brand=a%20b', 'category=a&category=b', 'limit=1', 'status=draft']) {
+  for (const query of ['sort=id;DROP', 'sort=price_asc', 'sort=name', "category='or'1'='1", 'category=Bags', 'brand=a%20b', 'category=a&category=b', 'limit=0', 'limit=13', 'limit=1&limit=2', 'status=draft']) {
     const response = await get(`/api/v1/storefront/products?${query}`)
     assert.equal(response.status, 422, query)
     assert.doesNotMatch(await response.text(), /DROP|SELECT|draft|postgres/i)

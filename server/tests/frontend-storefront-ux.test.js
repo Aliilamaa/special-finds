@@ -9,6 +9,7 @@ const files = Object.fromEntries(await Promise.all(Object.entries({
   home: 'pages/storefront/HomePage.jsx',
   shop: 'pages/storefront/ShopPage.jsx',
   pdp: 'pages/storefront/ProductPage.jsx',
+  checkout: 'pages/storefront/CheckoutPage.jsx',
   card: 'components/storefront/ProductCard.jsx',
   safeImage: 'components/storefront/SafeImage.jsx',
   cartPanel: 'components/storefront/CartPanel.jsx',
@@ -19,6 +20,8 @@ const files = Object.fromEntries(await Promise.all(Object.entries({
   feedback: 'components/common/Feedback.jsx',
   api: 'api/products.js',
   layout: 'layouts/StorefrontLayout.jsx',
+  revealHook: 'hooks/useScrollReveal.js',
+  storefrontCss: 'components/storefront/storefront-shell.css',
   baseCss: 'components/common/base-components.css',
   cardCss: 'components/storefront/product-card.css',
   homeCss: 'pages/storefront/home.css',
@@ -31,6 +34,26 @@ test('storefront route changes reuse shared data while focus still refreshes cro
   assert.match(files.layout, /loadPublicProducts\(\)\.catch/)
   assert.match(files.layout, /addEventListener\('focus', refreshPublicData\)/)
   assert.doesNotMatch(files.layout, /useEffect\(refreshPublicData, \[pathname\]\)/)
+})
+
+test('header suggestions stay anchored to search, use the public limited API, and support keyboard selection', () => {
+  assert.match(files.header, /getStorefrontProducts\(\{ search, limit: 6 \}/)
+  assert.match(files.header, /aria-autocomplete="list"/)
+  assert.match(files.header, /ArrowDown/)
+  assert.match(files.header, /ArrowUp/)
+  assert.match(files.header, /event\.key === 'Escape'/)
+  assert.match(files.header, /aria-activedescendant/)
+  assert.match(files.header, /formatPrice\(product\.price\.currentCents\)/)
+  assert.match(files.storefrontCss, /\.sf-search__results \{[\s\S]*inset-inline: 0/)
+  assert.match(files.storefrontCss, /\.sf-search__thumb img[\s\S]*object-fit: cover/)
+})
+
+test('announcement and navigation share one sticky shell and phone helper copy is absent', () => {
+  assert.match(files.layout, /className="sf-sticky-shell"[\s\S]*<SiteHeader \/>/)
+  assert.match(files.storefrontCss, /\.sf-sticky-shell \{[\s\S]*position: sticky/)
+  assert.doesNotMatch(files.checkout, /Choose your country, then your number/)
+  assert.match(files.pdp, /className="pdp sf-reveal"/)
+  assert.match(files.checkout, /className="checkout__layout sf-reveal"/)
 })
 
 test('Home loading shows card-shaped placeholders only until the first list, never product stand-ins', () => {
@@ -61,15 +84,19 @@ test('homepage pictures carousel loops every five seconds with reduced-motion an
 })
 
 test('homepage sections reveal once with IntersectionObserver and stay visible without motion support', () => {
-  assert.match(files.home, /new IntersectionObserver\(/)
-  assert.match(files.home, /observer\.unobserve\(element\)/)
-  assert.match(files.home, /return \(\) => observer\.disconnect\(\)/)
-  assert.match(files.home, /!\('IntersectionObserver' in window\)/)
+  assert.match(files.revealHook, /new IntersectionObserver\(/)
+  assert.match(files.revealHook, /observer\.unobserve\(element\)/)
+  assert.match(files.revealHook, /return \(\) => observer\.disconnect\(\)/)
+  assert.match(files.revealHook, /!\('IntersectionObserver' in window\)/)
+  assert.match(files.revealHook, /navigationType === 'POP'/)
   assert.match(files.home, /className="home-reveal" aria-labelledby=\{titleId\}/)
   assert.match(files.home, /className="home-reveal" aria-labelledby="home-categories-title"/)
   assert.match(files.homeCss, /\.home-reveal\.is-pending \{ opacity: 0; transform: translateY\(24px\)/)
   assert.match(files.homeCss, /\.home-reveal\.is-revealed \{ opacity: 1; transform: translateY\(0\); transition: opacity 600ms/)
   assert.match(files.homeCss, /\.home-reveal\.is-pending, \.home-reveal\.is-revealed \{ opacity: 1; transform: none; transition: none/)
+  assert.match(files.homeCss, /animation-delay: var\(--reveal-delay, 0ms\)/)
+  assert.match(files.storefrontCss, /\.sf-reveal\.is-revealed/)
+  assert.match(files.shop, /className="shop-results sf-reveal"/)
 })
 
 test('Home empty sections render nothing and failures use the compact retry notice', () => {
@@ -147,11 +174,11 @@ test('option selection: disabled until purchasable, screen-reader hint only, no 
   assert.match(files.pdp, /disabled=\{!purchase\.canAdd\}/)
   assert.match(files.pdp, /<p className="visually-hidden" role="status">\s*\{purchase\.hint\}/)
   assert.doesNotMatch(`${files.purchase}\n${files.options}`, /\(required\)|is-missing|attempted/)
-  assert.match(files.options, /disabled=\{state === 'soldout'\}/)
+  assert.doesNotMatch(files.options, /disabled=\{state === 'soldout'\}/)
   assert.match(files.options, /', sold out' : ', unavailable with your other choices'/)
   assert.match(files.options, /<legend className="option-group__legend">/)
   assert.match(files.pdp, /<Price price=\{purchase\.variant\.price\} \/>/)
-  assert.match(files.pdp, /variantImageIndex\(product, purchase\.variant\)/)
+  assert.match(files.pdp, /selectedOptionImageIndex\(product, purchase\.selection\)/)
 })
 
 test('quantity and cart steppers cap at the latest known available quantity and mark their limits', () => {

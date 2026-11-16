@@ -151,7 +151,7 @@ export function productForEditor(product) {
   const values = new Map(product.options.flatMap((option) => option.values.map((value) => [value.id, value])))
   const options = product.options.map((option) => ({
     databaseId: option.id, id: option.key, name: option.name, active: option.isActive,
-    values: option.values.map((value) => ({ databaseId: value.id, key: value.key, label: value.label, active: value.isActive, adjustmentCents: value.priceAdjustmentCents })),
+    values: option.values.map((value) => ({ databaseId: value.id, key: value.key, label: value.label, active: value.isActive, adjustmentCents: value.priceAdjustmentCents, imageId: value.media?.key ?? '' })),
   }))
   const variant = (item) => ({
     databaseId: item.id, id: item.valueIds.map((valueId) => values.get(valueId)?.key).filter(Boolean).join('/') || 'default',
@@ -183,6 +183,7 @@ export function productForEditor(product) {
 
 export function productPayload(product, catalog, acknowledgeStockBelowReserved = false) {
   const media = [...product.images.map((item, index) => ({ item, index, isActive: true })), ...product.archivedImages.map((item, index) => ({ item, index, isActive: false }))]
+  const activeMediaKeys = new Set(media.filter(({ isActive }) => isActive).map(({ item }) => item.id))
   const optionValues = new Map(product.optionSetup.flatMap((option) => option.values.map((value) => [`${option.id}:${value.label}`, value])))
   const variantPayload = (variant, isActive) => ({
     id: variant.databaseId ?? null, key: variant.id,
@@ -203,7 +204,7 @@ export function productPayload(product, catalog, acknowledgeStockBelowReserved =
     isBestSeller: product.isBestSeller, isKdRecommendation: product.isKdRecommendation,
     kdRecommendationOrder: product.isKdRecommendation ? product.kdRecommendationOrder : null,
     media: media.map(({ item, index, isActive }) => ({ id: item.associationId ?? null, key: item.id, mediaId: item.mediaFileId ?? item.id, position: index + 1, isActive, description: item.alt || null })),
-    options: product.optionSetup.map((option, index) => ({ id: option.databaseId ?? null, key: option.id, name: option.name, position: index + 1, isActive: option.active, values: option.values.map((value, valueIndex) => ({ id: value.databaseId ?? null, key: value.key ?? `${option.id}:${value.label}`, label: value.label, position: valueIndex + 1, isActive: value.active, priceAdjustmentCents: value.adjustmentCents })) })),
+    options: product.optionSetup.map((option, index) => ({ id: option.databaseId ?? null, key: option.id, name: option.name, position: index + 1, isActive: option.active, values: option.values.map((value, valueIndex) => ({ id: value.databaseId ?? null, key: value.key ?? `${option.id}:${value.label}`, label: value.label, position: valueIndex + 1, isActive: value.active, priceAdjustmentCents: value.adjustmentCents, mediaKey: activeMediaKeys.has(value.imageId) ? value.imageId : null })) })),
     variants: [...product.variants.map((item) => variantPayload(item, true)), ...(product.archivedVariants ?? []).map((item) => variantPayload(item, false))],
     acknowledgeStockBelowReserved,
   }

@@ -9,9 +9,9 @@ export const POLICIES = Object.freeze([
   { key: 'termsAndConditions', section: 'terms_and_conditions', slug: 'terms-and-conditions', name: 'Terms and conditions' },
 ])
 
-export const publishedPolicies = ({ status, data } = {}) => status === 'ready' ? POLICIES.filter(({ key }) => {
+export const publishedPolicies = ({ status, data } = {}) => status === 'ready' ? POLICIES.flatMap(({ key, slug }) => {
   const policy = data?.content?.policies?.[key]
-  return Boolean(policy?.publishedAt && policy.title && policy.body)
+  return policy?.publishedAt && policy.title && policy.body ? [{ key, slug, name: policy.title }] : []
 }) : []
 
 export const getStoreDetails = ({ signal } = {}) =>

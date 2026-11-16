@@ -123,8 +123,8 @@ export function validateProduct(body) {
       isActive: boolean(option.isActive, `${key}isActive`, fields),
       values: Array.isArray(option.values) ? option.values.map((value, valueIndex) => {
         const valueKey = `${key}values.${valueIndex}.`; if (!object(value)) { fields[`${key}values.${valueIndex}`] = 'Send an object.'; return null }
-        own(value, new Set(['id', 'key', 'label', 'position', 'isActive', 'priceAdjustmentCents']), fields, valueKey)
-        return { id: id(value.id, `${valueKey}id`, fields), key: text(value.key, `${valueKey}key`, fields, 80, { nullable: false }), label: text(value.label, `${valueKey}label`, fields, 24, { nullable: false }), position: integer(value.position, `${valueKey}position`, fields, { nullable: false, min: 1 }), isActive: boolean(value.isActive, `${valueKey}isActive`, fields), priceAdjustmentCents: integer(value.priceAdjustmentCents, `${valueKey}priceAdjustmentCents`, fields, { nullable: false }) }
+        own(value, new Set(['id', 'key', 'label', 'position', 'isActive', 'priceAdjustmentCents', 'mediaKey']), fields, valueKey)
+        return { id: id(value.id, `${valueKey}id`, fields), key: text(value.key, `${valueKey}key`, fields, 80, { nullable: false }), label: text(value.label, `${valueKey}label`, fields, 24, { nullable: false }), position: integer(value.position, `${valueKey}position`, fields, { nullable: false, min: 1 }), isActive: boolean(value.isActive, `${valueKey}isActive`, fields), priceAdjustmentCents: integer(value.priceAdjustmentCents, `${valueKey}priceAdjustmentCents`, fields, { nullable: false }), mediaKey: value.mediaKey == null ? null : text(value.mediaKey, `${valueKey}mediaKey`, fields, 80, { nullable: false }) }
       }).filter(Boolean) : [],
     }
   }).filter(Boolean) : []

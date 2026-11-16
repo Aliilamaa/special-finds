@@ -27,7 +27,6 @@ function OptionGroup({ product, option, selection, name, onSelect }) {
                 name={name}
                 value={value.id}
                 checked={chosen?.id === value.id}
-                disabled={state === 'soldout'}
                 onChange={() => onSelect(option.id, value.id)}
               />
               <span className="option-chip__text">{value.label}</span>
