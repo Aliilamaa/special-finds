@@ -97,9 +97,12 @@ test('the Admin and storefront run end to end as the real sf_runtime LOGIN role 
       media: [{ id: null, key: 'm1', mediaId: media.id, position: 1, isActive: true, description: null }], variants: [variant({ id: simple.variants[0].id })] })
     await call('activate', 'PATCH', `/admin/products/${simple.id}/status`, { status: 'active' })
     const shoe = (await call('draft 2', 'POST', '/admin/products', draftProduct({ categoryId: category.id, brandId: brand.id }))).product
-    const size = (values) => [{ id: null, key: 'size', name: 'Size', position: 1, isActive: true, values: values.map((value, index) => ({ id: null, key: value, label: value, position: index + 1, isActive: true, priceAdjustmentCents: 0 })) }]
-    let saved = (await call('save options', 'PUT', `/admin/products/${shoe.id}`, { ...blank, name: 'Shoe', basePriceCents: 7000, options: size(['38', '39']),
+    const shoeImage = (await call('upload option image', 'POST', '/admin/media', png, { 'Content-Type': 'image/png', 'X-File-Name': 'shoe-option.png' })).media
+    const size = (values, imageValue = null) => [{ id: null, key: 'size', name: 'Size', position: 1, isActive: true, values: values.map((value, index) => ({ id: null, key: value, label: value, position: index + 1, isActive: true, priceAdjustmentCents: 0, mediaKey: value === imageValue ? 'shoe-image' : null })) }]
+    let saved = (await call('save options', 'PUT', `/admin/products/${shoe.id}`, { ...blank, name: 'Shoe', basePriceCents: 7000,
+      media: [{ id: null, key: 'shoe-image', mediaId: shoeImage.id, position: 1, isActive: true, description: null }], options: size(['38', '39'], '39'),
       variants: ['38', '39'].map((key) => variant({ key, valueKeys: [key], sku: `SHOE-${key}` })) })).product
+    assert.ok(saved.options[0].values.find((value) => value.label === '39')?.mediaId, 'sf_runtime can persist and read an option-value image reference')
     // What the editor sends back for a saved Product (products-api.test.js): drop size 39, then go back to simple.
     const options = (dto, keep) => dto.options.map((o) => ({ id: o.id, key: o.key, name: o.name, position: o.position, isActive: o.isActive,
       values: o.values.map((v) => ({ id: v.id, key: v.key, label: v.label, position: v.position, isActive: keep(v), priceAdjustmentCents: v.priceAdjustmentCents })) }))

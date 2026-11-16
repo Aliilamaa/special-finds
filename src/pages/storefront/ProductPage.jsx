@@ -11,7 +11,8 @@ import Price from '../../components/storefront/Price.jsx'
 import QuantityStepper from '../../components/storefront/QuantityStepper.jsx'
 import VariantOptions from '../../components/storefront/VariantOptions.jsx'
 import { useStorefrontCatalog } from '../../data/mock-store.js'
-import { variantImageIndex } from '../../utils/catalog.js'
+import { selectedOptionImageIndex, variantImageIndex } from '../../utils/catalog.js'
+import { useScrollReveal } from '../../hooks/useScrollReveal.js'
 import './product.css'
 
 /* One image, shown whole; thumbnails only when there is more than one. When
@@ -61,6 +62,7 @@ function ProductGallery({ images = [], show = null }) {
 
 function ProductDetail({ product, categoryIndex }) {
   const purchase = useVariantPurchase(product)
+  const revealRef = useScrollReveal()
   const [quantity, setQuantity] = useState(1)
   // Quantity can never exceed what is available of the chosen variant (or,
   // before one is chosen, the most any variant has).
@@ -75,7 +77,7 @@ function ProductDetail({ product, categoryIndex }) {
   }
 
   return (
-    <article className="pdp">
+    <article ref={revealRef} className="pdp sf-reveal">
       <div className="pdp-top">
         <BackButton />
         <nav className="pdp-crumbs" aria-label="Breadcrumb">
@@ -96,7 +98,7 @@ function ProductDetail({ product, categoryIndex }) {
       <div className="pdp-layout">
         <ProductGallery
           images={images}
-          show={purchase.variant ? variantImageIndex(product, purchase.variant) : null}
+          show={selectedOptionImageIndex(product, purchase.selection) ?? (purchase.variant ? variantImageIndex(product, purchase.variant) : 0)}
         />
 
         <div className="pdp-info">

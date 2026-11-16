@@ -7,6 +7,9 @@ import { useCart } from '../../cart/cart.js'
 import { usePublicStorefront } from '../../api/store-content.js'
 import { STOREFRONT_COPY, useStorefrontCatalog } from '../../data/mock-store.js'
 import { INSTAGRAM_URL, PRIMARY_LINKS } from '../../data/navigation.js'
+import { getStorefrontProducts } from '../../api/products.js'
+import { formatPrice } from '../../utils/money.js'
+import SafeImage from './SafeImage.jsx'
 import logoUrl from '../../assets/special-finds-logo.png'
 import './storefront-shell.css'
 
@@ -48,40 +51,107 @@ function HeaderSearch() {
   const navigate = useNavigate()
   const location = useLocation()
   const inputId = useId()
-  const applied =
-    location.pathname === '/shop'
-      ? (new URLSearchParams(location.search).get('q') ?? '')
-      : ''
+  const resultsId = useId()
+  const applied = location.pathname === '/shop' ? (new URLSearchParams(location.search).get('q') ?? '') : ''
+  const formRef = useRef(null)
+  const inputRef = useRef(null)
+  const [query, setQuery] = useState(applied)
+  const [open, setOpen] = useState(false)
+  const [state, setState] = useState({ query: '', status: 'idle', products: [] })
+  const [active, setActive] = useState(-1)
+  const visibleState = state.query === query.trim() ? state : { status: query.trim().length >= 2 ? 'loading' : 'idle', products: [] }
+  useEffect(() => {
+    const search = query.trim()
+    if (!open || search.length < 2) return undefined
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      setState({ query: search, status: 'loading', products: [] })
+      getStorefrontProducts({ search, limit: 6 }, { signal: controller.signal }).then(
+        ({ products }) => setState({ query: search, status: 'ready', products }),
+        (error) => { if (!controller.signal.aborted) setState({ query: search, status: 'error', products: [], error }) },
+      )
+    }, 220)
+    return () => { window.clearTimeout(timer); controller.abort() }
+  }, [open, query])
+
+  useEffect(() => {
+    function closeOutside(event) {
+      if (!formRef.current?.contains(event.target)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', closeOutside)
+    return () => document.removeEventListener('pointerdown', closeOutside)
+  }, [])
+
+  function goToProduct(product) {
+    setOpen(false)
+    navigate(`/product/${product.slug}`)
+  }
 
   function handleSubmit(event) {
     event.preventDefault()
-    const query = new FormData(event.currentTarget).get('q').trim()
-    navigate(query ? `/shop?${new URLSearchParams({ q: query })}` : '/shop')
+    const product = visibleState.products[active]
+    if (product) return goToProduct(product)
+    const search = query.trim()
+    setOpen(false)
+    navigate(search ? `/shop?${new URLSearchParams({ q: search })}` : '/shop')
   }
 
   return (
     <form
       className="sf-search"
+      ref={formRef}
       role="search"
       key={applied}
       onSubmit={handleSubmit}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && open) { event.preventDefault(); setOpen(false) }
+      }}
     >
       <label className="visually-hidden" htmlFor={inputId}>
         Search products
       </label>
       <input
         id={inputId}
+        ref={inputRef}
         type="search"
         name="q"
-        defaultValue={applied}
+        value={query}
         placeholder="Search products"
         maxLength={100}
         enterKeyHint="search"
         autoComplete="off"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={open}
+        aria-controls={resultsId}
+        aria-activedescendant={active >= 0 ? `${resultsId}-option-${active}` : undefined}
+        onFocus={() => { if (query.trim().length >= 2) setOpen(true) }}
+        onChange={(event) => { setQuery(event.target.value); setActive(-1); setOpen(true) }}
+        onKeyDown={(event) => {
+          if (!open || !visibleState.products.length) return
+          if (event.key === 'ArrowDown') { event.preventDefault(); setActive((index) => (index + 1) % visibleState.products.length) }
+          if (event.key === 'ArrowUp') { event.preventDefault(); setActive((index) => (index <= 0 ? visibleState.products.length - 1 : index - 1)) }
+        }}
       />
-      <button className="sf-search__button" type="submit" aria-label="Search">
+      <button className="sf-search__button" type="button" aria-label="Open product search" aria-expanded={open} aria-controls={resultsId} onClick={() => { setOpen(true); inputRef.current?.focus() }}>
         <SearchIcon />
       </button>
+      <div className="sf-search__results" id={resultsId} hidden={!open}>
+        {query.trim().length < 2 ? <p className="sf-search__message">Type at least two characters to search.</p> : null}
+        {visibleState.status === 'loading' && <p className="sf-search__message" role="status">Searching products…</p>}
+        {visibleState.status === 'error' && <p className="sf-search__message" role="status">Search is unavailable. Try again or view all results.</p>}
+        {visibleState.status === 'ready' && visibleState.products.length === 0 && <p className="sf-search__message" role="status">No matching products.</p>}
+        {visibleState.products.length > 0 && <ul className="sf-search__list" role="listbox" aria-label="Matching products">
+          {visibleState.products.map((product, index) => <li key={product.id}>
+            <Link id={`${resultsId}-option-${index}`} className="sf-search__result" role="option" aria-selected={index === active} tabIndex={-1} to={`/product/${product.slug}`} onMouseEnter={() => setActive(index)} onClick={(event) => { event.preventDefault(); goToProduct(product) }}>
+              <span className="sf-search__thumb">{product.primaryImage && <SafeImage src={product.primaryImage.url} alt="" loading="lazy" />}</span>
+              <span className="sf-search__name">{product.name}</span>
+              <span className="sf-search__price">{product.price.from ? 'From ' : ''}{formatPrice(product.price.currentCents)}</span>
+            </Link>
+          </li>)}
+        </ul>}
+        {query.trim().length >= 2 && <button className="sf-search__all" type="button" onClick={() => { const search = query.trim(); setOpen(false); navigate(search ? `/shop?${new URLSearchParams({ q: search })}` : '/shop') }}>View all results</button>}
+      </div>
     </form>
   )
 }

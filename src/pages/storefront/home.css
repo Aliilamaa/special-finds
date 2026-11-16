@@ -51,8 +51,13 @@
 .home-reveal { opacity: 1; transform: none; }
 .home-reveal.is-pending { opacity: 0; transform: translateY(24px); transition: none; }
 .home-reveal.is-revealed { opacity: 1; transform: translateY(0); transition: opacity 600ms ease-out, transform 600ms cubic-bezier(.2, .7, .2, 1); }
+.home-reveal.is-pending .home-cats > li { opacity: 0; transform: translateY(16px); }
+.home-reveal.is-revealed .home-cats > li { animation: sf-category-reveal 600ms cubic-bezier(.2, .7, .2, 1) both; }
+.home-reveal.is-revealed .home-cats > li { animation-delay: var(--reveal-delay, 0ms); }
+@keyframes sf-category-reveal { to { opacity: 1; transform: translateY(0); } }
 @media (prefers-reduced-motion: reduce) {
   .home-reveal.is-pending, .home-reveal.is-revealed { opacity: 1; transform: none; transition: none; }
+  .home-reveal.is-pending .home-cats > li, .home-reveal.is-revealed .home-cats > li { opacity: 1; transform: none; animation: none; }
 }
 
 /* Home section titles are signature headings (signature-heading.css: kd's
@@ -129,11 +134,13 @@
 
 .home-brands-section {
   padding-block: clamp(2rem, 3.5vw, 3.5rem);
+  text-align: center;
 }
 
 .home-brands__title {
   position: relative;
-  width: fit-content;
+  width: max-content;
+  max-width: 100%;
   margin: 0 auto clamp(1.25rem, 2.5vw, 2rem);
   padding-bottom: 0.7rem;
   font-family: var(--font-heading);

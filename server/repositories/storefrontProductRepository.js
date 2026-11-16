@@ -21,6 +21,7 @@ export async function findPublicProductRows(db, filters) {
     const pattern = add(`%${term.replace(/[\\%_]/g, '\\$&')}%`)
     where.push(`lower(concat_ws(' ', product.name, CASE WHEN brand.is_active THEN brand.name END, CASE WHEN category.id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM category_ancestors hidden JOIN categories ancestor ON ancestor.id=hidden.ancestor_id WHERE hidden.descendant_id=category.id AND NOT ancestor.is_active) THEN (SELECT string_agg(ancestor.name, ' ') FROM category_ancestors path JOIN categories ancestor ON ancestor.id=path.ancestor_id WHERE path.descendant_id=category.id) END)) LIKE ${pattern}`)
   }
+  const limit = filters.limit == null ? '' : ` LIMIT ${add(filters.limit)}`
   return (await db.query(
     `${CATEGORY_ANCESTORS}
      SELECT product.id, product.slug, product.name, product.description, product.base_price_cents,
@@ -44,7 +45,7 @@ export async function findPublicProductRows(db, filters) {
      LEFT JOIN brands brand ON brand.id=product.brand_id
      LEFT JOIN categories category ON category.id=product.category_id
      WHERE ${where.join(' AND ')}
-     ORDER BY product.id`,
+     ORDER BY product.id${limit}`,
     values,
   )).rows
 }
@@ -63,7 +64,7 @@ const FACTS = `SELECT
     FROM product_media association JOIN media_files media ON media.id=association.media_file_id
     WHERE association.product_id=ANY($1::bigint[]) AND association.archived_at IS NULL`, 'fact.product_id,fact.position,fact.id')} AS media,
   ${factList(`SELECT id,product_id,name,position FROM product_options WHERE product_id=ANY($1::bigint[]) AND is_active`, 'fact.product_id,fact.position,fact.id')} AS options,
-  ${factList(`SELECT value.id,option.product_id,value.option_id,value.label,value.position,value.price_adjustment_cents,option.position AS option_position
+  ${factList(`SELECT value.id,option.product_id,value.option_id,value.label,value.position,value.price_adjustment_cents,value.media_id,option.position AS option_position
     FROM product_option_values value JOIN product_options option ON option.id=value.option_id
     WHERE option.product_id=ANY($1::bigint[]) AND option.is_active AND value.is_active`, 'fact.product_id,fact.option_position,fact.option_id,fact.position,fact.id')} AS values,
   ${factList(`SELECT variant.id,variant.product_id,variant.price_cents,variant.sale_price_cents,variant.media_id,

@@ -8,6 +8,7 @@ import ProductCard, { ProductCardSkeleton } from '../../components/storefront/Pr
 import kdSignatureUrl from '../../assets/kd-signature.png'
 import { STOREFRONT_COPY, useStorefrontCatalog } from '../../data/mock-store.js'
 import { PRICE_SORTS } from '../../utils/catalog.js'
+import { useScrollReveal } from '../../hooks/useScrollReveal.js'
 import './shop.css'
 
 // The products API takes searches of up to 100 characters.
@@ -122,6 +123,7 @@ function ShopPage() {
   const resultsSectionRef = useRef(null)
   const resultsTitleRef = useRef(null)
   const pendingRevealRef = useRef(false)
+  const revealRef = useScrollReveal()
 
   // The URL is the only source of truth; unknown values are ignored. A search
   // longer than the API takes is cut to that length, and shown as cut.
@@ -292,9 +294,9 @@ function ShopPage() {
         </aside>
 
         <section
-          className="shop-results"
+          className="shop-results sf-reveal"
           aria-labelledby="shop-results-title"
-          ref={resultsSectionRef}
+          ref={(node) => { resultsSectionRef.current = node; revealRef.current = node }}
         >
           {/* Focus lands here after Try again, so it never drops to the page. */}
           <h2 className="visually-hidden" id="shop-results-title" tabIndex={-1} ref={resultsTitleRef}>

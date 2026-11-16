@@ -117,6 +117,17 @@ export const maxVariantStock = (product) =>
 export const variantImageIndex = (product, variant) =>
   Math.max(0, product.media.findIndex((image) => image.id === variant.mediaId))
 
+/** The first selected option value with an active gallery image, independent of its stock. */
+export function selectedOptionImageIndex(product, selection) {
+  for (const option of product.options) {
+    const value = option.values.find(({ id }) => id === selection[option.id])
+    if (!value?.image) continue
+    const index = product.media.findIndex(({ id }) => id === value.image.id)
+    if (index >= 0) return index
+  }
+  return null
+}
+
 /**
  * KD Recommendations a shopper can buy, in KD's order (Admin's KD
  * Recommendation order, not the catalogue order). A sold-out product drops

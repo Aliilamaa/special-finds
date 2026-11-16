@@ -40,8 +40,9 @@ function cardDto(row,indexed,mediaBaseUrl) {
 
 function detailDto(row,indexed,mediaBaseUrl) {
   const value=common(row,indexed,mediaBaseUrl)
+  const imageById=new Map(value.media.map((image)=>[String(image.id),image]))
   const optionValues=new Map((indexed.options.get(value.productId)??[]).map((option)=>[String(option.id),[]]))
-  for (const item of indexed.values.get(value.productId)??[]) optionValues.get(String(item.option_id))?.push({ id:String(item.id),label:item.label })
+  for (const item of indexed.values.get(value.productId)??[]) optionValues.get(String(item.option_id))?.push({ id:String(item.id),label:item.label,image:imageById.get(String(item.media_id))??null })
   const options=(indexed.options.get(value.productId)??[]).map((option)=>({ id:String(option.id),name:option.name,values:optionValues.get(String(option.id))??[] }))
   // A variant's image counts only while it is one of the product's active public photos.
   const publicMedia=new Set(value.media.map(({id})=>id))

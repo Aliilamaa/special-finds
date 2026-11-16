@@ -71,6 +71,7 @@ function productDto(row, parts, baseUrl) {
   for (const value of parts.values) valuesByOption.get(String(value.option_id))?.push({
     id: String(value.id), key: `value:${value.id}`, label: value.label, position: value.position,
     isActive: value.is_active, priceAdjustmentCents: value.price_adjustment_cents,
+    mediaId: value.media_id == null ? null : String(value.media_id),
   })
   const options = parts.options.map((option) => ({
     id: String(option.id), key: `option:${option.id}`, name: option.name, position: option.position,
@@ -91,6 +92,7 @@ function productDto(row, parts, baseUrl) {
     position: item.position, isActive: item.archived_at == null,
   }))
   const mediaById = new Map(media.map((item) => [item.id, item]))
+  for (const option of options) for (const value of option.values) value.media = mediaById.get(value.mediaId) ?? null
   const variants = parts.variants.map((variant) => {
     const selected = mappings.get(String(variant.id)) ?? []
     const optionValues = Object.fromEntries(selected.map(({ optionId, valueId }) => [optionById.get(optionId)?.name ?? optionId, valueById.get(valueId)?.label ?? valueId]))
@@ -190,7 +192,7 @@ async function reconcileMedia(db, productId, items) {
   return keyToId
 }
 
-async function reconcileOptions(db, productId, options) {
+async function reconcileOptions(db, productId, options, mediaKeyToId, activeMediaKeys) {
   if (new Set(options.map(({ key }) => key)).size !== options.length) throw invalid({ options: 'Option keys must be unique.' })
   const currentOptions = (await db.query('SELECT id FROM product_options WHERE product_id = $1 FOR UPDATE', [productId])).rows
   const optionIds = new Set(currentOptions.map(({ id }) => String(id)))
@@ -204,6 +206,7 @@ async function reconcileOptions(db, productId, options) {
     if (option.id && !optionIds.has(option.id)) throw invalid({ options: 'Option does not belong to this Product.' })
     if (new Set(option.values.map(({ key }) => key)).size !== option.values.length) throw invalid({ options: 'Option Value keys must be unique.' })
     if (option.values.some((value) => value.id && !valueIds.has(value.id))) throw invalid({ options: 'Option Value does not belong to this Product.' })
+    if (option.values.some(({ mediaKey }) => mediaKey != null && (!mediaKeyToId.has(mediaKey) || !activeMediaKeys.has(mediaKey)))) throw invalid({ options: 'Choose an active image from this Product.' })
   }
   // Saved Options and Values change in one statement each; new ones are inserted one by one (their ids are needed).
   const savedOptions = options.filter(({ id }) => id)
@@ -223,10 +226,10 @@ async function reconcileOptions(db, productId, options) {
   if (savedValues.length) {
     const updated = await db.query(
       `UPDATE product_option_values value
-       SET label = item.label, position = item.position, is_active = item.is_active, price_adjustment_cents = item.price_adjustment_cents
-       FROM unnest($1::bigint[], $2::bigint[], $3::text[], $4::int[], $5::boolean[], $6::int[]) AS item(id, option_id, label, position, is_active, price_adjustment_cents)
+       SET label = item.label, position = item.position, is_active = item.is_active, price_adjustment_cents = item.price_adjustment_cents, media_id = item.media_id
+       FROM unnest($1::bigint[], $2::bigint[], $3::text[], $4::int[], $5::boolean[], $6::int[], $7::bigint[]) AS item(id, option_id, label, position, is_active, price_adjustment_cents, media_id)
        WHERE value.option_id = item.option_id AND value.id = item.id RETURNING value.id`,
-      [savedValues.map(({ id }) => id), savedValues.map(({ optionId }) => optionId), savedValues.map(({ label }) => label), savedValues.map(({ position }) => position), savedValues.map(({ isActive }) => isActive), savedValues.map(({ priceAdjustmentCents }) => priceAdjustmentCents)],
+      [savedValues.map(({ id }) => id), savedValues.map(({ optionId }) => optionId), savedValues.map(({ label }) => label), savedValues.map(({ position }) => position), savedValues.map(({ isActive }) => isActive), savedValues.map(({ priceAdjustmentCents }) => priceAdjustmentCents), savedValues.map(({ mediaKey }) => mediaKey == null ? null : mediaKeyToId.get(mediaKey))],
     )
     if (updated.rowCount !== savedValues.length) throw invalid({ options: 'Option Value belongs to another Option.' })
   }
@@ -234,7 +237,7 @@ async function reconcileOptions(db, productId, options) {
     const optionId = optionIdFor.get(option)
     keptOptions.push(optionId)
     for (const value of option.values) {
-      const valueId = value.id ?? String((await db.query('INSERT INTO product_option_values (option_id,label,position,is_active,price_adjustment_cents) VALUES ($1,$2,$3,$4,$5) RETURNING id', [optionId, value.label, value.position, value.isActive, value.priceAdjustmentCents])).rows[0].id)
+      const valueId = value.id ?? String((await db.query('INSERT INTO product_option_values (option_id,label,position,is_active,price_adjustment_cents,media_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id', [optionId, value.label, value.position, value.isActive, value.priceAdjustmentCents, value.mediaKey == null ? null : mediaKeyToId.get(value.mediaKey)])).rows[0].id)
       keptValues.push(valueId)
       valueKeyTo.set(value.key, { id: valueId, optionId, active: option.isActive && value.isActive, optionPosition: option.position, valuePosition: value.position })
     }
@@ -430,7 +433,8 @@ export function createProductService({ db, baseUrl, adminId, storage, logger = c
         await client.query(`UPDATE products SET name=$2,slug=$3,sku=$4,description=$5,brand_id=$6,category_id=$7,base_price_cents=$8,base_sale_price_cents=$9,is_best_seller=$10 WHERE id=$1`, [id, values.name, slug, values.productSku, values.description, values.brandId, values.categoryId, values.basePriceCents, values.salePriceCents, values.isBestSeller])
         await normalizeKd(client, id, values.isKdRecommendation, values.kdRecommendationOrder ?? 1)
         const media = await reconcileMedia(client, id, values.media)
-        const options = await reconcileOptions(client, id, values.options)
+        const activeMediaKeys = new Set(values.media.filter(({ isActive }) => isActive).map(({ key }) => key))
+        const options = await reconcileOptions(client, id, values.options, media, activeMediaKeys)
         await reconcileVariants(client, id, values.variants, options, media, values.acknowledgeStockBelowReserved, currentAdminId ?? adminId)
         const product = productDto(await findProduct(client, id), await findProductParts(client, id), baseUrl)
         const fields = structuralErrors(product)

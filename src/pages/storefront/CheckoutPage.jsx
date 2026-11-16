@@ -24,6 +24,7 @@ import {
 } from '../../orders/orders.js'
 import { formatPrice } from '../../utils/money.js'
 import './checkout.css'
+import { useScrollReveal } from '../../hooks/useScrollReveal.js'
 
 const EMPTY = { name: '', country: DEFAULT_PHONE_COUNTRY, phone: '', email: '', area: '', zone: '', address: '', building: '', notes: '' }
 // Checked fields in form order: after a failed submit the first error takes focus.
@@ -45,6 +46,7 @@ const optional = (label) => (
  * quote has been refreshed.
  */
 export function CheckoutPage() {
+  const revealRef = useScrollReveal()
   const cart = useCart()
   const navigate = useNavigate()
   const [values, setValues] = useState(EMPTY)
@@ -192,7 +194,7 @@ export function CheckoutPage() {
         <p className="text-muted">All fields are required unless marked optional.</p>
       </div>
 
-      <div className="checkout__layout">
+      <div ref={revealRef} className="checkout__layout sf-reveal">
         <form className="checkout__form" id="checkout-form" onSubmit={submit} noValidate>
           <fieldset className="checkout-section" aria-labelledby="checkout-details-title">
             <h2 className="type-title" id="checkout-details-title">
@@ -204,7 +206,6 @@ export function CheckoutPage() {
                 {...field('phone')}
                 label="Phone number"
                 autoComplete="tel-national"
-                helperText="Choose your country, then your number — for Lebanon, like 03 123 456."
                 country={values.country}
                 onCountryChange={change}
                 required

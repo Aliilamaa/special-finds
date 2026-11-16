@@ -234,6 +234,8 @@ test('the footer derives zero, one, two, or four links independently from publis
   assert.deepEqual(publish(1), ['delivery'])
   assert.deepEqual(publish(2), ['delivery', 'cancellationRefund'])
   assert.deepEqual(publish(4), POLICIES.map(({ key }) => key))
+  data.content.policies.delivery.title = 'Delivery & Shipping'
+  assert.equal(publishedPolicies({ status: 'ready', data })[0].name, 'Delivery & Shipping')
   data.content.policies.privacy = { title: 'Privacy', body: '', publishedAt: '2026-11-03T00:00:00.000Z' }
   assert.equal(publishedPolicies({ status: 'ready', data }).some(({ key }) => key === 'privacy'), false)
   assert.deepEqual(publishedPolicies({ status: 'loading', data }), [])

@@ -2719,6 +2719,10 @@
   grid-column: 1 / -1;
 }
 
+.pe-value > .pe-value-image {
+  grid-column: 1 / -1;
+}
+
 .pe-value > .badge {
   justify-self: start;
 }
@@ -2778,6 +2782,16 @@
 
   .pe-value > .pe-adjust > * {
     grid-column: 2;
+  }
+
+  .pe-value > .pe-value-image > .field__label {
+    grid-column: 1 / -1;
+    grid-row: 3;
+  }
+
+  .pe-value > .pe-value-image > .field__control {
+    grid-column: 1 / -1;
+    grid-row: 4;
   }
 
   .pe-value > .field > .field__label {

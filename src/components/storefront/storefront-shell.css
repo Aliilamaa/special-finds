@@ -22,6 +22,12 @@
   padding: 0;
 }
 
+.sf-sticky-shell {
+  position: sticky;
+  z-index: 30;
+  top: 0;
+}
+
 /* Announcement bar -------------------------------------------------------- */
 
 .sf-announcement {
@@ -79,10 +85,30 @@
 /* Header ------------------------------------------------------------------ */
 
 .sf-header {
-  position: sticky;
-  z-index: 20;
-  top: 0;
+  position: relative;
   background: var(--color-brand-band);
+}
+
+.sf-reveal { opacity: 1; transform: none; }
+.sf-reveal.is-pending { opacity: 0; transform: translateY(24px); transition: none; }
+.sf-reveal.is-revealed { opacity: 1; transform: translateY(0); transition: opacity 600ms ease-out, transform 600ms cubic-bezier(.2, .7, .2, 1); }
+.pdp.sf-reveal.is-pending .pdp-gallery, .pdp.sf-reveal.is-pending .pdp-info,
+.checkout__layout.sf-reveal.is-pending > *, .checkout__layout.sf-reveal.is-pending .checkout-fields > * { opacity: 0; transform: translateY(16px); }
+.pdp.sf-reveal.is-revealed .pdp-gallery, .pdp.sf-reveal.is-revealed .pdp-info,
+.checkout__layout.sf-reveal.is-revealed > *, .checkout__layout.sf-reveal.is-revealed .checkout-fields > * { animation: sf-content-reveal 600ms cubic-bezier(.2, .7, .2, 1) both; }
+.pdp.sf-reveal.is-revealed .pdp-info, .checkout__layout.sf-reveal.is-revealed > *:nth-child(2) { animation-delay: 90ms; }
+.checkout__layout.sf-reveal.is-revealed .checkout-fields > *:nth-child(2) { animation-delay: 60ms; }
+.checkout__layout.sf-reveal.is-revealed .checkout-fields > *:nth-child(3) { animation-delay: 120ms; }
+.checkout__layout.sf-reveal.is-revealed .checkout-fields > *:nth-child(4) { animation-delay: 180ms; }
+.checkout__layout.sf-reveal.is-revealed .checkout-fields > *:nth-child(5) { animation-delay: 240ms; }
+.checkout__layout.sf-reveal.is-revealed .checkout-fields > *:nth-child(n+6) { animation-delay: 300ms; }
+@keyframes sf-content-reveal { to { opacity: 1; transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .sf-reveal.is-pending, .sf-reveal.is-revealed,
+  .pdp.sf-reveal.is-pending .pdp-gallery, .pdp.sf-reveal.is-pending .pdp-info,
+  .pdp.sf-reveal.is-revealed .pdp-gallery, .pdp.sf-reveal.is-revealed .pdp-info,
+  .checkout__layout.sf-reveal.is-pending > *, .checkout__layout.sf-reveal.is-revealed > *,
+  .checkout__layout.sf-reveal.is-pending .checkout-fields > *, .checkout__layout.sf-reveal.is-revealed .checkout-fields > * { opacity: 1; transform: none; animation: none; transition: none; }
 }
 
 /* Colour is set on the bar, not on .sf-header: the menu and cart <dialog>
@@ -190,6 +216,29 @@
   outline-color: var(--focus-color);
   outline-offset: -0.1875rem;
 }
+
+.sf-search__results {
+  position: absolute;
+  z-index: 40;
+  inset-block-start: calc(100% + var(--space-xs));
+  inset-inline: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-overlay);
+}
+.sf-search__results[hidden] { display: none; }
+.sf-search__message { margin: 0; padding: var(--space-md); color: var(--color-muted); font-size: var(--font-size-sm); }
+.sf-search__list { max-height: min(60vh, 24rem); overflow-y: auto; margin: 0; padding: var(--space-xs); list-style: none; }
+.sf-search__result { display: grid; grid-template-columns: 3rem minmax(0, 1fr) auto; align-items: center; gap: var(--space-sm); min-width: 0; border-radius: var(--radius-sm); padding: var(--space-xs); color: inherit; text-decoration: none; }
+.sf-search__result[aria-selected="true"], .sf-search__result:hover { background: var(--color-brand-soft); }
+.sf-search__thumb { display: grid; width: 3rem; aspect-ratio: 1; overflow: hidden; border-radius: var(--radius-sm); background: var(--color-media-placeholder); place-items: center; }
+.sf-search__thumb img { width: 100%; height: 100%; object-fit: cover; }
+.sf-search__name { min-width: 0; overflow: hidden; font-size: var(--font-size-sm); text-overflow: ellipsis; white-space: nowrap; }
+.sf-search__price { color: var(--color-primary-dark); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); white-space: nowrap; }
+.sf-search__all { width: 100%; min-height: var(--control-height); border: 0; border-top: 1px solid var(--color-border); background: var(--color-surface-subtle); color: var(--color-primary-dark); font: inherit; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); cursor: pointer; }
 
 /* Navigation row under the bar, divided by the band's own hairline. */
 .sf-header__nav {

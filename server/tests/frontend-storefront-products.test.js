@@ -26,6 +26,7 @@ import {
   maxVariantStock,
   missingGroups,
   optionValueState,
+  selectedOptionImageIndex,
   variantImageIndex,
 } from '../../src/utils/catalog.js'
 
@@ -77,7 +78,7 @@ const optioned = {
   media: [{ id: '41', url: '/media/main.webp', alt: 'Main' }, { id: '42', url: '/media/black.webp', alt: 'Black' }],
   price: { regularCents: 5000, saleCents: 5500, currentCents: 5000, from: true },
   options: [
-    { id: '61', name: 'Color', values: [{ id: '71', label: 'Black' }, { id: '72', label: 'White' }] },
+    { id: '61', name: 'Color', values: [{ id: '71', label: 'Black', image: { id: '42', url: '/media/black.webp' } }, { id: '72', label: 'White' }] },
     { id: '62', name: 'Size', values: [{ id: '73', label: 'S' }, { id: '74', label: 'M' }] },
   ],
   variants: [
@@ -102,11 +103,13 @@ test('public Product API helpers use only public routes, backend query params, a
   const controller = new AbortController()
   await getStorefrontProducts({ category: 'bags', brand: 'brand-one', sort: 'price-asc', search: 'tote bag' }, { signal: controller.signal })
   await getStorefrontProducts({ category: '', brand: '', sort: '', search: '' })
+  await getStorefrontProducts({ search: 'bag', limit: 6 })
   assert.equal(calls[0].url, '/api/v1/storefront/products?category=bags&brand=brand-one&sort=price-asc&search=tote+bag')
   assert.equal(calls[0].options.signal, controller.signal)
   assert.equal(calls[1].url, '/api/v1/storefront/products')
+  assert.equal(calls[2].url, '/api/v1/storefront/products?search=bag&limit=6')
   assert.deepEqual(await getStorefrontProductBySlug('simple-bag'), simple)
-  assert.equal(calls[2].url, '/api/v1/storefront/products/simple-bag')
+  assert.equal(calls[3].url, '/api/v1/storefront/products/simple-bag')
   await assert.rejects(getStorefrontProductBySlug('denied'), (error) => error instanceof ApiError && error.status === 401)
   assert.equal(unauthorized, 0)
   assert.ok(calls.every(({ url }) => url.startsWith('/api/v1/storefront/products') && !url.includes('/admin')))
@@ -203,6 +206,8 @@ test('option PDP resolves variants by value ids, never labels, and reports sold-
   assert.equal(soldOut.id, '82')
   assert.equal(soldOut.availableQuantity > 0, false)
   assert.equal(optionValueState(optioned, '62', '74', {}), 'soldout')
+  assert.equal(selectedOptionImageIndex(optioned, { 61: '71' }), 1, 'image selection works for a color with only sold-out variants')
+  assert.equal(findVariant(optioned, { 61: '71', 62: '74' }).availableQuantity, 0)
   assert.equal(optionValueState(optioned, '61', '72', { 62: '74' }), 'unavailable')
   assert.equal(optionValueState(optioned, '61', '71', { 62: '73' }), 'available')
   assert.deepEqual(initialSelection(optioned), {})
@@ -347,12 +352,13 @@ test('storefront Product UI reads only the public API: no mock catalogue, no cli
   assert.match(files.pdp, /disabled=\{!purchase\.canAdd\}/)
   assert.match(files.pdp, /Price price=\{purchase\.variant\.price\}/)
   assert.match(files.pdp, /product\.stockState === 'low_stock'/)
-  assert.match(files.pdp, /variantImageIndex\(product, purchase\.variant\)/)
+  assert.match(files.pdp, /selectedOptionImageIndex\(product, purchase\.selection\)/)
   assert.match(files.purchase, /const canAdd = variant\?\.availableQuantity > 0/)
   assert.match(files.purchase, /lineMax\(variant\.availableQuantity\) - inCart/)
   assert.doesNotMatch(`${files.purchase}\n${files.options}`, /\(required\)|is-missing|attempted|focus\(\)/)
   assert.match(files.options, /value=\{value\.id\}/)
   assert.match(files.options, /onSelect\(option\.id, value\.id\)/)
+  assert.doesNotMatch(files.options, /disabled=\{state === 'soldout'\}/)
 
   assert.match(files.provider, /cartSnapshot\(product, variant\)/)
   assert.match(files.provider, /getStorefrontProductBySlug/)

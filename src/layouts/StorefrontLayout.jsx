@@ -46,16 +46,17 @@ function StorefrontLayout() {
         <a className="skip-link" href="#main">
           Skip to content
         </a>
-        {/* Not sticky: it scrolls away and the header sticks on its own. */}
-        {announcement?.visible && (
-          <div className="sf-announcement">
-            <div className="sf-announcement__track" aria-label={announcement.text}>
-              <span aria-hidden="true">{announcement.text}</span>
-              <span aria-hidden="true">{announcement.text}</span>
+        <div className="sf-sticky-shell">
+          {announcement?.visible && (
+            <div className="sf-announcement">
+              <div className="sf-announcement__track" aria-label={announcement.text}>
+                <span aria-hidden="true">{announcement.text}</span>
+                <span aria-hidden="true">{announcement.text}</span>
+              </div>
             </div>
-          </div>
-        )}
-        <SiteHeader />
+          )}
+          <SiteHeader />
+        </div>
         <main className={`layout-main${pathname === '/' ? ' layout-main--home' : ' container'}`} id="main">
           <Outlet />
         </main>

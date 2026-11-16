@@ -97,6 +97,16 @@ test('category descendant, Brand, every-word search, and price sorting preserve 
   assert.equal(hiddenDto.category,null); assert.equal(hiddenDto.brand,null)
 })
 
+test('public option values expose their own active product image, independent of variant stock', async () => {
+  const item = await product({ name: 'Image Option', slug: 'image-option', stock: 0 })
+  const imageId = await photo(item.id, 'option-color')
+  const option = (await pool.query("INSERT INTO product_options(product_id,name,position,is_active) VALUES($1,'Finish',1,true) RETURNING id", [item.id])).rows[0].id
+  await pool.query("INSERT INTO product_option_values(option_id,label,position,is_active,media_id) VALUES($1,'Rose',1,true,$2)", [option, imageId])
+  const detail = (await get('/api/v1/storefront/products/image-option').then((response) => response.json())).product
+  assert.equal(detail.options[0].values[0].image.id, String(imageId))
+  assert.equal(detail.variants[0].availableQuantity, 0)
+})
+
 test('Best Seller includes sold-out Active Products while KD eligibility is derivable and ordered',async()=>{
   await product({name:'Sold Best',slug:'sold-best',best:true,kd:2,stock:0})
   await product({name:'KD One',slug:'kd-one',kd:1,stock:1})
@@ -112,6 +122,9 @@ test('query validation is strict and hostile search remains data',async()=>{
   for(const query of ['sort=random','unknown=x','category=..%2Fsecret','brand=UPPER']) assert.equal((await get(`/api/v1/storefront/products?${query}`)).status,422)
   const response=await get(`/api/v1/storefront/products?search=${encodeURIComponent("%' OR 1=1 --")}`)
   assert.equal(response.status,200); assert.deepEqual((await response.json()).products,[])
+  assert.equal((await get('/api/v1/storefront/products?limit=13')).status,422)
+  const limited=await get('/api/v1/storefront/products?search=safe&limit=1').then((r)=>r.json())
+  assert.equal(limited.products.length,1)
   assert.equal((await pool.query("SELECT to_regclass('public.products') AS name")).rows[0].name,'products')
 })
 

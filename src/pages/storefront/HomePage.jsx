@@ -7,6 +7,7 @@ import ProductCard, { ProductCardSkeleton } from '../../components/storefront/Pr
 import SignatureHeading from '../../components/storefront/SignatureHeading.jsx'
 import { STOREFRONT_COPY, useStorefrontCatalog } from '../../data/mock-store.js'
 import { kdRecommendations } from '../../utils/catalog.js'
+import { useScrollReveal } from '../../hooks/useScrollReveal.js'
 import './home.css'
 
 function ArrowIcon({ flip }) {
@@ -118,7 +119,7 @@ function ProductRail({
   heading = <SignatureHeading id={titleId}>{title}</SignatureHeading>,
 }) {
   const trackRef = useRef(null)
-  const revealRef = useHomeReveal()
+  const revealRef = useScrollReveal()
   const rail = useRail(trackRef, products)
 
   return (
@@ -159,8 +160,8 @@ function CategoryCards({ categories, title }) {
         <RailArrows rail={rail} label="categories" />
       </div>
       <ul className="home-cats" ref={trackRef}>
-        {categories.map((category) => (
-          <li key={category.slug}>
+        {categories.map((category, index) => (
+          <li key={category.slug} style={{ '--reveal-delay': `${Math.min(index, 6) * 60}ms` }}>
             <Link className="home-cat tile-surface" to={`/shop?category=${category.slug}`}>
               <span className="home-cat__media">
                 {category.image && (
@@ -181,24 +182,6 @@ function CategoryCards({ categories, title }) {
       </ul>
     </>
   )
-}
-
-function useHomeReveal(enabled = true) {
-  const ref = useRef(null)
-  useEffect(() => {
-    const element = ref.current
-    if (!enabled || !element || window.matchMedia('(prefers-reduced-motion: reduce)').matches || !('IntersectionObserver' in window)) return undefined
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) {
-        element.classList.remove('is-pending')
-        element.classList.add('is-revealed')
-        observer.unobserve(element)
-      } else element.classList.add('is-pending')
-    }, { threshold: 0.08, rootMargin: '0px 0px -48px 0px' })
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [enabled])
-  return ref
 }
 
 function StorefrontBrandLogo({ brand }) {
@@ -256,8 +239,8 @@ function HomePage() {
   const shownBrands = productList.data
     ? brands.filter((brand) => products.some((product) => product.brand?.slug === brand.slug))
     : productList.status === 'error' ? brands : []
-  const categoriesRef = useHomeReveal()
-  const brandsRef = useHomeReveal(shownBrands.length > 0)
+  const categoriesRef = useScrollReveal()
+  const brandsRef = useScrollReveal(shownBrands.length > 0)
 
   return (
     <div className="home">

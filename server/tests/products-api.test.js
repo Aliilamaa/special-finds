@@ -298,7 +298,7 @@ test('simple Product activation requires exact readiness and Active may later re
 
 test('Option Product persists only manually selected combinations and keeps per-Variant pricing', async () => {
   const product = await createDraft(); const file = await upload()
-  const options = [{ id: null, key: 'color', name: 'Color', position: 1, isActive: true, values: [{ id: null, key: 'black', label: 'Black', position: 1, isActive: true, priceAdjustmentCents: 500 }, { id: null, key: 'white', label: 'White', position: 2, isActive: true, priceAdjustmentCents: 0 }] }]
+  const options = [{ id: null, key: 'color', name: 'Color', position: 1, isActive: true, values: [{ id: null, key: 'black', label: 'Black', position: 1, isActive: true, priceAdjustmentCents: 500, mediaKey: 'm1' }, { id: null, key: 'white', label: 'White', position: 2, isActive: true, priceAdjustmentCents: 0 }] }]
   const media = [{ id: null, key: 'm1', mediaId: file.id, position: 1, isActive: true, description: 'Product' }]
   const variant = (key, sku, stock) => ({ id: null, key, valueKeys: [key], sku, priceOverrideCents: key === 'black' ? 6000 : null, salePriceOverrideCents: key === 'black' ? 5500 : null, onHand: stock, threshold: null, mediaKey: 'm1', isActive: true })
   const saved = await save(product.id, simple({ name: 'Options', productSku: 'MASTER-1', basePriceCents: 5000, media, options, variants: [variant('black','OPT-B',4)] }))
@@ -306,10 +306,11 @@ test('Option Product persists only manually selected combinations and keeps per-
   const dto = (await saved.json()).product
   assert.equal(dto.variants.filter(({ isActive }) => isActive).length, 1)
   assert.equal(dto.variants.find(({ sku }) => sku === 'OPT-B').priceOverrideCents, 6000)
+  assert.equal(dto.options[0].values.find(({ label }) => label === 'Black').media.key, dto.media[0].key)
   assert.ok(dto.variants.some(({ key, isActive }) => key === 'default' && !isActive))
   assert.equal((await request('PATCH', `/api/v1/admin/products/${product.id}/status`, { body: { status: 'active' } })).status, 200)
   const duplicateRow = { id:null,key:'duplicate',valueKeys:[dto.options[0].values[0].key],sku:'OPT-C',priceOverrideCents:null,salePriceOverrideCents:null,onHand:1,threshold:null,mediaKey:dto.media[0].key,isActive:true }
-  const duplicate = await save(product.id, simple({ name: 'Options', productSku: 'MASTER-1', basePriceCents: 5000, media: dto.media.map((item) => ({ id:item.id,key:item.key,mediaId:item.mediaId,position:item.position,isActive:item.isActive,description:null })), options: dto.options.map((option) => ({ ...option, values: option.values.map((value) => ({ ...value })) })), variants: [dto.variants.find(({ isActive }) => isActive), { ...duplicateRow, valueKeys:[dto.options[0].values.find(({ label }) => label === 'Black').key] }].map((item) => ({ id:item.id,key:item.key,valueKeys:item.valueIds?.map((id) => `value:${id}`) ?? item.valueKeys,sku:item.sku,priceOverrideCents:item.priceOverrideCents,salePriceOverrideCents:item.salePriceOverrideCents,onHand:item.onHand,expectedOnHand:item.onHand,mediaKey:item.media?.key ?? item.mediaKey,isActive:true })) }))
+  const duplicate = await save(product.id, simple({ name: 'Options', productSku: 'MASTER-1', basePriceCents: 5000, media: dto.media.map((item) => ({ id:item.id,key:item.key,mediaId:item.mediaId,position:item.position,isActive:item.isActive,description:null })), options: dto.options.map((option) => ({ id:option.id,key:option.key,name:option.name,position:option.position,isActive:option.isActive,values:option.values.map((value) => ({ id:value.id,key:value.key,label:value.label,position:value.position,isActive:value.isActive,priceAdjustmentCents:value.priceAdjustmentCents,mediaKey:value.media?.key ?? null })) })), variants: [dto.variants.find(({ isActive }) => isActive), { ...duplicateRow, valueKeys:[dto.options[0].values.find(({ label }) => label === 'Black').key] }].map((item) => ({ id:item.id,key:item.key,valueKeys:item.valueIds?.map((id) => `value:${id}`) ?? item.valueKeys,sku:item.sku,priceOverrideCents:item.priceOverrideCents,salePriceOverrideCents:item.salePriceOverrideCents,onHand:item.onHand,expectedOnHand:item.onHand,mediaKey:item.media?.key ?? item.mediaKey,isActive:true })) }))
   assert.equal(duplicate.status, 422)
 })
 
@@ -673,6 +674,23 @@ test('list pagination, search, filters, counts, and lifecycle/delete are server-
   assert.equal((await request('PATCH', `/api/v1/admin/products/${two.id}/status`, { body: { status: 'archived' } })).status, 409)
   assert.equal((await request('DELETE', `/api/v1/admin/products/${two.id}`)).status, 204)
   assert.equal((await request('GET', `/api/v1/admin/products/${two.id}`)).status, 404)
+})
+
+test('admin category filtering includes each descendant once and preserves pagination totals', async () => {
+  const root = String((await pool.query("INSERT INTO categories(name,slug,position) VALUES('Root Bags','root-bags',1) RETURNING id")).rows[0].id)
+  const child = String((await pool.query("INSERT INTO categories(parent_id,name,slug,position) VALUES($1,'Shoulder Bag','shoulder-bag',1) RETURNING id", [root])).rows[0].id)
+  const grandchild = String((await pool.query("INSERT INTO categories(parent_id,name,slug,position) VALUES($1,'Mini Shoulder','mini-shoulder',1) RETURNING id", [child])).rows[0].id)
+  const outside = String((await pool.query("INSERT INTO categories(name,slug,position) VALUES('Shoes','shoes',2) RETURNING id")).rows[0].id)
+  for (const [name, categoryId] of [['Root item', root], ['Child item', child], ['Grandchild item', grandchild], ['Other item', outside]]) {
+    const response = await request('POST', '/api/v1/admin/products', { body: simple({ name, categoryId }) })
+    assert.equal(response.status, 201)
+  }
+  const parent = await request('GET', '/api/v1/admin/products?page=1&pageSize=2&category=root-bags').then((response) => response.json())
+  assert.equal(parent.pagination.total, 3)
+  assert.equal(parent.items.length, 2)
+  const childFilter = await request('GET', '/api/v1/admin/products?category=shoulder-bag&pageSize=100').then((response) => response.json())
+  assert.equal(childFilter.pagination.total, 2)
+  assert.equal(new Set(childFilter.items.map(({ id }) => id)).size, childFilter.items.length)
 })
 
 test('many option values do not generate variants and saves remain batch-oriented', async () => {

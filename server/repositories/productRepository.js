@@ -73,7 +73,16 @@ export async function findProducts(db, filters) {
     where.push(`(product.name ILIKE ${at} OR product.sku ILIKE ${at})`)
   }
   if (filters.status) where.push(`product.status = ${add(filters.status)}`)
-  if (filters.category) where.push(`category.slug = ${add(filters.category)}`)
+  if (filters.category) {
+    const category = add(filters.category)
+    where.push(`product.category_id IN (
+      WITH RECURSIVE category_scope(id) AS (
+        SELECT id FROM categories WHERE slug = ${category}
+        UNION ALL
+        SELECT child.id FROM categories child JOIN category_scope parent ON child.parent_id = parent.id
+      ) SELECT id FROM category_scope
+    )`)
+  }
   if (filters.brand) where.push(`brand.slug = ${add(filters.brand)}`)
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : ''
   const filterValues = [...values]
