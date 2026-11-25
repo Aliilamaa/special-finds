@@ -6,7 +6,7 @@ import {
   GetObjectCommand,
   PutObjectCommand,
 } from '@aws-sdk/client-s3'
-import { createR2Client, createR2MediaStorage, R2_MEDIA_CACHE_CONTROL } from '../storage/r2MediaStorage.js'
+import { createR2Client, createR2MediaStorage, createR2PrivateMediaStorage, R2_MEDIA_CACHE_CONTROL } from '../storage/r2MediaStorage.js'
 
 const KEY = '123e4567-e89b-42d3-a456-426614174000.webp'
 const PUBLIC_BASE_URL = 'https://media.specialfindslb.com'
@@ -73,6 +73,29 @@ test('R2 reads and deletes only opaque media keys through the injected client', 
   for (const unsafe of ['../../secret.webp', 'photo.webp', `${KEY}/other`]) {
     await assert.rejects(() => storage.write(unsafe, Buffer.from('x'), { contentType: 'image/webp' }), /Invalid media storage key/)
   }
+})
+
+test('private R2 staging has no public URL or public cache metadata and restricts operations to opaque keys', async () => {
+  const body = Readable.from(Buffer.from('private-image'))
+  const client = fakeClient(async (command) => command instanceof GetObjectCommand ? { Body: body, ContentLength: 13 } : {})
+  const storage = createR2PrivateMediaStorage({ client, bucketName: 'special-finds-private-stage' })
+  const bytes = Buffer.from('sanitized-image')
+  await storage.write(KEY, bytes, { contentType: 'image/webp' })
+  assert.deepEqual(client.calls[0].input, {
+    Bucket: 'special-finds-private-stage', Key: KEY, Body: bytes, ContentType: 'image/webp', IfNoneMatch: '*',
+  })
+  assert.equal('publicUrl' in storage, false)
+  assert.equal('publicBaseUrl' in storage, false)
+  assert.deepEqual(await storage.open(KEY), { stream: body, byteSize: 13 })
+  await storage.delete(KEY)
+  assert.ok(client.calls[1] instanceof GetObjectCommand)
+  assert.ok(client.calls[2] instanceof DeleteObjectCommand)
+  for (const unsafe of ['../../secret.webp', 'photo.webp', `${KEY}/other`]) {
+    await assert.rejects(() => storage.write(unsafe, bytes, { contentType: 'image/webp' }), /Invalid media storage key/)
+    await assert.rejects(() => storage.open(unsafe), /Invalid media storage key/)
+    await assert.rejects(() => storage.delete(unsafe), /Invalid media storage key/)
+  }
+  assert.equal(client.calls.length, 3)
 })
 
 test('R2 failures propagate and invalid content is rejected before another operation', async () => {

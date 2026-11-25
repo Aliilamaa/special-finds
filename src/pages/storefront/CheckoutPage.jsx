@@ -232,6 +232,7 @@ export function CheckoutPage() {
                           aria-invalid={errors.zone ? true : undefined}
                           aria-describedby={errors.zone ? 'checkout-zone-message' : undefined}
                         />
+                        <span className="checkout-zone__icon" aria-hidden="true">{index === 0 ? '🏍️' : '🚚'}</span>
                         <span className="checkout-zone__name">{zone.label}</span>
                         <span className="checkout-zone__fee">
                           {fee == null ? 'Fee to be confirmed' : fee === 0 ? 'Free delivery' : formatPrice(fee)}

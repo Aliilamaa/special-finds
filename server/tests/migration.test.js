@@ -20,13 +20,14 @@ test('all migrations build a clean schema including email outbox, password reset
   await control.query(`CREATE SCHEMA ${schema}`)
   const isolated = new Pool({ connectionString: config.databaseUrl, options: `-c search_path=${schema}` })
   try {
-    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 25)
+    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 27)
     const state = (await isolated.query(
       "SELECT to_regclass('email_outbox') AS outbox,to_regclass('admin_password_resets') AS resets,(SELECT count(*)::int FROM schema_migrations) AS migrations,(SELECT count(*)::int FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='order_items' AND column_name='image_url') AS image_url",
     )).rows[0]
     assert.equal(state.outbox, 'email_outbox')
     assert.equal(state.resets, 'admin_password_resets')
-    assert.equal(state.migrations, 25)
+    assert.equal(state.migrations, 27)
+    assert.equal((await isolated.query("SELECT to_regclass('product_save_operations') AS operations,to_regclass('product_save_stage_media') AS staged_media,to_regclass('product_save_storage_attempts') AS attempts")).rows[0].attempts, 'product_save_storage_attempts')
     assert.equal((await isolated.query("SELECT to_regclass('homepage_pictures') AS table_name")).rows[0].table_name, 'homepage_pictures')
     assert.equal((await isolated.query("SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='product_option_values' AND column_name='media_id'")).rowCount, 1)
     assert.equal(state.image_url, 1)
@@ -40,7 +41,7 @@ test('all migrations build a clean schema including email outbox, password reset
   }
 })
 
-test('migrations 012 to 025 upgrade a schema already at 011 and then apply nothing more', async () => {
+test('migrations 012 to 027 upgrade a schema already at 011 and then apply nothing more', async () => {
   const config = loadConfig(process.env)
   const control = new Pool({ connectionString: config.databaseUrl })
   const schema = `migration_upgrade_${process.pid}`
@@ -55,7 +56,7 @@ test('migrations 012 to 025 upgrade a schema already at 011 and then apply nothi
     assert.equal(await runMigrations({ pool: isolated, directory: upTo011, logger: silent }), 11)
     const existingProduct = (await isolated.query("INSERT INTO products(status,name) VALUES('draft','Existing product') RETURNING id")).rows[0]
     assert.equal((await isolated.query("SELECT to_regclass('email_outbox') AS outbox")).rows[0].outbox, null)
-    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 14)
+    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 16)
     assert.equal((await isolated.query("SELECT to_regclass('email_outbox') AS outbox")).rows[0].outbox, 'email_outbox')
     assert.equal((await isolated.query("SELECT to_regclass('admin_password_resets') AS resets")).rows[0].resets, 'admin_password_resets')
     assert.equal((await isolated.query("SELECT count(*)::int AS count FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='order_items' AND column_name='image_url'")).rows[0].count, 1)
@@ -139,6 +140,10 @@ test('migration 025 upgrades a schema at 024 without changing existing data and 
     await isolated.query('DELETE FROM product_media WHERE id=$1', [optionMedia])
     assert.equal((await isolated.query('SELECT media_id FROM product_option_values WHERE id=$1', [optionValue])).rows[0].media_id, null, 'deleting its image safely clears the reference')
     assert.deepEqual(await snapshot(), before)
+    assert.equal(await runMigrations({ pool: isolated, logger: silent }), 2)
+    const stagingTables = (await isolated.query("SELECT to_regclass('product_save_operations') AS operations,to_regclass('product_save_stage_media') AS staged_media,to_regclass('product_save_storage_attempts') AS attempts")).rows[0]
+    assert.deepEqual(stagingTables, { operations: 'product_save_operations', staged_media: 'product_save_stage_media', attempts: 'product_save_storage_attempts' })
+    assert.deepEqual(await snapshot(), before, 'staging migrations preserve existing products, variants, orders, media, and inventory')
     assert.equal(await runMigrations({ pool: isolated, logger: silent }), 0)
   } finally {
     await isolated.end()

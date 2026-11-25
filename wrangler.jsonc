@@ -5,6 +5,9 @@
   "compatibility_date": "2026-10-11",
   "workers_dev": false,
   "preview_urls": false,
+  "triggers": {
+    "crons": ["0 * * * *"]
+  },
   "routes": [
     { "pattern": "specialfindslb.com", "custom_domain": true },
     { "pattern": "www.specialfindslb.com", "custom_domain": true }
@@ -67,6 +70,7 @@
     "TRUST_PROXY": "1",
     "MEDIA_STORAGE": "r2",
     "R2_BUCKET_NAME": "special-finds-media-production",
+    "R2_STAGING_BUCKET_NAME": "special-finds-media-quarantine-production",
     "R2_PUBLIC_BASE_URL": "https://media.specialfindslb.com",
     "EMAIL_DELIVERY": "resend",
     "RESEND_FROM_EMAIL": "orders@specialfindslb.com",
@@ -81,6 +85,9 @@
       "routes": [{ "pattern": "staging.specialfindslb.com", "custom_domain": true }],
       "workers_dev": false,
       "preview_urls": false,
+      "triggers": {
+        "crons": []
+      },
       "build": {
         "command": "npm run build:staging && node cloudflare/check-dist.js staging"
       },

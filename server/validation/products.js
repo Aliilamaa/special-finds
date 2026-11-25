@@ -74,7 +74,7 @@ export function validateProductStatus(body) {
   return body.status
 }
 
-export function validateProduct(body) {
+export function validateProduct(body, { allowStagedMedia = false } = {}) {
   if (!object(body)) throw invalid({ request: 'Send a JSON object.' })
   const fields = {}; own(body, PRODUCT_FIELDS, fields)
   const name = text(body.name, 'name', fields, 80)
@@ -102,11 +102,16 @@ export function validateProduct(body) {
 
   const media = Array.isArray(body.media) ? body.media.map((item, index) => {
     const key = `media.${index}.`; if (!object(item)) { fields[`media.${index}`] = 'Send an object.'; return null }
-    own(item, new Set(['id', 'key', 'mediaId', 'position', 'isActive', 'description']), fields, key)
+    own(item, new Set(['id', 'key', 'mediaId', 'position', 'isActive', 'description', ...(allowStagedMedia ? ['stagedImageKey'] : [])]), fields, key)
+    const stagedImageKey = allowStagedMedia && item.stagedImageKey != null ? text(item.stagedImageKey, `${key}stagedImageKey`, fields, 36, { nullable: false }) : null
+    if (stagedImageKey != null && !UUID.test(stagedImageKey)) fields[`${key}stagedImageKey`] = 'Choose a valid staged image.'
     return {
       id: id(item.id, `${key}id`, fields),
       key: text(item.key, `${key}key`, fields, 80, { nullable: false }),
-      mediaId: id(item.mediaId, `${key}mediaId`, fields, false),
+      mediaId: allowStagedMedia && stagedImageKey != null && item.mediaId == null
+        ? null
+        : id(item.mediaId, `${key}mediaId`, fields, false),
+      ...(allowStagedMedia ? { stagedImageKey: stagedImageKey?.toLowerCase() ?? null } : {}),
       position: integer(item.position, `${key}position`, fields, { nullable: false, min: 1 }),
       isActive: boolean(item.isActive, `${key}isActive`, fields),
       description: item.description == null || item.description === '' ? null : text(item.description, `${key}description`, fields, 120),

@@ -24,6 +24,9 @@ export const RUNTIME_PRIVILEGES = Object.freeze({
     product_options: [S, I, U],
     product_option_values: [S, I, U],
     product_variants: [S, I, U],
+    product_save_operations: [S, I, U, D],
+    product_save_stage_media: [S, I, U, D],
+    product_save_storage_attempts: [S, I, U, D],
     variant_option_values: [S, I, D],
     sku_registry: [S, I, D], // written by triggers, which run with the caller's rights
     orders: [S, I, U],

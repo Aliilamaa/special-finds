@@ -207,6 +207,7 @@ test('option PDP resolves variants by value ids, never labels, and reports sold-
   assert.equal(soldOut.availableQuantity > 0, false)
   assert.equal(optionValueState(optioned, '62', '74', {}), 'soldout')
   assert.equal(selectedOptionImageIndex(optioned, { 61: '71' }), 1, 'image selection works for a color with only sold-out variants')
+  assert.equal(variantImageIndex(optioned, findVariant(optioned, { 61: '71', 62: '73' })), 1, 'the selected variant image is authoritative even when legacy option images exist')
   assert.equal(findVariant(optioned, { 61: '71', 62: '74' }).availableQuantity, 0)
   assert.equal(optionValueState(optioned, '61', '72', { 62: '74' }), 'unavailable')
   assert.equal(optionValueState(optioned, '61', '71', { 62: '73' }), 'available')
@@ -227,6 +228,12 @@ test('variant price and Media come from the server variant, and variant Media se
   assert.deepEqual(variant.price, { regularCents: 6000, saleCents: 5500, currentCents: 5500 })
   assert.equal(variantImageIndex(optioned, variant), 1)
   assert.equal(variantImageIndex(optioned, findVariant(optioned, { 61: '72', 62: '73' })), 0)
+})
+
+test('PDP image selection uses the selected variant, with the normal gallery fallback while incomplete', async () => {
+  const page = await readFile(new URL('../../src/pages/storefront/ProductPage.jsx', import.meta.url), 'utf8')
+  assert.match(page, /show=\{purchase\.variant \? variantImageIndex\(product, purchase\.variant\) : 0\}/)
+  assert.doesNotMatch(page, /selectedOptionImageIndex\(product, purchase\.selection\)/)
 })
 
 test('Cart lines hold real Product/Variant ids plus a display snapshot', () => {
@@ -352,7 +359,7 @@ test('storefront Product UI reads only the public API: no mock catalogue, no cli
   assert.match(files.pdp, /disabled=\{!purchase\.canAdd\}/)
   assert.match(files.pdp, /Price price=\{purchase\.variant\.price\}/)
   assert.match(files.pdp, /product\.stockState === 'low_stock'/)
-  assert.match(files.pdp, /selectedOptionImageIndex\(product, purchase\.selection\)/)
+  assert.match(files.pdp, /show=\{purchase\.variant \? variantImageIndex\(product, purchase\.variant\) : 0\}/)
   assert.match(files.purchase, /const canAdd = variant\?\.availableQuantity > 0/)
   assert.match(files.purchase, /lineMax\(variant\.availableQuantity\) - inCart/)
   assert.doesNotMatch(`${files.purchase}\n${files.options}`, /\(required\)|is-missing|attempted|focus\(\)/)

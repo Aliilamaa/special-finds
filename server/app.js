@@ -11,6 +11,7 @@ import { createLoginRateLimiter } from './rate-limit/login.js'
 import { createAdminRouter } from './routes/admin.js'
 import { createAuthRouter } from './routes/auth.js'
 import { createHealthRouter } from './routes/health.js'
+import { createInternalMaintenanceRouter } from './routes/internalMaintenance.js'
 import { createPublicMediaRouter } from './routes/media.js'
 import { createStorefrontRouter } from './routes/storefront.js'
 import { sessionCookie } from './security/session.js'
@@ -22,13 +23,14 @@ import { createInventoryService } from './services/inventoryService.js'
 import { createMediaService } from './services/mediaService.js'
 import { createOrderService } from './services/orderService.js'
 import { createProductService } from './services/productService.js'
+import { createProductSaveService } from './services/productSaveService.js'
 import { createSecurityService } from './services/securityService.js'
 import { createStoreDetailsService } from './services/storeDetailsService.js'
 import { createStorefrontService } from './services/storefrontService.js'
 import { createStorefrontProductService } from './services/storefrontProductService.js'
 import { createWebsiteContentService } from './services/websiteContentService.js'
 import { createLocalMediaStorage } from './storage/localMediaStorage.js'
-import { createR2Client, createR2MediaStorage } from './storage/r2MediaStorage.js'
+import { createR2Client, createR2MediaStorage, createR2PrivateMediaStorage } from './storage/r2MediaStorage.js'
 
 const MAINTENANCE_MESSAGE = 'Special Finds is briefly unavailable for maintenance. Please try again soon.'
 
@@ -57,6 +59,15 @@ export function configuredMediaStorage(config) {
   throw new TypeError('Unsupported media storage configuration.')
 }
 
+export function configuredStagingStorage(config) {
+  if (!config.mediaStorage || config.mediaStorage === 'local') return createLocalMediaStorage(config.mediaStagingDir ?? `${config.mediaDir}-staging`)
+  if (config.mediaStorage === 'r2') {
+    if (!config.r2Staging) return null
+    return createR2PrivateMediaStorage({ client: createR2Client(config.r2Staging), bucketName: config.r2Staging.bucketName })
+  }
+  throw new TypeError('Unsupported staging media storage configuration.')
+}
+
 export function createApp({
   db,
   config,
@@ -70,6 +81,8 @@ export function createApp({
   checkoutGlobalRateLimiter = createLoginRateLimiter({ limit: CHECKOUT_ATTEMPTS_GLOBAL, windowMs: CHECKOUT_WINDOW_MINUTES * 60_000 }),
   ordersPerContactPerDay = ORDERS_PER_CONTACT_PER_DAY,
   mediaStorage,
+  stagingStorage,
+  storageTimeoutMs,
   emailDispatcher,
   emailTransport,
   realtime,
@@ -77,6 +90,7 @@ export function createApp({
   if (!db) throw new TypeError('createApp requires a database client.')
   if (!config) throw new TypeError('createApp requires configuration.')
   const activeMediaStorage = mediaStorage ?? configuredMediaStorage(config)
+  const activeStagingStorage = stagingStorage ?? configuredStagingStorage(config)
 
   const app = express()
   app.disable('x-powered-by')
@@ -105,6 +119,8 @@ export function createApp({
   const mediaBaseUrl = activeMediaStorage.publicBaseUrl ?? config.mediaBaseUrl ?? '/media'
   const mediaService = createMediaService({ db, storage: activeMediaStorage, baseUrl: mediaBaseUrl, logger })
   const productService = createProductService({ db, baseUrl: mediaBaseUrl, storage: activeMediaStorage, logger })
+  const productSaveService = createProductSaveService({ db, productService, stagingStorage: activeStagingStorage, publicStorage: activeMediaStorage, logger, storageTimeoutMs })
+  app.locals.productSaveService = productSaveService
   const inventoryService = createInventoryService({ db, baseUrl: mediaBaseUrl })
   const orderService = createOrderService({
     db,
@@ -124,7 +140,8 @@ export function createApp({
   const requireAdmin = createRequireAdmin({ authService, cookie })
   app.use(`${API_PREFIX}/health`, createHealthRouter({ db }))
   app.use(`${API_PREFIX}/auth`, jsonBody(), createAuthRouter({ authService, cookie, rateLimiter: authRateLimiter, resetRateLimiter, resetGlobalRateLimiter, securityEvents, logger }))
-  app.use(`${API_PREFIX}/admin`, createAdminRouter({ requireAdmin, authService, brandService, categoryService, inventoryService, mediaService, orderService, productService, securityService: createSecurityService(db, { securityEvents }), storeDetailsService, websiteContentService }))
+  app.use(`${API_PREFIX}/internal/maintenance`, createInternalMaintenanceRouter({ config, productSaveService, logger }))
+  app.use(`${API_PREFIX}/admin`, createAdminRouter({ requireAdmin, authService, brandService, categoryService, inventoryService, mediaService, orderService, productService, productSaveService, securityService: createSecurityService(db, { securityEvents }), storeDetailsService, websiteContentService }))
   app.use(`${API_PREFIX}/storefront`, createStorefrontRouter({ service: storefrontService, productService: storefrontProductService, orderService, trackRateLimiter, checkoutRateLimiter, checkoutGlobalRateLimiter, securityEvents }))
   if (config.mediaStorage !== 'r2') {
     app.use(config.mediaBaseUrl ?? '/media', createPublicMediaRouter({ service: mediaService, storage: activeMediaStorage }))

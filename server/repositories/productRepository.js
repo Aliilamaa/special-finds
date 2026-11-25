@@ -1,5 +1,5 @@
 const PRODUCT_SELECT = `
-  SELECT product.*, brand.name AS brand_name, brand.slug AS brand_slug,
+  SELECT product.*, product.updated_at::text AS revision, brand.name AS brand_name, brand.slug AS brand_slug,
          category.name AS category_name, category.slug AS category_slug
   FROM products AS product
   LEFT JOIN brands AS brand ON brand.id = product.brand_id

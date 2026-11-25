@@ -550,8 +550,8 @@ const BARS = {
     toggle: 'Show the announcement bar',
     description: 'Appears on the storefront whenever this is enabled, independently of delivery fees.',
     label: 'Announcement text',
-    max: 80,
-    helper: 'One short storefront announcement.',
+    max: 1000,
+    helper: 'Storefront announcement text.',
     missing: 'Enter the announcement text, or turn the bar off.',
   },
 }

@@ -166,6 +166,24 @@ function r2Config(env) {
   return withSecrets({ accountId, bucketName, publicBaseUrl }, { accessKeyId, secretAccessKey })
 }
 
+function r2StagingConfig(env, publicConfig) {
+  const names = ['R2_STAGING_BUCKET_NAME', 'R2_STAGING_ACCESS_KEY_ID', 'R2_STAGING_SECRET_ACCESS_KEY']
+  const present = names.filter((name) => Boolean(env[name]?.trim()))
+  if (!present.length) return null
+  if (present.length !== names.length) throw new ConfigError('R2 staging storage requires its bucket, access key ID, and secret access key together.')
+  const bucketName = required(env, names[0])
+  if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucketName) || bucketName.includes('..') || bucketName === publicConfig.bucketName) {
+    throw new ConfigError('R2_STAGING_BUCKET_NAME must be a separate valid bucket name.')
+  }
+  const accessKeyId = required(env, names[1])
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(accessKeyId)) throw new ConfigError('R2_STAGING_ACCESS_KEY_ID must be a valid server-side access key ID.')
+  const secretAccessKey = required(env, names[2])
+  if (/\s/.test(secretAccessKey) || secretAccessKey.length < 16 || secretAccessKey.length > 256) {
+    throw new ConfigError('R2_STAGING_SECRET_ACCESS_KEY must be a valid server-side secret.')
+  }
+  return withSecrets({ accountId: publicConfig.accountId, bucketName }, { accessKeyId, secretAccessKey })
+}
+
 export function loadConfig(env = process.env) {
   const nodeEnv = env.NODE_ENV?.trim() || 'development'
   if (!NODE_ENVIRONMENTS.includes(nodeEnv)) {
@@ -205,11 +223,13 @@ export function loadConfig(env = process.env) {
     throw new ConfigError('MEDIA_DIR must be an absolute path on persistent storage in production.')
   }
   const r2 = mediaStorage === 'r2' ? r2Config(env) : null
+  const r2Staging = mediaStorage === 'r2' ? r2StagingConfig(env, r2) : null
   if (deployEnv !== 'production') {
     if (PRODUCTION_HOSTS.includes(appOriginUrl.hostname)) throw new ConfigError('APP_ORIGIN must not be a production host outside production.')
     if (r2 && (PRODUCTION_BUCKETS.includes(r2.bucketName) || PRODUCTION_HOSTS.includes(new URL(r2.publicBaseUrl).hostname))) {
       throw new ConfigError('R2_BUCKET_NAME and R2_PUBLIC_BASE_URL must not be production resources outside production.')
     }
+    if (r2Staging && PRODUCTION_BUCKETS.includes(r2Staging.bucketName)) throw new ConfigError('R2_STAGING_BUCKET_NAME must not be a production resource outside production.')
   }
   // Reverse proxies in front of Node (Cloudflare, the host's load balancer) as a hop count, never "true",
   // so a client cannot choose its own rate-limit IP through X-Forwarded-For.
@@ -229,8 +249,10 @@ export function loadConfig(env = process.env) {
     trustProxy: parseInteger(env.TRUST_PROXY?.trim(), 'TRUST_PROXY', 0, { min: 0, max: 5 }),
     mediaStorage,
     mediaDir: path.resolve(mediaDir || 'server/uploads'),
+    mediaStagingDir: path.resolve(env.MEDIA_STAGING_DIR?.trim() || path.join(path.dirname(path.resolve(mediaDir || 'server/uploads')), 'staged-media')),
     mediaBaseUrl: mediaBaseUrl(env.MEDIA_BASE_URL),
     r2,
+    r2Staging,
     email: emailConfig(env, nodeEnv, deployEnv),
     // The restore fence (security sweep WP7): configuration, not database state, so a restored snapshot cannot lift it.
     maintenance: oneOf(env, 'MAINTENANCE_MODE', ['off', 'on'], 'off', { nodeEnv }) === 'on',

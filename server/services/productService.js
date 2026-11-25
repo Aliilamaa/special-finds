@@ -117,7 +117,7 @@ function productDto(row, parts, baseUrl) {
     }
   })
   return {
-    id: String(row.id), status: row.status, name: row.name ?? '', slug: row.slug,
+    id: String(row.id), revision: row.revision, status: row.status, name: row.name ?? '', slug: row.slug,
     description: row.description ?? '', productSku: row.sku ?? '',
     category: row.category_id == null ? null : { id: String(row.category_id), name: row.category_name, slug: row.category_slug },
     brand: row.brand_id == null ? null : { id: String(row.brand_id), name: row.brand_name, slug: row.brand_slug },
@@ -127,7 +127,7 @@ function productDto(row, parts, baseUrl) {
   }
 }
 
-async function detail(db, id, baseUrl) {
+async function detailSnapshot(db, id, baseUrl) {
   const parallel = typeof db.connect === 'function'
   const load = [
     () => findProduct(db, id),
@@ -139,6 +139,14 @@ async function detail(db, id, baseUrl) {
   const [row, parts] = results
   if (!row) throw notFound()
   return productDto(row, parts, baseUrl)
+}
+
+async function detail(db, id, baseUrl) {
+  if (typeof db.connect !== 'function') return detailSnapshot(db, id, baseUrl)
+  return withTransaction(db, async (client) => {
+    await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    return detailSnapshot(client, id, baseUrl)
+  })
 }
 
 async function normalizeKd(db, productId, enabled, requested) {
@@ -386,12 +394,12 @@ function structuralErrors(product, { activation = false } = {}) {
 }
 
 export function createProductService({ db, baseUrl, adminId, storage, logger = console }) {
-  async function saveProduct(id, values, currentAdminId, creationKey = null) {
+  async function saveProduct(id, values, currentAdminId, creationKey = null, { client: transactionClient, expectedRevision } = {}) {
     try {
       // A configurable Product has no Product SKU: it is dropped, so it never blocks a Variant SKU.
       if (configurable(values.options)) values = { ...values, productSku: null }
       const payloadHash = creationKey && creationHash(values)
-      await withTransaction(db, async (client) => {
+      const persist = async (client) => {
         const references = {}
         const existing = (await client.query(
           `SELECT EXISTS(SELECT id FROM brands WHERE id=$1 FOR KEY SHARE) AS brand,
@@ -413,11 +421,14 @@ export function createProductService({ db, baseUrl, adminId, storage, logger = c
               throw conflict('product_creation_conflict', 'This product creation key was already used with different details. Reload the Product Editor to recover the original product.')
             }
             id = String(existing.id)
-            return
+            return detailSnapshot(client, id, baseUrl)
           }
           id = String(inserted.rows[0].id)
         }
         const row = await findProduct(client, id, { lock: true }); if (!row) throw notFound()
+        if (expectedRevision != null && row.revision !== expectedRevision) {
+          throw conflict('product_changed', 'This Product changed after you opened it. Review the latest version before saving your draft.')
+        }
         // A SKU owned by another Product or Variant, or repeated in this payload, is named on its own field.
         const skus = [values.productSku, ...values.variants.map(({ sku }) => sku)].filter(Boolean).map((sku) => sku.toLowerCase())
         if (skus.length) {
@@ -442,9 +453,10 @@ export function createProductService({ db, baseUrl, adminId, storage, logger = c
         if (row.status === 'active') {
           if (Object.keys(fields).length) throw invalid(fields)
         }
-      })
+        return detailSnapshot(client, id, baseUrl)
+      }
+      return transactionClient ? await persist(transactionClient) : await withTransaction(db, persist)
     } catch (error) { throw translate(error, values) }
-    return detail(db, id, baseUrl)
   }
 
   return Object.freeze({
@@ -467,12 +479,25 @@ export function createProductService({ db, baseUrl, adminId, storage, logger = c
     },
     create: (values, currentAdminId, creationKey) => saveProduct(null, values, currentAdminId, creationKey),
     update: saveProduct,
+    createInTransaction: (client, values, currentAdminId, creationKey) => saveProduct(null, values, currentAdminId, creationKey, { client }),
+    updateInTransaction: (client, id, values, currentAdminId, expectedRevision) => saveProduct(id, values, currentAdminId, null, { client, expectedRevision }),
     async setStatus(id, status) {
       try {
         await withTransaction(db, async (client) => {
           const row = await findProduct(client, id, { lock: true }); if (!row) throw notFound()
           if (row.status === status) throw conflict('product_status_unchanged', `Product is already ${status}.`)
           if (status === 'active') {
+            const pendingMedia = (await client.query(
+              `SELECT EXISTS (
+                 SELECT 1 FROM product_media association
+                 JOIN product_save_stage_media stage ON stage.media_file_id=association.media_file_id
+                 JOIN product_save_storage_attempts attempt USING(operation_key,client_image_key)
+                WHERE association.product_id=$1 AND association.archived_at IS NULL
+                  AND attempt.purpose='public_promotion' AND attempt.state='writing'
+              ) AS pending`,
+              [id],
+            )).rows[0].pending
+            if (pendingMedia) throw new HttpError(409, 'product_not_ready', 'Product images are still being published.', { fields: { media: 'Wait for all selected images to finish publishing before activation.' } })
             const product = productDto(row, await findProductParts(client, id), baseUrl)
             const fields = structuralErrors(product, { activation: true })
             if (Object.keys(fields).length) throw new HttpError(409, 'product_not_ready', 'Product is not ready to activate.', { fields })
@@ -493,6 +518,18 @@ export function createProductService({ db, baseUrl, adminId, storage, logger = c
           if ((await client.query('SELECT EXISTS (SELECT 1 FROM order_items WHERE product_id = $1) AS ordered', [id])).rows[0].ordered) {
             throw conflict('product_ordered', 'This product appears in orders, so it can’t be deleted. Archive it instead.')
           }
+        const saveOperations = (await client.query(
+          "SELECT operation_key FROM product_save_operations WHERE result_product_id=$1 AND state='completed' FOR UPDATE",
+          [id],
+        )).rows.map(({ operation_key }) => operation_key)
+        if (saveOperations.length) {
+          const pendingCleanup = await client.query(
+            'SELECT 1 FROM product_save_storage_attempts WHERE operation_key=ANY($1::uuid[]) LIMIT 1',
+            [saveOperations],
+          )
+          if (pendingCleanup.rowCount) throw conflict('product_staged_cleanup_pending', 'Private image cleanup is still pending for this Product. Retry deletion after cleanup completes.')
+          await client.query('DELETE FROM product_save_stage_media WHERE operation_key=ANY($1::uuid[])', [saveOperations])
+        }
           // Order lines keep their snapshot; the FKs null their live links (016).
           const candidates = (await client.query(
             `SELECT media.id, media.storage_key

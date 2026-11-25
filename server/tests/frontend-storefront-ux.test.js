@@ -185,7 +185,7 @@ test('option selection: disabled until purchasable, screen-reader hint only, no 
   assert.match(files.options, /', sold out' : ', unavailable with your other choices'/)
   assert.match(files.options, /<legend className="option-group__legend">/)
   assert.match(files.pdp, /<Price price=\{purchase\.variant\.price\} \/>/)
-  assert.match(files.pdp, /selectedOptionImageIndex\(product, purchase\.selection\)/)
+  assert.match(files.pdp, /show=\{purchase\.variant \? variantImageIndex\(product, purchase\.variant\) : 0\}/)
 })
 
 test('quantity and cart steppers cap at the latest known available quantity and mark their limits', () => {

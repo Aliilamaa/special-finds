@@ -10,7 +10,7 @@ export const CONTENT_SECTIONS = Object.freeze([
   'terms_and_conditions',
 ])
 
-const BAR_LIMITS = Object.freeze({ announcement_bar: 80 })
+const BAR_LIMITS = Object.freeze({ announcement_bar: 1000 })
 const STORE_FIELDS = Object.freeze([
   'supportEmail',
   'businessPhone',

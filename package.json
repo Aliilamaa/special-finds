@@ -58,6 +58,8 @@
     "test:frontend-storefront-ux": "node --test server/tests/frontend-storefront-ux.test.js",
     "test:frontend-storefront-security": "node --test server/tests/frontend-storefront-security.test.js",
     "test:frontend-inventory": "node --test server/tests/frontend-inventory.test.js",
+    "qa:auth": "node scripts/qa/authenticate.mjs",
+    "qa:browser": "node scripts/qa/product-editor.mjs",
     "test:frontend-orders": "node --test server/tests/frontend-orders.test.js server/tests/frontend-realtime.test.js",
     "test:cloudflare": "node --test server/tests/cloudflare-deployment.test.js"
   },
@@ -79,6 +81,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "jose": "6.2.12",
     "oxlint": "^1.81.0",
+    "playwright": "^1.65.1",
     "vite": "^8.3.4",
     "wrangler": "^4.149.0"
   }

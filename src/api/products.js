@@ -140,6 +140,16 @@ export const getAdminProduct = (id) => apiRequest(`/admin/products/${id}`).then(
 export const getAdminProductByCreationKey = (key) => apiRequest(`/admin/products/creation/${key}`).then(({ product }) => product)
 export const createAdminProduct = (product, creationKey) => apiRequest('/admin/products', { method: 'POST', headers: { 'Idempotency-Key': creationKey }, body: product }).then(({ product: saved }) => { invalidatePublicProducts(); return saved })
 export const saveAdminProduct = (id, product) => apiRequest(`/admin/products/${id}`, { method: 'PUT', body: product }).then(({ product: saved }) => { invalidatePublicProducts(); return saved })
+export const openProductSaveOperation = (key, details) => apiRequest(`/admin/product-save-operations/${key}`, { method: 'PUT', body: details })
+export const getProductSaveOperation = (key) => apiRequest(`/admin/product-save-operations/${key}`).then((result) => {
+  if (result.operation?.state === 'completed') invalidatePublicProducts()
+  return result
+})
+export const uploadProductSaveImage = (operationKey, image) => apiRequest(`/admin/product-save-operations/${operationKey}/media/${image.clientImageKey}`, {
+  method: 'PUT', headers: { 'Content-Type': image.file.type, 'X-File-Name': image.file.name }, rawBody: image.file,
+})
+export const commitProductSaveOperation = (key, product) => apiRequest(`/admin/product-save-operations/${key}/commit`, { method: 'POST', body: { product } }).then(({ product: saved }) => { invalidatePublicProducts(); return saved })
+export const rebaseProductSaveOperation = (key, expectedRevision) => apiRequest(`/admin/product-save-operations/${key}/rebase`, { method: 'PATCH', body: { expectedRevision } })
 export const setAdminProductStatus = (id, status) => apiRequest(`/admin/products/${id}/status`, { method: 'PATCH', body: { status } }).then(({ product }) => { invalidatePublicProducts(); return product })
 export const deleteAdminProduct = (id) => apiRequest(`/admin/products/${id}`, { method: 'DELETE' }).then(() => { invalidatePublicProducts() })
 
@@ -166,7 +176,7 @@ export function productForEditor(product) {
     imageId: item.media?.key, lowStockThreshold: item.threshold,
   })
   return {
-    id: product.id, slug: product.slug, status: product.status, name: product.name,
+    id: product.id, slug: product.slug, revision: product.revision, status: product.status, name: product.name,
     sku: product.productSku, description: product.description,
     brand: product.brand?.name ?? '', brandSlug: product.brand?.slug ?? '', brandId: product.brand?.id ?? null,
     category: product.category?.slug ?? '', categoryId: product.category?.id ?? null,
@@ -203,7 +213,7 @@ export function productPayload(product, catalog, acknowledgeStockBelowReserved =
     basePriceCents: product.basePriceCents, salePriceCents: product.baseSaleCents,
     isBestSeller: product.isBestSeller, isKdRecommendation: product.isKdRecommendation,
     kdRecommendationOrder: product.isKdRecommendation ? product.kdRecommendationOrder : null,
-    media: media.map(({ item, index, isActive }) => ({ id: item.associationId ?? null, key: item.id, mediaId: item.mediaFileId ?? item.id, position: index + 1, isActive, description: item.alt || null })),
+    media: media.map(({ item, index, isActive }) => ({ id: item.associationId ?? null, key: item.id, mediaId: item.stagedImageKey ? null : item.mediaFileId ?? item.id, ...(item.stagedImageKey && { stagedImageKey: item.stagedImageKey }), position: index + 1, isActive, description: item.alt || null })),
     options: product.optionSetup.map((option, index) => ({ id: option.databaseId ?? null, key: option.id, name: option.name, position: index + 1, isActive: option.active, values: option.values.map((value, valueIndex) => ({ id: value.databaseId ?? null, key: value.key ?? `${option.id}:${value.label}`, label: value.label, position: valueIndex + 1, isActive: value.active, priceAdjustmentCents: value.adjustmentCents, mediaKey: activeMediaKeys.has(value.imageId) ? value.imageId : null })) })),
     variants: [...product.variants.map((item) => variantPayload(item, true)), ...(product.archivedVariants ?? []).map((item) => variantPayload(item, false))],
     acknowledgeStockBelowReserved,

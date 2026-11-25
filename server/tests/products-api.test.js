@@ -15,9 +15,10 @@ import { createSessionToken, hashSessionToken } from '../security/session.js'
 import { createLocalMediaStorage } from '../storage/localMediaStorage.js'
 import { resetTestDatabase } from './database.js'
 
-const silent = { error() {} }
+const silent = { info() {}, error() {} }
 const SKU_TAKEN = 'This SKU is already in use. Enter a unique SKU.'
-let references, adminId, baseUrl, config, cookie, mediaDir, pool, server, storage
+let references, adminId, baseUrl, config, cookie, mediaDir, pool, server, storage, stagingStorage, productSaveService, failStagingDelete, failPublicWriteAt, failPublicWriteAfterAt, publicWriteCalls
+let pauseStagingWrite = false, stagingWriteStartedResolve, resumeStagingWrite
 
 const simple = (changes = {}) => ({
   name: null, description: null, productSku: null, categoryId: references.categoryId, brandId: references.brandId,
@@ -35,6 +36,14 @@ async function request(method, route, { body, authenticated = true, origin = con
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   if (method === 'POST' && route === '/api/v1/admin/products' && creationKey !== null) headers['Idempotency-Key'] = creationKey ?? randomUUID()
   return fetch(`${baseUrl}${route}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+}
+
+async function stagedUpload(operationKey, imageKey, bytes, session = cookie) {
+  return fetch(`${baseUrl}/api/v1/admin/product-save-operations/${operationKey}/media/${imageKey}`, {
+    method: 'PUT',
+    headers: { Cookie: session, Origin: config.appOrigin, 'Content-Type': 'image/png', 'X-File-Name': 'staged.png' },
+    body: bytes,
+  })
 }
 
 async function createDraft() {
@@ -72,14 +81,41 @@ async function addOrderItem(product, variant, { status = 'pending_confirmation',
 before(async () => {
   mediaDir = await mkdtemp(path.join(os.tmpdir(), 'special-finds-products-test-'))
   config = { ...loadConfig(process.env), mediaDir, mediaBaseUrl: '/media' }
-  pool = createPool(config, silent); await assertTestDatabase(pool); storage = createLocalMediaStorage(mediaDir)
-  const app = createApp({ db: pool, config, logger: silent, mediaStorage: storage })
+  pool = createPool(config, silent); await assertTestDatabase(pool)
+  const publicFiles = createLocalMediaStorage(mediaDir)
+  storage = Object.freeze({ ...publicFiles, async write(...args) {
+    publicWriteCalls += 1
+    if (publicWriteCalls === failPublicWriteAt) throw Object.assign(new Error('simulated public publication failure'), { code: 'SIMULATED_PUBLIC_WRITE' })
+    const result = await publicFiles.write(...args)
+    if (publicWriteCalls === failPublicWriteAfterAt) throw Object.assign(new Error('simulated lost public write confirmation'), { code: 'SIMULATED_PUBLIC_WRITE_CONFIRMATION_LOST' })
+    return result
+  } })
+  const privateFiles = createLocalMediaStorage(path.join(mediaDir, 'private-staging'))
+  stagingStorage = Object.freeze({ ...privateFiles,
+    async write(key, bytes, options) {
+      if (pauseStagingWrite) {
+        pauseStagingWrite = false
+        stagingWriteStartedResolve?.()
+        await new Promise((resolve) => { resumeStagingWrite = resolve })
+      }
+      return privateFiles.write(key, bytes, options)
+    },
+    async delete(key) {
+      if (failStagingDelete) throw Object.assign(new Error('simulated private storage deletion failure'), { code: 'SIMULATED' })
+      return privateFiles.delete(key)
+    },
+  })
+  const app = createApp({ db: pool, config, logger: silent, mediaStorage: storage, stagingStorage })
+  productSaveService = app.locals.productSaveService
   server = await new Promise((resolve, reject) => { const listening = app.listen(0, '127.0.0.1', () => resolve(listening)); listening.once('error', reject) })
   baseUrl = `http://127.0.0.1:${server.address().port}`
 })
 
 beforeEach(async () => {
   await resetTestDatabase(pool); references = await productReferences(pool); await rm(mediaDir, { recursive: true, force: true }); await mkdir(mediaDir, { recursive: true })
+  failStagingDelete = false
+  failPublicWriteAt = null; failPublicWriteAfterAt = null; publicWriteCalls = 0
+  pauseStagingWrite = false; stagingWriteStartedResolve = undefined; resumeStagingWrite = undefined
   adminId = (await pool.query("INSERT INTO admins (username,email,name,password_hash) VALUES ('product_admin','products@example.com','Product Admin','unused') RETURNING id")).rows[0].id
   const token = createSessionToken(); await pool.query("INSERT INTO admin_sessions (admin_id,token_hash,last_seen_at,expires_at) VALUES ($1,$2,now(),now()+interval '1 day')", [adminId, hashSessionToken(token)]); cookie = `sf_admin=${token}`
 })
@@ -208,6 +244,302 @@ test('activation failure preserves the created draft and the creation retry retu
   assert.equal((await retry.json()).product.id, product.id)
   assert.equal((await request('GET', `/api/v1/admin/products/${product.id}`).then((response) => response.json())).product.status, 'draft')
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM products')).rows[0].n, 1)
+})
+
+test('staged Product save uploads privately, resolves Variant media, and recovers lost responses idempotently', async () => {
+  const operationKey = randomUUID(); const imageKey = randomUUID()
+  const opened = await request('PUT', `/api/v1/admin/product-save-operations/${operationKey}`, { body: {} })
+  assert.equal(opened.status, 200)
+  assert.equal((await opened.json()).operation.state, 'open')
+
+  const bytes = await sharp({ create: { width: 4, height: 3, channels: 3, background: '#c97f73' } }).png().toBuffer()
+  const uploaded = await stagedUpload(operationKey, imageKey, bytes)
+  assert.equal(uploaded.status, 200)
+  assert.equal((await uploaded.json()).image.state, 'staged')
+  const duplicate = await stagedUpload(operationKey, imageKey, bytes)
+  assert.equal(duplicate.status, 200)
+  assert.equal((await pool.query("SELECT count(*)::int AS count FROM product_save_storage_attempts WHERE operation_key=$1 AND purpose='quarantine_upload'", [operationKey])).rows[0].count, 1)
+  const differentBytes = await sharp({ create: { width: 4, height: 3, channels: 3, background: '#287cc0' } }).png().toBuffer()
+  assert.equal((await stagedUpload(operationKey, imageKey, differentBytes)).status, 409)
+
+  const stage = (await pool.query('SELECT quarantine_storage_key FROM product_save_stage_media WHERE operation_key=$1 AND client_image_key=$2', [operationKey, imageKey])).rows[0]
+  const privatePath = await fetch(`${baseUrl}/media/${stage.quarantine_storage_key}`)
+  assert.equal(privatePath.status, 404, 'quarantine bytes are not exposed through public media routes')
+  const recovered = await request('PUT', `/api/v1/admin/product-save-operations/${operationKey}`, { body: {} })
+  assert.equal((await recovered.json()).operation.images[0].key, imageKey, 'reopening the same operation recovers its staged image')
+
+  const product = simple({
+    name: 'Staged test product', productSku: null, basePriceCents: 2500,
+    media: [{ id: null, key: imageKey, mediaId: null, stagedImageKey: imageKey, position: 1, isActive: true, description: null }],
+    options: [{ id: null, key: 'color', name: 'Color', position: 1, isActive: true, values: [{ id: null, key: 'rose', label: 'Rose', position: 1, isActive: true, priceAdjustmentCents: 0, mediaKey: null }] }],
+    variants: [{ id: null, key: 'rose', valueKeys: ['rose'], sku: 'STAGED-ROSE', priceOverrideCents: null, salePriceOverrideCents: null, onHand: 2, threshold: null, mediaKey: imageKey, isActive: true }],
+  })
+  const invalidCommit = await request('POST', `/api/v1/admin/product-save-operations/${operationKey}/commit`, { body: { product: { ...product, brandId: '987654321' } } })
+  assert.equal(invalidCommit.status, 422)
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM products')).rows[0].count, 0, 'a failed initial save does not create a partial Product')
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM media_files')).rows[0].count, 0, 'a failed aggregate transaction does not publish a media association')
+  const failedPromotion = (await pool.query("SELECT storage_key FROM product_save_storage_attempts WHERE operation_key=$1 AND purpose='public_promotion' AND state='writing'", [operationKey])).rows[0]
+  assert.ok(failedPromotion, 'the publication attempt remains tracked without a public write')
+  assert.equal((await fetch(`${baseUrl}/media/${failedPromotion.storage_key}`)).status, 404, 'a failed product transaction must not expose its staged image in public storage')
+  await pool.query("UPDATE product_save_stage_media SET upload_lease_until=now()-interval '1 second' WHERE operation_key=$1 AND client_image_key=$2", [operationKey, imageKey])
+  const concurrent = await Promise.all([0, 1].map(() => request('POST', `/api/v1/admin/product-save-operations/${operationKey}/commit`, { body: { product } })))
+  const results = await Promise.all(concurrent.map(async (response) => ({ status: response.status, body: await response.json() })))
+  assert.ok(results.some(({ status }) => status === 200), JSON.stringify(results))
+  assert.ok(results.every(({ status, body }) => status === 200 || (status === 409 && body.error.code === 'save_in_progress')))
+  const saved = results.find(({ status }) => status === 200).body.product
+  assert.equal(saved.status, 'draft', 'staged save does not bypass product activation requirements')
+  assert.equal(saved.media.length, 1)
+  assert.equal(saved.variants.find(({ isActive }) => isActive).media.id, saved.media[0].id)
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM product_media WHERE product_id=$1', [saved.id])).rows[0].count, 1)
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM media_files')).rows[0].count, 1)
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM product_save_operations WHERE operation_key=$1 AND state=\'completed\' AND result_product_id=$2', [operationKey, saved.id])).rows[0].count, 1)
+
+  const repeated = await request('POST', `/api/v1/admin/product-save-operations/${operationKey}/commit`, { body: { product } })
+  assert.equal(repeated.status, 200)
+  assert.equal((await repeated.json()).product.id, saved.id)
+  const reopened = await request('GET', `/api/v1/admin/product-save-operations/${operationKey}`)
+  assert.equal(reopened.status, 200)
+  const reopenedProduct = (await reopened.json()).product
+  assert.equal(reopenedProduct.id, saved.id)
+  assert.equal(reopenedProduct.variants.find(({ isActive }) => isActive).media.id, saved.media[0].id)
+  assert.equal((await fetch(`${baseUrl}${saved.media[0].src}`)).status, 200, 'quarantine cleanup does not remove associated public media')
+  await pool.query(
+    `UPDATE product_save_storage_attempts SET lease_until=now()-interval '16 minutes'
+      WHERE operation_key=$1 AND purpose='public_promotion' AND NOT EXISTS (SELECT 1 FROM media_files WHERE storage_key=product_save_storage_attempts.storage_key)`,
+    [operationKey],
+  )
+  await productSaveService.cleanup()
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM product_save_storage_attempts WHERE operation_key=$1', [operationKey])).rows[0].count, 0)
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM product_save_stage_media WHERE operation_key=$1', [operationKey])).rows[0].count, 0)
+  const deleted = await request('DELETE', `/api/v1/admin/products/${saved.id}`)
+  assert.equal(deleted.status, 204)
+  const tombstone = (await pool.query('SELECT result_product_id,result_deleted_at,expires_at FROM product_save_operations WHERE operation_key=$1', [operationKey])).rows[0]
+  assert.equal(tombstone.result_product_id, null)
+  assert.ok(tombstone.result_deleted_at)
+})
+
+test('failed public publication keeps an active Product hidden and resumes idempotently on retry', async () => {
+  const operationKey = randomUUID(); const imageKey = randomUUID()
+  await request('PUT', `/api/v1/admin/product-save-operations/${operationKey}`, { body: {} })
+  const bytes = await sharp({ create: { width: 4, height: 3, channels: 3, background: '#547993' } }).png().toBuffer()
+  assert.equal((await stagedUpload(operationKey, imageKey, bytes)).status, 200)
+  const product = simple({
+    name: 'Pending media publication', productSku: 'PENDING-PUB', basePriceCents: 2500,
+    media: [{ id: null, key: imageKey, mediaId: null, stagedImageKey: imageKey, position: 1, isActive: true, description: null }],
+    variants: [{ id: null, key: 'default', valueKeys: [], sku: null, priceOverrideCents: null, salePriceOverrideCents: null, onHand: 2, threshold: null, mediaKey: imageKey, isActive: true }],
+  })
+  failPublicWriteAt = publicWriteCalls + 1
+  const failed = await request('POST', `/api/v1/admin/product-save-operations/${operationKey}/commit`, { body: { product } })
+  assert.equal(failed.status, 500, 'a failed object write is reported for retry after the DB commit')
+  const operation = (await pool.query('SELECT state,result_product_id FROM product_save_operations WHERE operation_key=$1', [operationKey])).rows[0]
+  assert.equal(operation.state, 'completed')
+  const savedId = String(operation.result_product_id)
+  const media = (await pool.query('SELECT storage_key FROM media_files')).rows[0]
+  assert.equal((await fetch(`${baseUrl}/media/${media.storage_key}`)).status, 404, 'no public object exists after the failed write')
+  const pendingAttempt = (await pool.query("SELECT count(*)::int AS count FROM product_save_storage_attempts WHERE operation_key=$1 AND purpose='public_promotion' AND state='writing'", [operationKey])).rows[0].count
+  assert.equal(pendingAttempt, 1)
+  const activation = await request('PATCH', `/api/v1/admin/products/${savedId}/status`, { body: { status: 'active' } })
+  assert.equal(activation.status, 409)
+  assert.equal((await activation.json()).error.fields.media, 'Wait for all selected images to finish publishing before activation.')
+  assert.equal((await request('DELETE', `/api/v1/admin/products/${savedId}`)).status, 409, 'deletion cannot orphan a pending publication')
+  await pool.query("UPDATE products SET status='active' WHERE id=$1", [savedId])
+  assert.equal((await request('GET', '/api/v1/storefront/products/pending-media-publication')).status, 404, 'public detail never advertises a pending image')
+
+  const retried = await request('POST', `/api/v1/admin/product-save-operations/${operationKey}/commit`, { body: { product } })
+  assert.equal(retried.status, 200)
+  const published = (await retried.json()).product
+  assert.equal(published.id, savedId)
+  assert.equal((await fetch(`${baseUrl}${published.media[0].src}`)).status, 200)
+  const publicDetail = await request('GET', '/api/v1/storefront/products/pending-media-publication')
+  assert.equal(publicDetail.status, 200)
+  assert.equal((await publicDetail.json()).product.media.length, 1)
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM products WHERE id=$1', [savedId])).rows[0].count, 1, 'retry must not duplicate the Product')
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM product_media WHERE product_id=$1', [savedId])).rows[0].count, 1)
+  assert.equal((await pool.query("SELECT count(*)::int AS count FROM product_save_storage_attempts WHERE operation_key=$1 AND purpose='public_promotion'", [operationKey])).rows[0].count, 0)
+  const writeCalls = publicWriteCalls
+  assert.equal((await request('POST', `/api/v1/admin/product-save-operations/${operationKey}/commit`, { body: { product } })).status, 200)
+  assert.equal(publicWriteCalls, writeCalls, 'a completed retry does not create another public object')
+})
+
+test('partial image publication during an active Product edit preserves working media and retries only the pending image', async () => {
+  const existing = await createDraft()
+  const prior = await upload()
+  const base = simple({
+    name: 'Published media edit', productSku: 'PUBLISHED-EDIT', basePriceCents: 2500,
+    media: [{ id: null, key: 'm1', mediaId: prior.id, position: 1, isActive: true, description: null }],
+    variants: [{ ...simple().variants[0], id: existing.variants[0].id, onHand: 2 }],
+  })
+  const firstSave = await save(existing.id, base)
+  assert.equal(firstSave.status, 200)
+  const activated = await request('PATCH', `/api/v1/admin/products/${existing.id}/status`, { body: { status: 'active' } })
+  assert.equal(activated.status, 200)
+  const latest = (await request('GET', `/api/v1/admin/products/${existing.id}`).then((response) => response.json())).product
+  const originalDetail = await request('GET', `/api/v1/storefront/products/${latest.slug}`)
+  const originalBody = await originalDetail.json()
+  assert.equal(originalDetail.status, 200, JSON.stringify(originalBody))
+  assert.equal(originalBody.product.media.length, 1, JSON.stringify({ slug: latest.slug, body: originalBody, adminMedia: latest.media }))
+  const originalUrl = originalBody.product.media[0].url
+  assert.ok(originalUrl)
+  assert.equal((await fetch(`${baseUrl}${originalUrl}`)).status, 200)
+
+  const operationKey = randomUUID(); const firstKey = randomUUID(); const secondKey = randomUUID()
+  assert.equal((await request('PUT', `/api/v1/admin/product-save-operations/${operationKey}`, { body: { productId: existing.id, expectedRevision: latest.revision } })).status, 200)
+  const bytes = await sharp({ create: { width: 4, height: 3, channels: 3, background: '#345c82' } }).png().toBuffer()
+  assert.equal((await stagedUpload(operationKey, firstKey, bytes)).status, 200)
+  assert.equal((await stagedUpload(operationKey, secondKey, bytes)).status, 200)
+  const replacement = simple({
+    name: base.name, productSku: base.productSku, basePriceCents: base.basePriceCents,
+    media: [firstKey, secondKey].map((key, index) => ({ id: null, key, mediaId: null, stagedImageKey: key, position: index + 1, isActive: true, description: null })),
+    variants: [{ ...simple().variants[0], id: latest.variants[0].id, onHand: latest.variants[0].onHand, mediaKey: secondKey }],
+  })
+  failPublicWriteAt = publicWriteCalls + 2
+  const interrupted = await request('POST', `/api/v1/admin/product-save-operations/${operationKey}/commit`, { body: { product: replacement } })
+  assert.equal(interrupted.status, 500)
+  assert.equal((await pool.query('SELECT status FROM products WHERE id=$1', [existing.id])).rows[0].status, 'active')
+  const partial = await request('GET', `/api/v1/storefront/products/${latest.slug}`)
+  assert.equal(partial.status, 200)
+  const partialMedia = (await partial.json()).product.media
+  assert.ok(partialMedia.some((image) => image.url === originalUrl), 'the prior public image remains available during recovery')
+  assert.equal(partialMedia.length, 2, 'the first published replacement and prior image remain visible; the pending URL is withheld')
+  for (const image of partialMedia) assert.equal((await fetch(`${baseUrl}${image.url}`)).status, 200)
+  const pendingStorageKey = (await pool.query("SELECT storage_key FROM product_save_storage_attempts WHERE operation_key=$1 AND purpose='public_promotion' AND state='writing'", [operationKey])).rows[0].storage_key
+  assert.equal((await fetch(`${baseUrl}/media/${pendingStorageKey}`)).status, 404)
+
+  const retried = await request('POST', `/api/v1/admin/product-save-operations/${operationKey}/commit`, { body: { product: replacement } })
+  assert.equal(retried.status, 200)
+  assert.equal((await pool.query('SELECT status FROM products WHERE id=$1', [existing.id])).rows[0].status, 'active')
+  const afterRetry = (await request('GET', `/api/v1/storefront/products/${latest.slug}`).then((response) => response.json())).product
+  assert.equal(afterRetry.media.length, 2)
+  assert.ok(afterRetry.media.every((image) => image.url !== originalUrl), 'the replaced image leaves the public gallery after both replacements publish')
+  for (const image of afterRetry.media) assert.equal((await fetch(`${baseUrl}${image.url}`)).status, 200)
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM products WHERE id=$1', [existing.id])).rows[0].count, 1)
+  assert.equal((await pool.query("SELECT count(*)::int AS count FROM product_save_storage_attempts WHERE operation_key=$1 AND purpose='public_promotion'", [operationKey])).rows[0].count, 0)
+})
+
+test('publication confirmation lost after the object is written is verified idempotently without a duplicate', async () => {
+  const operationKey = randomUUID(); const imageKey = randomUUID()
+  await request('PUT', `/api/v1/admin/product-save-operations/${operationKey}`, { body: {} })
+  const bytes = await sharp({ create: { width: 4, height: 3, channels: 3, background: '#88724e' } }).png().toBuffer()
+  assert.equal((await stagedUpload(operationKey, imageKey, bytes)).status, 200)
+  const product = simple({
+    name: 'Lost publication confirmation', productSku: 'LOST-CONFIRM', basePriceCents: 2500,
+    media: [{ id: null, key: imageKey, mediaId: null, stagedImageKey: imageKey, position: 1, isActive: true, description: null }],
+  })
+  failPublicWriteAfterAt = publicWriteCalls + 1
+  const committed = await request('POST', `/api/v1/admin/product-save-operations/${operationKey}/commit`, { body: { product } })
+  assert.equal(committed.status, 200, 'the exact object is read back and verified after the write confirmation is lost')
+  const saved = (await committed.json()).product
+  assert.equal((await fetch(`${baseUrl}${saved.media[0].src}`)).status, 200)
+  assert.equal((await pool.query("SELECT count(*)::int AS count FROM product_save_storage_attempts WHERE operation_key=$1 AND purpose='public_promotion'", [operationKey])).rows[0].count, 0)
+  const writes = publicWriteCalls
+  assert.equal((await request('POST', `/api/v1/admin/product-save-operations/${operationKey}/commit`, { body: { product } })).status, 200)
+  assert.equal(publicWriteCalls, writes, 'replaying the completed commit does not write a duplicate object')
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM product_media WHERE product_id=$1', [saved.id])).rows[0].count, 1)
+})
+
+test('scheduled cleanup retries an interrupted committed publication before deleting quarantine data', async () => {
+  const operationKey = randomUUID(); const imageKey = randomUUID()
+  await request('PUT', `/api/v1/admin/product-save-operations/${operationKey}`, { body: {} })
+  const bytes = await sharp({ create: { width: 4, height: 3, channels: 3, background: '#a8784a' } }).png().toBuffer()
+  await stagedUpload(operationKey, imageKey, bytes)
+  const product = simple({
+    name: 'Cleanup publication retry', productSku: 'CLEAN-PUB', basePriceCents: 2500,
+    media: [{ id: null, key: imageKey, mediaId: null, stagedImageKey: imageKey, position: 1, isActive: true, description: null }],
+  })
+  failPublicWriteAt = publicWriteCalls + 1
+  assert.equal((await request('POST', `/api/v1/admin/product-save-operations/${operationKey}/commit`, { body: { product } })).status, 500)
+  const stored = (await pool.query('SELECT media.storage_key FROM media_files media JOIN product_media association ON association.media_file_id=media.id JOIN product_save_stage_media stage ON stage.media_file_id=media.id WHERE stage.operation_key=$1', [operationKey])).rows[0]
+  await pool.query("UPDATE product_save_storage_attempts SET lease_until=now()-interval '16 minutes' WHERE operation_key=$1 AND purpose='public_promotion'", [operationKey])
+  const summary = await productSaveService.cleanup()
+  assert.equal(summary.promotionsCompleted, 1)
+  assert.equal((await fetch(`${baseUrl}/media/${stored.storage_key}`)).status, 200)
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM product_save_storage_attempts WHERE operation_key=$1', [operationKey])).rows[0].count, 0)
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM product_save_stage_media WHERE operation_key=$1', [operationKey])).rows[0].count, 0)
+})
+
+test('staged Product operations enforce ownership and clean discarded private uploads', async () => {
+  const forgedJob = await fetch(`${baseUrl}/api/v1/internal/maintenance/staged-media-cleanup`, {
+    method: 'POST', headers: { Origin: config.appOrigin, 'X-SF-Internal-Job': 'staged-media-cleanup-v1' },
+  })
+  assert.equal(forgedJob.status, 404, 'the cleanup endpoint is unavailable outside staging and production')
+  const operationKey = randomUUID(); const imageKey = randomUUID()
+  assert.equal((await request('PUT', `/api/v1/admin/product-save-operations/${operationKey}`, { body: {}, authenticated: false })).status, 401)
+  assert.equal((await request('PUT', `/api/v1/admin/product-save-operations/${operationKey}`, { body: {} })).status, 200)
+  const other = (await pool.query("INSERT INTO admins (username,email,name,password_hash) VALUES ('other_product_admin','other-products@example.com','Other Admin','unused') RETURNING id")).rows[0].id
+  const otherToken = createSessionToken()
+  await pool.query('INSERT INTO admin_sessions (admin_id,token_hash,last_seen_at,expires_at) VALUES ($1,$2,now(),now()+interval \'1 day\')', [other, hashSessionToken(otherToken)])
+  const otherCookie = `sf_admin=${otherToken}`
+  assert.equal((await request('GET', `/api/v1/admin/product-save-operations/${operationKey}`, { session: otherCookie })).status, 404)
+
+  const bytes = await sharp({ create: { width: 3, height: 3, channels: 3, background: '#986a42' } }).png().toBuffer()
+  assert.equal((await stagedUpload(operationKey, imageKey, bytes)).status, 200)
+  assert.equal((await request('DELETE', `/api/v1/admin/product-save-operations/${operationKey}/media/${imageKey}`, { session: otherCookie })).status, 404)
+  assert.equal((await request('DELETE', `/api/v1/admin/product-save-operations/${operationKey}/media/${imageKey}`)).status, 200)
+  const cleanup = await pool.query("UPDATE product_save_operations SET expires_at=now()-interval '1 second' WHERE operation_key=$1", [operationKey])
+  assert.equal(cleanup.rowCount, 1)
+  const summary = await pool.query('SELECT state FROM product_save_stage_media WHERE operation_key=$1 AND client_image_key=$2', [operationKey, imageKey])
+  assert.equal(summary.rows[0].state, 'cleanup_pending')
+  failStagingDelete = true
+  const failedCleanup = await productSaveService.cleanup()
+  assert.equal(failedCleanup.failures, 1)
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM product_save_storage_attempts WHERE operation_key=$1', [operationKey])).rows[0].count, 1, 'failed cleanup keeps its durable retry record')
+  failStagingDelete = false
+  await pool.query("UPDATE product_save_storage_attempts SET cleanup_lease_until=now()-interval '1 second' WHERE operation_key=$1", [operationKey])
+  const result = await productSaveService.cleanup()
+  assert.equal(result.objectsDeleted, 1)
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM product_save_storage_attempts WHERE operation_key=$1', [operationKey])).rows[0].count, 0)
+  assert.equal((await pool.query('SELECT count(*)::int AS count FROM product_save_stage_media WHERE operation_key=$1', [operationKey])).rows[0].count, 0)
+})
+
+test('cleanup fencing leaves a genuinely active staged upload alone', async () => {
+  const operationKey = randomUUID(); const imageKey = randomUUID()
+  assert.equal((await request('PUT', `/api/v1/admin/product-save-operations/${operationKey}`, { body: {} })).status, 200)
+  const bytes = await sharp({ create: { width: 3, height: 3, channels: 3, background: '#624987' } }).png().toBuffer()
+  let started
+  const startedWriting = new Promise((resolve) => { started = resolve })
+  stagingWriteStartedResolve = started
+  pauseStagingWrite = true
+  try {
+    const upload = stagedUpload(operationKey, imageKey, bytes)
+    await startedWriting
+    await pool.query("UPDATE product_save_storage_attempts SET lease_until=now()-interval '20 minutes' WHERE operation_key=$1", [operationKey])
+    const cleanup = await productSaveService.cleanup()
+    assert.equal(cleanup.claims, 0, 'an in-flight storage request is fenced from concurrent cleanup')
+    resumeStagingWrite?.()
+    const response = await upload
+    assert.equal(response.status, 200)
+    assert.equal((await pool.query('SELECT state FROM product_save_stage_media WHERE operation_key=$1 AND client_image_key=$2', [operationKey, imageKey])).rows[0].state, 'staged')
+  } finally {
+    resumeStagingWrite?.()
+    pauseStagingWrite = false
+    stagingWriteStartedResolve = undefined
+    resumeStagingWrite = undefined
+  }
+})
+
+test('staged edit saves reject stale product revisions and require explicit rebase', async () => {
+  const existing = await createDraft()
+  assert.ok(existing.revision)
+  const operationKey = randomUUID()
+  const opened = await request('PUT', `/api/v1/admin/product-save-operations/${operationKey}`, { body: { productId: existing.id, expectedRevision: existing.revision } })
+  assert.equal(opened.status, 200)
+  assert.equal((await opened.json()).operation.expectedRevision, existing.revision)
+
+  const current = await save(existing.id, simple({ name: 'Edited elsewhere' }))
+  assert.equal(current.status, 200)
+  const latest = (await current.json()).product
+  assert.notEqual(latest.revision, existing.revision, 'the exact updated_at revision changes on aggregate save')
+
+  const stale = await request('POST', `/api/v1/admin/product-save-operations/${operationKey}/commit`, { body: { product: simple({ name: 'Stale draft' }) } })
+  assert.equal(stale.status, 409)
+  assert.equal((await stale.json()).error.code, 'product_changed')
+  assert.equal((await pool.query('SELECT name FROM products WHERE id=$1', [existing.id])).rows[0].name, 'Edited elsewhere')
+
+  const rebased = await request('PATCH', `/api/v1/admin/product-save-operations/${operationKey}/rebase`, { body: { expectedRevision: latest.revision } })
+  assert.equal(rebased.status, 200)
+  const completed = await request('POST', `/api/v1/admin/product-save-operations/${operationKey}/commit`, { body: { product: simple({ name: 'Reviewed update' }) } })
+  assert.equal(completed.status, 200)
+  assert.equal((await completed.json()).product.name, 'Reviewed update')
 })
 
 test('create and full update require both valid association fields and reject malformed or nonexistent references atomically', async () => {

@@ -3,16 +3,20 @@ import { readFile } from 'node:fs/promises'
 import { afterEach, test } from 'node:test'
 import {
   createAdminProduct,
+  commitProductSaveOperation,
   deleteAdminProduct,
   getAdminProduct,
   getAdminProductByCreationKey,
   getAdminProducts,
+  getProductSaveOperation,
   loadPublicProducts,
   productForEditor,
   productPayload,
+  openProductSaveOperation,
   resetPublicProductsForTests,
   saveAdminProduct,
   setAdminProductStatus,
+  uploadProductSaveImage,
 } from '../../src/api/products.js'
 
 const originalFetch = globalThis.fetch
@@ -76,9 +80,40 @@ test('Product editor adapter preserves stable Media, Option, Value, Variant, sto
   assert.equal(editor.variants[0].reserved, 1)
   const payload = productPayload(editor, { categories: [], brands: [] })
   assert.equal(payload.media[0].id, '11')
+  assert.equal(payload.media[0].description, 'A')
   assert.equal(payload.options[0].values[0].id, '41')
   assert.equal(payload.variants[0].id, '51')
   assert.equal(payload.variants[0].mediaKey, 'media:11')
+})
+
+test('staged product media keeps stable temporary references through upload and commit', async () => {
+  const key = 'd61b6795-1e72-47cc-b48f-b2f5e2c89017'
+  const imageKey = 'f61b6795-1e72-47cc-b48f-b2f5e2c89017'
+  const calls = []
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url, method: options.method ?? 'GET', headers: options.headers, body: options.body })
+    if (url.endsWith('/commit')) return json({ operation: { key, state: 'completed' }, product: aggregate })
+    if (url.includes('/media/')) return json({ image: { key: imageKey, state: 'staged' } })
+    return json({ operation: { key, state: 'open', images: [] } })
+  }
+  await getProductSaveOperation(key)
+  await openProductSaveOperation(key, { productId: null })
+  const file = new Blob(['image-bytes'], { type: 'image/png' })
+  await uploadProductSaveImage(key, { clientImageKey: imageKey, file: Object.assign(file, { name: 'test.png' }) })
+  await commitProductSaveOperation(key, { media: [{ key: imageKey, mediaId: null, stagedImageKey: imageKey }] })
+  assert.deepEqual(calls.map(({ method }) => method), ['GET', 'PUT', 'PUT', 'POST'])
+  assert.equal(calls[1].url, `/api/v1/admin/product-save-operations/${key}`)
+  assert.equal(calls[2].url, `/api/v1/admin/product-save-operations/${key}/media/${imageKey}`)
+  assert.equal(calls[2].headers['Content-Type'], 'image/png')
+  assert.equal(calls[2].headers['X-File-Name'], 'test.png')
+  assert.equal(calls[3].url, `/api/v1/admin/product-save-operations/${key}/commit`)
+
+  const editor = productForEditor(aggregate)
+  editor.images.push({ id: imageKey, stagedImageKey: imageKey, src: 'blob:local-preview', alt: 'Preview' })
+  editor.variants[0].imageId = imageKey
+  const payload = productPayload(editor, { categories: [], brands: [] })
+  assert.deepEqual(payload.media[1], { id: null, key: imageKey, mediaId: null, stagedImageKey: imageKey, position: 2, isActive: true, description: 'Preview' })
+  assert.equal(payload.variants[0].mediaKey, imageKey)
 })
 
 test('Admin Product pages are API-backed; the mock seed remains only for Admin mock pages (storefront: frontend-storefront-products)', async () => {
@@ -90,7 +125,10 @@ test('Admin Product pages are API-backed; the mock seed remains only for Admin m
   ])
   assert.match(list, /getAdminProducts/)
   assert.match(editor, /getAdminProduct/)
-  assert.match(editor, /saveAdminProduct/)
+  assert.match(editor, /commitProductSaveOperation/)
+  assert.match(editor, /openProductSaveOperation/)
+  assert.match(editor, /uploadProductSaveImage/)
+  assert.match(editor, /getProductSaveOperation/)
   assert.match(editor, /setAdminProductStatus/)
   assert.match(editor, /deleteAdminProduct/)
   // Order history no longer blocks Delete: one destructive confirmation, no blocking modal.
@@ -112,7 +150,8 @@ test('Admin Product pages are API-backed; the mock seed remains only for Admin m
   assert.match(editor, /options: Object\.fromEntries\(values\.map\(\(value\) => \[value\.option, value\.label\]\)\),/)
   assert.doesNotMatch(editor, /saveProduct|setProductStatus|deleteProduct|setVariantStock/)
   assert.doesNotMatch(`${list}\n${editor}`, /localStorage/)
-  assert.match(editor, /sessionStorage\.getItem\(CREATION_KEY_STORAGE\)/)
+  assert.match(editor, /readProductDraft\(draftScope\)/)
+  assert.match(editor, /IndexedDB|product-save-drafts/)
   assert.match(seed, /export const MOCK_PRODUCTS/)
   assert.match(store, /useStorefrontCatalog/)
 })

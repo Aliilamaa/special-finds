@@ -1,4 +1,5 @@
 import { Container, getContainer } from '@cloudflare/containers'
+import { STAGED_MEDIA_CLEANUP_MARKER, STAGED_MEDIA_CLEANUP_PATH } from '../shared/internal-jobs.js'
 import { containerEnvironment, routeDeployment } from './router.js'
 
 // Set by the Worker on every request it passes to the Container object; never forwarded to the Container.
@@ -84,5 +85,25 @@ export default {
         },
       },
     })
+  },
+  // Production hourly trigger; staging has no scheduled cleanup.
+  scheduled(_event, env, ctx) {
+    ctx.waitUntil((async () => {
+      const container = getContainer(env.BACKEND_CONTAINER, 'primary')
+      const headers = new Headers({
+        [CONFIGURATION_HEADER]: await fingerprint(containerEnvironment(env)),
+        'x-sf-internal-job': STAGED_MEDIA_CLEANUP_MARKER,
+        Origin: env.APP_ORIGIN,
+      })
+      const response = await container.fetch(new Request(`http://container${STAGED_MEDIA_CLEANUP_PATH}`, { method: 'POST', headers }))
+      if (!response.ok) {
+        throw Object.assign(new Error(`Staged media cleanup returned HTTP ${response.status}.`), { status: response.status })
+      }
+      const result = await response.json().catch(() => null)
+      console.log('staged media cleanup dispatch completed', JSON.stringify(result?.cleanup ?? {}))
+    })().catch((error) => {
+      console.error('staged media cleanup dispatch failed', JSON.stringify({ errorClass: error?.constructor?.name ?? 'Error', status: error?.status }))
+      throw error
+    }))
   },
 }

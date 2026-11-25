@@ -17,6 +17,7 @@ test('test configuration uses only TEST_DATABASE_URL', () => {
   assert.equal(config.databaseUrl, new URL(SAFE_ENV.TEST_DATABASE_URL).href)
   assert.equal(config.pgPoolMax, 4)
   assert.equal(config.mediaDir, path.resolve('server/uploads'))
+  assert.equal(config.mediaStagingDir, path.resolve('server/staged-media'))
   assert.equal(config.mediaBaseUrl, '/media')
 })
 
@@ -125,6 +126,23 @@ test('R2 mode fails closed when any required setting is missing or malformed', (
   for (const [change, expected] of cases) {
     assert.throws(() => loadConfig({ ...R2_ENV, ...change }), (error) => error instanceof ConfigError && expected.test(error.message), JSON.stringify(change))
   }
+})
+
+test('private R2 staging config is optional, complete as a set, server-only, and separate from permanent media', async () => {
+  const { inspect } = await import('node:util')
+  const staging = {
+    R2_STAGING_BUCKET_NAME: 'special-finds-quarantine-dev',
+    R2_STAGING_ACCESS_KEY_ID: 'STAGINGACCESSKEY1234567890',
+    R2_STAGING_SECRET_ACCESS_KEY: 'private-staging-secret-1234567890',
+  }
+  const config = loadConfig({ ...R2_ENV, ...staging })
+  assert.equal(config.r2Staging.bucketName, staging.R2_STAGING_BUCKET_NAME)
+  assert.equal(config.r2Staging.accessKeyId, staging.R2_STAGING_ACCESS_KEY_ID)
+  assert.equal(config.r2Staging.secretAccessKey, staging.R2_STAGING_SECRET_ACCESS_KEY)
+  assert.doesNotMatch(JSON.stringify(config), /STAGINGACCESSKEY|private-staging-secret/)
+  assert.doesNotMatch(inspect(config, { depth: 5 }), /STAGINGACCESSKEY|private-staging-secret/)
+  assert.throws(() => loadConfig({ ...R2_ENV, R2_STAGING_BUCKET_NAME: staging.R2_STAGING_BUCKET_NAME }), /requires its bucket, access key ID, and secret access key together/)
+  assert.throws(() => loadConfig({ ...R2_ENV, ...staging, R2_STAGING_BUCKET_NAME: R2_ENV.R2_BUCKET_NAME }), /separate valid bucket/)
 })
 
 test('production refuses to start when a required setting is missing or unsafe', () => {

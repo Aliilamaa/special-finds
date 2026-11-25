@@ -45,6 +45,29 @@ export async function findPublicProductRows(db, filters) {
      LEFT JOIN brands brand ON brand.id=product.brand_id
      LEFT JOIN categories category ON category.id=product.category_id
      WHERE ${where.join(' AND ')}
+       AND (
+         NOT EXISTS (
+           SELECT 1 FROM product_media pending_association
+           JOIN product_save_stage_media stage ON stage.media_file_id=pending_association.media_file_id
+           JOIN product_save_storage_attempts attempt USING(operation_key,client_image_key)
+           WHERE pending_association.product_id=product.id AND pending_association.archived_at IS NULL
+             AND attempt.purpose='public_promotion' AND attempt.state='writing'
+         )
+         OR EXISTS (
+           SELECT 1 FROM product_media ready_association JOIN media_files ready_media ON ready_media.id=ready_association.media_file_id
+           WHERE ready_association.product_id=product.id AND ready_association.archived_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM product_save_stage_media stage
+               JOIN product_save_storage_attempts attempt USING(operation_key,client_image_key)
+               WHERE stage.media_file_id=ready_media.id AND attempt.storage_key=ready_media.storage_key
+                 AND attempt.purpose='public_promotion' AND attempt.state='writing'
+             )
+         )
+         OR EXISTS (
+           SELECT 1 FROM product_media previous_media
+           WHERE previous_media.product_id=product.id AND previous_media.archived_at IS NOT NULL
+         )
+       )
      ORDER BY product.id${limit}`,
     values,
   )).rows
@@ -62,7 +85,21 @@ const factList = (select, order) => `(SELECT COALESCE(json_agg(fact ORDER BY ${o
 const FACTS = `SELECT
   ${factList(`SELECT association.id,association.product_id,association.alt_text,association.position,media.storage_key
     FROM product_media association JOIN media_files media ON media.id=association.media_file_id
-    WHERE association.product_id=ANY($1::bigint[]) AND association.archived_at IS NULL`, 'fact.product_id,fact.position,fact.id')} AS media,
+    WHERE association.product_id=ANY($1::bigint[]) AND (
+      (association.archived_at IS NULL AND NOT EXISTS (
+        SELECT 1 FROM product_save_stage_media stage
+        JOIN product_save_storage_attempts attempt USING(operation_key,client_image_key)
+        WHERE stage.media_file_id=media.id AND attempt.storage_key=media.storage_key
+          AND attempt.purpose='public_promotion' AND attempt.state='writing'
+      ))
+      OR (association.archived_at IS NOT NULL AND EXISTS (
+        SELECT 1 FROM product_media pending_association
+        JOIN product_save_stage_media stage ON stage.media_file_id=pending_association.media_file_id
+        JOIN product_save_storage_attempts attempt USING(operation_key,client_image_key)
+        WHERE pending_association.product_id=association.product_id AND pending_association.archived_at IS NULL
+          AND attempt.purpose='public_promotion' AND attempt.state='writing'
+      ))
+    )`, 'fact.product_id,fact.position,fact.id')} AS media,
   ${factList(`SELECT id,product_id,name,position FROM product_options WHERE product_id=ANY($1::bigint[]) AND is_active`, 'fact.product_id,fact.position,fact.id')} AS options,
   ${factList(`SELECT value.id,option.product_id,value.option_id,value.label,value.position,value.price_adjustment_cents,value.media_id,option.position AS option_position
     FROM product_option_values value JOIN product_options option ON option.id=value.option_id

@@ -93,6 +93,14 @@ export async function startServer({ config, logger = console, transport = config
   }
   emailDispatcher?.start()
 
+  let stagedMediaCleanupTimer = null
+  if (config.deployEnv === 'development') {
+    stagedMediaCleanupTimer = setInterval(() => {
+      app.locals.productSaveService.cleanup().catch((error) => logger.error({ event: 'staged_media_cleanup_failed', errorClass: error?.constructor?.name ?? 'Error' }))
+    }, 60 * 60_000)
+    stagedMediaCleanupTimer.unref?.()
+  }
+
   let closing = null
   return Object.freeze({
     server,
@@ -102,6 +110,7 @@ export async function startServer({ config, logger = console, transport = config
         const httpClosed = new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
         await realtime.close()
         await emailDispatcher?.stop()
+        if (stagedMediaCleanupTimer) clearInterval(stagedMediaCleanupTimer)
         const grace = setTimeout(() => server.closeAllConnections(), shutdownGraceMs)
         try { await httpClosed } finally { clearTimeout(grace) }
         await pool.end()

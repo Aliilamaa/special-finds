@@ -14,6 +14,8 @@ function containerRequest(request) {
   // remove the client-supplied chain and rebuild it solely from Cloudflare's edge-owned header.
   headers.delete('forwarded')
   headers.delete('x-forwarded-for')
+  // Only the scheduled Worker handler can set this marker; strip every public request's copy.
+  headers.delete('x-sf-internal-job')
   // Access credentials and assertions are the edge's business; the Container never sees them.
   for (const name of ACCESS_HEADERS) headers.delete(name)
   if (cloudflareClientIp) headers.set('x-forwarded-for', cloudflareClientIp)
@@ -41,7 +43,11 @@ const REQUIRED_CONTAINER_BINDINGS = [
 export function containerEnvironment(env) {
   const present = (name) => typeof env[name] === 'string' && env[name].trim() !== ''
   const required = [...REQUIRED_CONTAINER_BINDINGS, ...(env.DEPLOY_ENV === 'staging' ? ['DATABASE_ALLOWED_HOSTS'] : [])]
-  const optional = ['MAINTENANCE_MODE', 'EMAIL_RECIPIENT_ALLOWLIST', ...(env.EMAIL_DELIVERY === 'resend' ? ['RESEND_API_KEY', 'RESEND_FROM_EMAIL', 'RESEND_FROM_NAME'] : [])]
+  const optional = [
+    'MAINTENANCE_MODE', 'EMAIL_RECIPIENT_ALLOWLIST',
+    'R2_STAGING_BUCKET_NAME', 'R2_STAGING_ACCESS_KEY_ID', 'R2_STAGING_SECRET_ACCESS_KEY',
+    ...(env.EMAIL_DELIVERY === 'resend' ? ['RESEND_API_KEY', 'RESEND_FROM_EMAIL', 'RESEND_FROM_NAME'] : []),
+  ]
   const missing = required.find((name) => !present(name))
   if (missing) throw new Error(`Missing Container runtime binding: ${missing}.`)
   return Object.fromEntries([...required, ...optional.filter(present)].map((name) => [name, env[name]]).concat([['PORT', '3000']]))

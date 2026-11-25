@@ -395,7 +395,7 @@ test('Website Content validates sections, bar limits, policy structure, and mass
   assert.equal((await request('POST', '/api/v1/admin/website-content', { body: {} })).status, 404)
   assert.equal((await request('POST', '/api/v1/admin/website-content/announcement_bar', {
     body: { isEnabled: true, text: 'a'.repeat(81) },
-  })).status, 422)
+  })).status, 201)
   assert.equal((await request('POST', '/api/v1/admin/website-content/text_bar', {
     body: { isEnabled: false, text: '' },
   })).status, 422)
@@ -427,12 +427,19 @@ test('Website Content stores hostile-looking input as bounded plain text', async
     assert.equal((await response.json()).content.body, text)
   }
 
+  for (const length of [80, 81, 999, 1000]) {
+    assert.equal((await request('POST', '/api/v1/admin/website-content/announcement_bar', {
+      body: { isEnabled: true, text: 'a'.repeat(length) },
+    })).status, 201, `${length} characters should be accepted`)
+  }
   assert.equal((await request('POST', '/api/v1/admin/website-content/announcement_bar', {
-    body: { isEnabled: true, text: 'a'.repeat(80) },
-  })).status, 201)
-  assert.equal((await request('POST', '/api/v1/admin/website-content/announcement_bar', {
-    body: { isEnabled: true, text: 'a'.repeat(81) },
+    body: { isEnabled: true, text: 'a'.repeat(1001) },
   })).status, 422)
+  const spaced = 'A  B   C'
+  assert.equal((await request('POST', '/api/v1/admin/website-content/announcement_bar', {
+    body: { isEnabled: true, text: spaced },
+  })).status, 201)
+  assert.equal((await request('GET', '/api/v1/admin/website-content').then((response) => response.json())).content.announcementBar.text, spaced)
   assert.equal((await request('POST', '/api/v1/admin/website-content/delivery_policy', {
     body: { title: 't'.repeat(120), body: 'b'.repeat(20_000) },
   })).status, 201)

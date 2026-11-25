@@ -20,7 +20,7 @@ function invalidImage(message = 'Upload a valid JPEG, PNG, or WebP image.') {
   return new HttpError(415, 'unsupported_media_type', message)
 }
 
-function safeFilename(value, extension) {
+export function safeFilename(value, extension) {
   if (typeof value !== 'string' || !value.trim()) {
     throw new HttpError(422, 'validation_error', 'The request contains invalid file metadata.', {
       fields: { fileName: 'Send the original filename in X-File-Name.' },
@@ -33,7 +33,7 @@ function safeFilename(value, extension) {
   return clean || `upload.${extension}`
 }
 
-async function processImage(source) {
+export async function processImage(source) {
   let metadata
   try {
     metadata = await sharp(source, { animated: true, limitInputPixels: MAX_INPUT_PIXELS }).metadata()

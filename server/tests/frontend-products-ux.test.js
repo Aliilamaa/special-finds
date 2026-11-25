@@ -17,13 +17,14 @@ test('Product list separates loading, error, and empty states with server pagina
 test('new products stay local until a valid save; create and edit share required association controls', async () => {
   const source = await readFile(editorUrl, 'utf8')
   assert.doesNotMatch(source, /createAdminProductOnce|createRequest/)
-  assert.match(source, /formFor\(null, \{ products: \[\] \}\)/)
-  assert.match(source, /createAdminProduct\(payload, creationKey\.current\)/)
-  assert.match(source, /getAdminProductByCreationKey\(nextKey\)/)
-  assert.match(source, /sessionStorage\.setItem\(CREATION_KEY_STORAGE, nextKey\)/)
-  assert.match(source, /sessionStorage\.getItem\(CREATION_PENDING_STORAGE\) === 'true'/)
-  assert.match(source, /sessionStorage\.setItem\(CREATION_PENDING_STORAGE, 'true'\)[\s\S]*createAdminProduct\(payload, creationKey\.current\)/)
-  assert.match(source, /sessionStorage\.removeItem\(CREATION_KEY_STORAGE\)[\s\S]*sessionStorage\.removeItem\(CREATION_PENDING_STORAGE\)/)
+  assert.match(source, /readProductDraft\(draftScope\)/)
+  assert.match(source, /openProductSaveOperation\(key, operationDetails\)/)
+  assert.match(source, /commitProductSaveOperation\(key, payload\)/)
+  assert.match(source, /result = \{ product: await commitProductSaveOperation\(key, payload\) \}/)
+  assert.match(source, /operationKey\.current = savedDraft\?\.operationKey \?\? crypto\.randomUUID\(\)/)
+  assert.match(source, /writeProductDraft\(/)
+  assert.match(source, /uploadProductSaveImage\(key, image\)/)
+  assert.match(source, /stagedImageKey: clientImageKey/)
   assert.match(source, /navigate\(`\/admin\/products\/\$\{stored\.id\}`,[\s\S]*replace: true/)
   assert.match(source, /getAdminProduct\(id\)/)
   assert.match(source, /field\('brand', 'brandSlug'\)\} label="Brand" required/)
@@ -33,7 +34,7 @@ test('new products stay local until a valid save; create and edit share required
   assert.match(source, /brandId: 'product-brand', categoryId: 'product-category'/)
 })
 
-test('unsaved Product work blocks application and browser navigation, while successful adoption keeps deferred media', async () => {
+test('unsaved Product work blocks navigation and recovers staged media drafts', async () => {
   const [source, main] = await Promise.all([
     readFile(editorUrl, 'utf8'),
     readFile(new URL('../../src/main.jsx', import.meta.url), 'utf8'),
@@ -44,12 +45,14 @@ test('unsaved Product work blocks application and browser navigation, while succ
   assert.match(source, /title="Leave without saving\?"/)
   assert.match(source, /blocker\.reset/)
   assert.match(source, /blocker\.proceed/)
-  assert.match(source, /if \(!product\) return \[\]/)
-  assert.match(source, /Ready after the product is saved/)
-  assert.match(source, /Selected files stay on this device until you save the Product/)
+  assert.match(source, /restorePendingFiles\(savedDraft\.pending/)
+  assert.match(source, /Selected files save with the product/)
+  assert.match(source, /status: 'staged'/)
+  assert.match(source, /commitStarted: true/)
   assert.match(source, /id === 'new' \? undefined : id/)
-  assert.match(source, /adopt\(stored\)[\s\S]*navigate\(`\/admin\/products\/\$\{stored\.id\}`[\s\S]*setAdminProductStatus\(stored\.id, status\)/)
-  assert.doesNotMatch(source, /releaseProductMedia\(media\.pending\)/)
+  assert.match(source, /setAdminProductStatus\(stored\.id, status\)/)
+  assert.match(source, /releaseProductMedia\(media\.pending\)/)
+  assert.match(source, /Keep my draft and retry/)
 })
 
 test('Draft editing stays permissive while activation exposes actionable requirements', async () => {
@@ -66,7 +69,7 @@ test('save and below-reserved states preserve work and require narrow acknowledg
   assert.match(source, /stock_below_reserved/)
   assert.match(source, /acknowledged stock/)
   assert.match(source, /Orders will not be changed/)
-  assert.match(source, /Your changes are still here/)
+  assert.match(source, /Your changes and images are still here/)
 })
 
 test('Product Media, options, variants, accessibility, and responsive structures remain wired', async () => {
@@ -89,4 +92,5 @@ test('Product Media, options, variants, accessibility, and responsive structures
   assert.match(css, /\.pe-icon-action:disabled/)
   assert.match(css, /@media \(max-width: 47\.9375rem\)/)
   assert.match(css, /@media \(max-width: 30rem\)/)
+  assert.doesNotMatch(source, /Use gallery or variant image|pe-value-image|product-group-\$\{index\}-image/)
 })

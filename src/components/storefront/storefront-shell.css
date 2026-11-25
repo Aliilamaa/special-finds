@@ -38,7 +38,7 @@
   font-size: var(--font-size-xs);
   font-weight: var(--font-weight-medium);
   letter-spacing: 0.02em;
-  white-space: nowrap;
+  white-space: pre;
 }
 
 .sf-announcement__track {

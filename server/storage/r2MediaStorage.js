@@ -30,7 +30,7 @@ export function createR2MediaStorage({ client, bucketName, publicBaseUrl }) {
   return Object.freeze({
     publicBaseUrl,
     publicUrl: url,
-    async write(key, bytes, { contentType } = {}) {
+    async write(key, bytes, { contentType, signal } = {}) {
       url(key)
       if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new TypeError('R2 media storage requires image bytes.')
       if (!CONTENT_TYPES.has(contentType)) throw new TypeError('Invalid media content type.')
@@ -41,7 +41,7 @@ export function createR2MediaStorage({ client, bucketName, publicBaseUrl }) {
         ContentType: contentType,
         CacheControl: CACHE_CONTROL,
         IfNoneMatch: '*',
-      }))
+      }), { abortSignal: signal })
     },
     async open(key) {
       url(key)
@@ -54,6 +54,38 @@ export function createR2MediaStorage({ client, bucketName, publicBaseUrl }) {
     },
     async delete(key) {
       url(key)
+      await client.send(new DeleteObjectCommand({ Bucket: bucketName, Key: key }))
+    },
+  })
+}
+
+/** Private staging bucket: intentionally has no public URL and is never mounted on the public media route. */
+export function createR2PrivateMediaStorage({ client, bucketName }) {
+  if (!client?.send || typeof bucketName !== 'string' || !bucketName) throw new TypeError('Private media storage requires an S3 client and bucket.')
+  return Object.freeze({
+    async write(key, bytes, { contentType, signal } = {}) {
+      if (!validMediaKey(key)) throw new TypeError('Invalid media storage key.')
+      if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new TypeError('Private media storage requires image bytes.')
+      if (!CONTENT_TYPES.has(contentType)) throw new TypeError('Invalid media content type.')
+      await client.send(new PutObjectCommand({
+        Bucket: bucketName,
+        Key: key,
+        Body: bytes,
+        ContentType: contentType,
+        IfNoneMatch: '*',
+      }), { abortSignal: signal })
+    },
+    async open(key) {
+      if (!validMediaKey(key)) throw new TypeError('Invalid media storage key.')
+      const object = await client.send(new GetObjectCommand({ Bucket: bucketName, Key: key }))
+      if (!object.Body || typeof object.Body.pipe !== 'function' || !Number.isSafeInteger(object.ContentLength) || object.ContentLength < 0) {
+        object.Body?.destroy?.()
+        throw new Error('R2 returned an invalid private media object.')
+      }
+      return { stream: object.Body, byteSize: object.ContentLength }
+    },
+    async delete(key) {
+      if (!validMediaKey(key)) throw new TypeError('Invalid media storage key.')
       await client.send(new DeleteObjectCommand({ Bucket: bucketName, Key: key }))
     },
   })

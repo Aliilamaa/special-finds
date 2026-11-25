@@ -54,11 +54,17 @@ The **product editor** covers:
 
 - **Product details:** name, brand, category, SKU, base and sale price, a description, and the New Arrival and KD Recommendation checkboxes (with the KD order).
 - **Lifecycle menu:** Activate, Return to Draft, Archive, and Delete (after confirmation).
-- **Manage product media:** gallery order, the primary image, archived images, and image descriptions.
+- **Manage product media:** gallery order, the primary image, and archived images. Existing image descriptions are preserved as metadata; normal uploads do not require a description.
 - **Product options:** option types and values, each Active or Archived, and per-value price adjustments.
 - **Product variants:** SKU, regular and sale price, stock, and an optional gallery image per variant.
 
 Successful saves keep you where you are and confirm with a short success toast. The notification bell is reserved for order events (new orders).
+
+## Local product editor browser QA
+
+The reusable Playwright suite targets only the local development app. Start the local API and Vite app with the repository's local configuration, then run `npm run qa:browser`. It opens an isolated Chromium profile and pauses at the local Admin login if needed; sign in there and the suite continues after `/api/v1/auth/me` confirms the session twice. Credentials are never read or saved by the harness. `npm run qa:auth` can be used to verify a previously retained profile. The profile lives in the operating system temp directory at `special-finds-qa-chromium`, outside Git.
+
+Run `npm run qa:browser` to exercise product creation, media staging, save/recovery behavior, variants, and responsive editor layouts. Set `SF_QA_BASE_URL` only to a local or isolated QA app URL. Screenshots, generated harmless PNGs, and the JSON report are written under the OS temp directory `special-finds-qa-results` and are not checked into the repository. To keep artifacts somewhere else, set `SF_QA_OUTPUT_DIR` to a local output directory. The suite creates clearly marked `SF QA` draft products and archives them after successful completion; if a run stops early, review the Admin product list and archive any remaining `SF QA` records manually. Storefront areas that require configured content are reported separately from product editor coverage.
 
 ## Business rules
 

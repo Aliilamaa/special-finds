@@ -11,7 +11,7 @@ import Price from '../../components/storefront/Price.jsx'
 import QuantityStepper from '../../components/storefront/QuantityStepper.jsx'
 import VariantOptions from '../../components/storefront/VariantOptions.jsx'
 import { useStorefrontCatalog } from '../../data/mock-store.js'
-import { selectedOptionImageIndex, variantImageIndex } from '../../utils/catalog.js'
+import { variantImageIndex } from '../../utils/catalog.js'
 import { useScrollReveal } from '../../hooks/useScrollReveal.js'
 import './product.css'
 
@@ -98,7 +98,7 @@ function ProductDetail({ product, categoryIndex }) {
       <div className="pdp-layout">
         <ProductGallery
           images={images}
-          show={selectedOptionImageIndex(product, purchase.selection) ?? (purchase.variant ? variantImageIndex(product, purchase.variant) : 0)}
+          show={purchase.variant ? variantImageIndex(product, purchase.variant) : 0}
         />
 
         <div className="pdp-info">

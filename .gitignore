@@ -33,6 +33,7 @@ dist-ssr
 # Test / generated output
 coverage/
 server/uploads/
+server/staged-media/
 
 # OS files
 .DS_Store

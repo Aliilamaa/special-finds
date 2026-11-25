@@ -88,4 +88,6 @@ test('the storefront Brands row is a centred serif label over an open logo-only 
   // Logo height per breakpoint: phone 36, tablet 42, desktop 48.
   assert.deepEqual(css.match(/--brand-logo-height: \d+px/g), ['--brand-logo-height: 36px', '--brand-logo-height: 42px', '--brand-logo-height: 48px'])
   assert.match(css, /grid-template-columns: repeat\(5, minmax\(0, 1fr\)\)/)
+  assert.match(css, /\.home-brands > li \{\s*min-width: 0;/)
+  assert.match(css, /\.home-brand__placeholder \{[^}]*max-width: 100%;[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;/)
 })

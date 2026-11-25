@@ -7,17 +7,18 @@ import Badge from '../../components/common/Badge.jsx'
 import Button from '../../components/common/Button.jsx'
 import { Checkbox, Input, Select, Textarea } from '../../components/common/FormControls.jsx'
 import { ConfirmDialog, Modal } from '../../components/common/Overlays.jsx'
-import { uploadMediaBatch } from '../../api/media.js'
 import { ApiError } from '../../api/client.js'
 import {
-  createAdminProduct,
+  commitProductSaveOperation,
   deleteAdminProduct,
   getAdminProduct,
-  getAdminProductByCreationKey,
+  getProductSaveOperation,
+  openProductSaveOperation,
   productForEditor,
   productPayload,
-  saveAdminProduct,
+  rebaseProductSaveOperation,
   setAdminProductStatus,
+  uploadProductSaveImage,
 } from '../../api/products.js'
 import { categoryPath } from '../../utils/catalog.js'
 import {
@@ -36,11 +37,10 @@ import { formatPrice } from '../../utils/money.js'
 import {
   MAX_PRODUCT_IMAGES,
   PRODUCT_MEDIA_TYPES,
-  mergeUploadedProductMedia,
   releaseProductMedia,
   selectProductMedia,
-  summarizeMediaUpload,
 } from '../../utils/product-media.js'
+import { readProductDraft, removeProductDraft, restorePendingFiles, writeProductDraft } from '../../utils/product-save-drafts.js'
 
 // Product Create/Edit, after the Cosmic Beauty editor's
 // structure: Back to Products, then the header (photo, name and its status;
@@ -138,7 +138,7 @@ const NEEDS = { sku: 'a variant SKU', stock: 'a stock quantity', image: 'a galle
  * variant, with its own SKU, its stock entered (0 is fine: that variant
  * shows sold out) and a gallery image from the active photos ("main photo"
  * does not count); and one variant at least must have stock above 0, so
- * there is something to buy. Every active photo needs its description.
+ * there is something to buy.
  */
 function readiness(form) {
   const errors = {}
@@ -206,15 +206,13 @@ const NOT_CHECKED = { errors: {}, lines: [] }
 const BASIC_FIELDS = { name: 'Name', brand: 'Brand', category: 'Category', sku: 'SKU', price: 'Base price', sale: 'Sale price', 'kd-order': 'KD order' }
 const VARIANT_FIELDS = { sku: 'SKU', price: 'regular price', sale: 'sale price', stock: 'stock', image: 'gallery image' }
 
-/** A field's place in words, for its card's lines: "Image 2 description", "Size value 3", "Size: 42 sale price". */
+/** A field's place in words, for its card's lines: "Size value 3", "Size: 42 sale price". */
 function fieldPlace(key, form) {
   if (key.startsWith('variant-')) {
     const at = key.lastIndexOf('-')
     const values = variantRows(form.groups, form.variants).find((row) => row.key === key.slice('variant-'.length, at))?.values ?? []
     return `${values.length ? variantTitle(liveGroups(form.groups), values) : 'Default variant'} ${VARIANT_FIELDS[key.slice(at + 1)]}`
   }
-  const [, image] = /^product-image-(\d+)$/.exec(key) ?? []
-  if (image) return `Image ${Number(image) + 1} description`
   const [, index, part, position] = /^product-group-(\d+)(?:-(values|value|adjust))?(?:-(\d+))?$/.exec(key) ?? []
   if (index) {
     const option = form.groups[index].name.trim() || `Option ${Number(index) + 1}`
@@ -242,16 +240,12 @@ const MOVE_ITEMS = {
   archived: { label: 'Archive', icon: 'archive', tone: 'warning' },
 }
 
-// Manage media: which list shows, the files chosen on this device but not uploaded yet ({ file, src: a
-// preview URL }), why any were turned away, whether files are dragged over the drop area, which description is open.
+  // Manage media: the active or archived list, local previews, upload feedback, and drag state.
 const MEDIA_TABS = [
   ['active', 'Product images'],
   ['archived', 'Archived images'],
 ]
-const MEDIA_START = { tab: 'active', pending: [], refused: [], summary: null, over: false, describing: null }
-const CREATION_KEY_STORAGE = 'sf-product-creation-key'
-const CREATION_PENDING_STORAGE = 'sf-product-creation-pending'
-
+const MEDIA_START = { tab: 'active', pending: [], refused: [], summary: null, over: false }
 function formFor(product, catalog) {
   if (!product) {
     const kdCount = catalog.products.filter((item) => item.isKdRecommendation).length
@@ -297,7 +291,7 @@ function formFor(product, catalog) {
     image: variant.imageId ?? '',
     isActive,
   })
-  const image = ({ id, mediaFileId, associationId, key, src, alt, fileName: file }) => ({ id, mediaFileId, associationId, key, src, alt: alt ?? '', ...(file && { fileName: file }) })
+  const image = ({ id, mediaFileId, associationId, key, src, alt, fileName: file, stagedImageKey }) => ({ id, mediaFileId, associationId, key, ...(stagedImageKey && { stagedImageKey }), src, alt: alt ?? '', ...(file && { fileName: file }) })
   return {
     name: product.name,
     sku: productSku(product),
@@ -348,10 +342,10 @@ function formFor(product, catalog) {
 /**
  * Save's check, in page order (basics, then media, options, variants):
  * Brand and Category plus valid values. A Draft may lack its name (listed as
- * "Untitled product" meanwhile), SKU, base price, photos or
- * their descriptions, option values, variant SKUs, gallery images or stock.
+ * "Untitled product" meanwhile), SKU, base price, photos, option values,
+ * variant SKUs, gallery images or stock.
  * Completeness is Activate's (readiness); a product already live or archived
- * keeps a description on every photo.
+ * keeps its stored photo metadata when saved.
  */
 function productErrors(form) {
   const errors = {}
@@ -431,7 +425,7 @@ function buildProduct(form, { product, catalog }, status = product ? productLife
   // What shoppers see: the live options with their active values, in the order variantRows reads them.
   const optionGroups = liveGroups(optionSetup).map((group) => ({ id: group.id, name: group.name, values: group.values.map((value) => value.label) }))
   // An uploaded image is { src, alt, fileName } until the media API gives it an id and a stored URL.
-  const image = ({ id, mediaFileId, associationId, key, src, alt, fileName: file }) => ({ ...(id && { id }), ...(mediaFileId && { mediaFileId }), ...(associationId && { associationId }), ...(key && { key }), src, alt: alt.trim(), ...(file && { fileName: file }) })
+  const image = ({ id, mediaFileId, associationId, key, src, alt, fileName: file, stagedImageKey }) => ({ ...(id && { id }), ...(mediaFileId && { mediaFileId }), ...(associationId && { associationId }), ...(key && { key }), ...(stagedImageKey && { stagedImageKey }), src, alt: (alt ?? '').trim(), ...(file && { fileName: file }) })
   const images = form.images.map(image)
   // A variant keeps its gallery image only while that image is in the active gallery.
   const imageIds = new Set(images.map(mediaId))
@@ -527,6 +521,8 @@ function ProductEditor({ id }) {
   const navigate = useNavigate()
   const location = useLocation()
   const referenceCatalog = useCatalog()
+  const referenceCatalogRef = useRef(referenceCatalog)
+  useEffect(() => { referenceCatalogRef.current = referenceCatalog }, [referenceCatalog])
   const [product, setProduct] = useState(null)
   const catalog = { ...referenceCatalog, products: product ? [product] : [] }
   const [initial, setInitial] = useState(null)
@@ -544,14 +540,22 @@ function ProductEditor({ id }) {
   const [focusId, setFocusId] = useState(null)
   const [confirming, setConfirming] = useState(false)
   const [archiveOffer, setArchiveOffer] = useState(false)
+  const [saveProgress, setSaveProgress] = useState('')
+  const [draftNotice, setDraftNotice] = useState('')
+  const [conflictReview, setConflictReview] = useState(null)
+  const [draftReady, setDraftReady] = useState(false)
   // A saved variant's stock as typed while it is not a valid stock yet, by row key; and the Stock field
   // being edited (one history entry per edit).
   const mediaPreviews = useRef(new Set())
-  const mediaUploading = useRef(false)
   const savingRef = useRef(false)
-  const creationKey = useRef(null)
-  const adoptedId = useRef(null)
+  const operationKey = useRef(null)
+  const expectedRevision = useRef(null)
+  const commitStarted = useRef(false)
+  const draftEnabled = useRef(false)
+  const draftWrite = useRef(Promise.resolve())
+  const submittedPayload = useRef(null)
   const allowNavigation = useRef(false)
+  const draftScope = id ? `product:${id}` : 'new'
   const dirty = Boolean(form && initial && JSON.stringify(form) !== JSON.stringify(initial)) || media.pending.length > 0
   const blocker = useBlocker(({ currentLocation, nextLocation }) =>
     dirty && !allowNavigation.current && currentLocation.pathname !== nextLocation.pathname,
@@ -566,67 +570,68 @@ function ProductEditor({ id }) {
 
   useEffect(() => {
     let active = true
-    if (!id) {
-      // oxlint-disable-next-line react/set-state-in-effect -- the route change starts a fresh asynchronous recovery.
-      setLoadState('loading')
-      const unresolved = sessionStorage.getItem(CREATION_PENDING_STORAGE) === 'true'
-      const key = unresolved ? sessionStorage.getItem(CREATION_KEY_STORAGE) : crypto.randomUUID()
-      if (!key) sessionStorage.removeItem(CREATION_PENDING_STORAGE)
-      const nextKey = key || crypto.randomUUID()
-      sessionStorage.setItem(CREATION_KEY_STORAGE, nextKey)
-      creationKey.current = nextKey
-      if (!unresolved || !key) {
-        const next = formFor(null, { products: [] })
-        setProduct(null)
-        setInitial(next)
-        setForm(next)
-        allowNavigation.current = false
-        setLoadState('ready')
-        return () => { active = false }
-      }
-      getAdminProductByCreationKey(nextKey)
-        .then((created) => {
-          if (!active) return
-          sessionStorage.removeItem(CREATION_KEY_STORAGE)
-          sessionStorage.removeItem(CREATION_PENDING_STORAGE)
-          creationKey.current = null
-          allowNavigation.current = true
-          navigate(`/admin/products/${created.id}`, { replace: true, state: location.state })
-        })
-        .catch((error) => {
-          if (!active) return
-          if (!(error instanceof ApiError) || error.status !== 404) { setLoadState('error'); return }
-          const next = formFor(null, { products: [] })
-          setProduct(null)
-          setInitial(next)
-          setForm(next)
-          allowNavigation.current = false
-          setLoadState('ready')
-        })
-      return () => { active = false }
-    }
-    if (adoptedId.current === id) {
-      adoptedId.current = null
-      allowNavigation.current = false
-      setLoadState('ready')
-      return () => { active = false }
-    }
-    // Always the saved Product: history state survives a reload, so a copy kept there would show a
-    // new Product as it was created (empty) after it was saved, and a second Save would overwrite it.
-    getAdminProduct(id)
-      .then((value) => {
+    draftEnabled.current = false
+    // oxlint-disable-next-line react/set-state-in-effect -- route changes start async local draft recovery.
+    setLoadState('loading')
+    setDraftReady(false)
+    const initialize = async () => {
+      let savedDraft = null
+      try { savedDraft = await readProductDraft(draftScope) }
+      catch { if (active) setDraftNotice('Local recovery storage is unavailable. Keep this tab open until the product is saved.') }
+      if (!active) return
+      let adapted = null
+      if (id) {
+        const value = await getAdminProduct(id)
         if (!active) return
-        const adapted = productForEditor(value)
+        adapted = productForEditor(value)
         setProduct(adapted)
-        const next = formFor(adapted, { products: [adapted] })
-        setInitial(next)
-        setForm(next)
-        allowNavigation.current = false
-        setLoadState('ready')
-      })
-      .catch((error) => active && setLoadState(error instanceof ApiError && error.status === 404 ? 'not_found' : 'error'))
+      } else setProduct(null)
+      const baseline = formFor(adapted, { ...referenceCatalogRef.current, products: adapted ? [adapted] : [] })
+      const pending = savedDraft ? restorePendingFiles(savedDraft.pending ?? []) : []
+      pending.forEach((item) => mediaPreviews.current.add(item.src))
+      const pendingByKey = new Map(pending.map((item) => [item.clientImageKey, item]))
+      const recovered = savedDraft?.form
+        ? { ...savedDraft.form, images: savedDraft.form.images.map((image) => {
+            const item = pendingByKey.get(image.stagedImageKey)
+            return item ? { ...image, id: item.clientImageKey, src: item.src, fileName: item.file.name, file: item.file } : image
+          }) }
+        : baseline
+      operationKey.current = savedDraft?.operationKey ?? crypto.randomUUID()
+      expectedRevision.current = savedDraft?.expectedRevision ?? adapted?.revision ?? null
+      commitStarted.current = Boolean(savedDraft?.commitStarted)
+      submittedPayload.current = savedDraft?.commitPayload ?? null
+      setMediaState({ ...MEDIA_START, pending })
+      setInitial(baseline)
+      setForm(recovered)
+      setDraftNotice(savedDraft ? 'Recovered an unsaved product draft from this browser.' : '')
+      allowNavigation.current = false
+      draftEnabled.current = true
+      setDraftReady(true)
+      setLoadState('ready')
+    }
+    initialize().catch((error) => active && setLoadState(error instanceof ApiError && error.status === 404 ? 'not_found' : 'error'))
     return () => { active = false }
-  }, [id, navigate, location.state])
+  }, [id, draftScope])
+
+  useEffect(() => {
+    if (!draftReady || !draftEnabled.current || !form) return
+    if (!dirty) {
+      draftWrite.current = draftWrite.current.catch(() => {}).then(() => removeProductDraft(draftScope)).catch(() => {})
+      return
+    }
+    const snapshot = {
+      scope: draftScope,
+      operationKey: operationKey.current,
+      expectedRevision: expectedRevision.current,
+      form,
+      pending: media.pending.map(({ clientImageKey, file }) => ({ clientImageKey, file })),
+      commitStarted: commitStarted.current,
+      commitPayload: submittedPayload.current,
+    }
+    draftWrite.current = draftWrite.current.catch(() => {}).then(() => writeProductDraft(snapshot)).catch(() => {
+      setDraftNotice('This draft could not be stored locally. Keep this tab open until Save finishes.')
+    })
+  }, [draftReady, draftScope, form, media.pending, dirty])
 
   // A field takes focus once its dialog has opened (it focuses Close first) or a new row has rendered.
   useEffect(() => {
@@ -688,7 +693,7 @@ function ProductEditor({ id }) {
   const ready = check === 'activate' ? readiness(live) : NOT_CHECKED
   // A malformed value's own message wins over what Activate asks of the same field.
   const errors = { ...(check ? { ...ready.errors, ...productErrors(live) } : {}), ...serverErrors }
-  const update = (changes) => setForm({ ...form, ...changes })
+  const update = (changes) => { if (!savingRef.current) setForm((current) => ({ ...current, ...changes })) }
   // A server message (like a taken SKU) is about the value that was sent: editing the field retires it.
   const clearServer = (id) => serverErrors[id] && setServerErrors((current) => Object.fromEntries(Object.entries(current).filter(([key]) => key !== id)))
   const field = (name, key) => ({
@@ -717,7 +722,7 @@ function ProductEditor({ id }) {
   const setVariantOption = (key, group, valueKey) => setVariant(key, 'selection', {
     ...(form.variants[key]?.selection ?? {}), [group.uid]: valueKey,
   })
-  const setMedia = (changes) => setMediaState((current) => ({ ...current, ...changes }))
+  const setMedia = (changes) => { if (!savingRef.current) setMediaState((current) => ({ ...current, ...changes })) }
 
   /** What typed stock lacks ('' when it is one): a whole number, 0 or more; empty only while never entered. */
   const stockProblem = (text, saved) => {
@@ -740,67 +745,200 @@ function ProductEditor({ id }) {
    * unsaved), a new one takes its own address. The toast confirms.
    */
   const API_FIELDS = { brandId: 'product-brand', categoryId: 'product-category', name: 'product-name', productSku: 'product-sku', basePriceCents: 'product-price', salePriceCents: 'product-sale', media: 'product-images', variants: 'product-variants' }
+  async function prepareSaveOperation() {
+    let key = operationKey.current ?? crypto.randomUUID()
+    operationKey.current = key
+    const operationDetails = { productId: product?.id ?? null, ...(product && { expectedRevision: expectedRevision.current ?? product.revision }) }
+    let result
+    try { result = await getProductSaveOperation(key) }
+    catch (error) {
+      if (!(error instanceof ApiError) || error.code !== 'save_operation_not_found') throw error
+    }
+    if (!result) {
+      try { result = await openProductSaveOperation(key, operationDetails) }
+      catch (error) {
+        if (!(error instanceof ApiError) || error.code !== 'save_operation_expired') throw error
+        key = crypto.randomUUID()
+        operationKey.current = key
+        result = await openProductSaveOperation(key, operationDetails)
+      }
+    }
+    return { key, result }
+  }
+
+  async function uploadSelectedImages() {
+    if (savingRef.current) return false
+    const selected = media.pending.filter(({ clientImageKey, file }) => clientImageKey && file)
+    if (!selected.length) return false
+    savingRef.current = true
+    setSaving(true)
+    try {
+      await draftWrite.current.catch(() => {})
+      await writeProductDraft({ scope: draftScope, operationKey: operationKey.current, expectedRevision: expectedRevision.current, form: live, pending: selected.map(({ clientImageKey, file }) => ({ clientImageKey, file })), commitStarted: false, commitPayload: null })
+      setSaveProgress('Checking upload status…')
+      const { key, result } = await prepareSaveOperation()
+      await writeProductDraft({ scope: draftScope, operationKey: key, expectedRevision: expectedRevision.current, form: live, pending: selected.map(({ clientImageKey, file }) => ({ clientImageKey, file })), commitStarted: false, commitPayload: null })
+      if (result.operation?.state === 'completed') throw new ApiError(409, 'save_operation_completed', 'This save already completed. Save any later edits to start a new operation.')
+      for (let index = 0; index < selected.length; index += 1) {
+        const image = selected[index]
+        const staged = result.operation?.images?.some(({ key: stagedKey, state }) => stagedKey === image.clientImageKey && ['staged', 'promoting'].includes(state))
+        if (staged) {
+          setMediaState((current) => ({ ...current, pending: current.pending.map((item) => item.clientImageKey === image.clientImageKey ? { ...item, status: 'staged', error: '' } : item) }))
+          continue
+        }
+        setSaveProgress(`Uploading image ${index + 1} of ${selected.length}…`)
+        setMediaState((current) => ({ ...current, pending: current.pending.map((item) => item.clientImageKey === image.clientImageKey ? { ...item, status: 'uploading', error: '' } : item) }))
+        try {
+          await uploadProductSaveImage(key, image)
+          setMediaState((current) => ({ ...current, pending: current.pending.map((item) => item.clientImageKey === image.clientImageKey ? { ...item, status: 'staged', error: '' } : item) }))
+        } catch (error) {
+          setMediaState((current) => ({ ...current, pending: current.pending.map((item) => item.clientImageKey === image.clientImageKey ? { ...item, status: 'error', error: error.message } : item) }))
+          throw error
+        }
+      }
+      showToast('Images uploaded securely. Save the product to finish.')
+      return true
+    } catch (error) {
+      showToast(error.message || 'Couldn’t upload the selected images. Retry Upload or Save.', 'error')
+      return false
+    } finally {
+      setSaveProgress('')
+      savingRef.current = false
+      setSaving(false)
+    }
+  }
+
   async function store(status, acknowledge = false) {
     if (savingRef.current) return false
     savingRef.current = true
     setSaving(true)
     setServerErrors({})
     try {
-      const built = buildProduct(live, context)
-      const payload = productPayload(built, catalog, acknowledge)
-      if (!product) sessionStorage.setItem(CREATION_PENDING_STORAGE, 'true')
-      let stored = product ? await saveAdminProduct(product.id, payload) : await createAdminProduct(payload, creationKey.current)
+      const payload = productPayload(buildProduct(live, context), catalog, acknowledge)
+      const pendingFiles = media.pending.filter(({ clientImageKey, file }) => clientImageKey && file)
+      setSaveProgress('Checking save status…')
+      let { key, result } = await prepareSaveOperation()
+      if (result.operation?.state === 'completed') {
+        const samePayload = submittedPayload.current && JSON.stringify(submittedPayload.current) === JSON.stringify(payload)
+        if (!samePayload) {
+          const adapted = productForEditor(result.product)
+          if (!product) {
+            const baseline = formFor(adapted, { ...catalog, products: [adapted] })
+            const nextKey = crypto.randomUUID()
+            await draftWrite.current.catch(() => {})
+            await removeProductDraft('new').catch(() => {})
+            await writeProductDraft({ scope: `product:${adapted.id}`, operationKey: nextKey, expectedRevision: adapted.revision, form: live, pending: pendingFiles.map(({ clientImageKey, file }) => ({ clientImageKey, file })), commitStarted: false, commitPayload: null }).catch(() => setDraftNotice('The product saved, but this browser could not store the later local edits for recovery. Keep this page open.'))
+            setProduct(adapted)
+            setInitial(baseline)
+            setForm(live)
+            operationKey.current = nextKey
+            expectedRevision.current = adapted.revision
+            submittedPayload.current = null
+            commitStarted.current = false
+            draftEnabled.current = false
+            allowNavigation.current = true
+            navigate(`/admin/products/${adapted.id}`, { replace: true, state: location.state })
+            showToast('The previous save completed. Your later edits were recovered.')
+          } else {
+            setProduct(adapted)
+            setInitial(formFor(adapted, { ...catalog, products: [adapted] }))
+            operationKey.current = crypto.randomUUID()
+            expectedRevision.current = adapted.revision
+            submittedPayload.current = null
+            commitStarted.current = false
+            setConflictReview({ latest: result.product, completed: true })
+            setDraftNotice('A previous Save finished. Your later edits are still here and were not overwritten.')
+            await writeProductDraft({ scope: draftScope, operationKey: operationKey.current, expectedRevision: adapted.revision, form: live, pending: pendingFiles.map(({ clientImageKey, file }) => ({ clientImageKey, file })), commitStarted: false, commitPayload: null })
+          }
+          return false
+        }
+      }
+      if (result.operation?.state !== 'completed') {
+        for (let index = 0; index < pendingFiles.length; index += 1) {
+          const image = pendingFiles[index]
+          const staged = result.operation?.images?.some(({ key: stagedKey, state: imageState }) => stagedKey === image.clientImageKey && ['staged', 'promoting'].includes(imageState))
+          if (staged) {
+            setMediaState((current) => ({ ...current, pending: current.pending.map((item) => item.clientImageKey === image.clientImageKey ? { ...item, status: 'staged', error: '' } : item) }))
+            continue
+          }
+          setSaveProgress(`Uploading image ${index + 1} of ${pendingFiles.length}…`)
+          setMediaState((current) => ({ ...current, pending: current.pending.map((item) => item.clientImageKey === image.clientImageKey ? { ...item, status: 'uploading', error: '' } : item) }))
+          try {
+            await uploadProductSaveImage(key, image)
+            setMediaState((current) => ({ ...current, pending: current.pending.map((item) => item.clientImageKey === image.clientImageKey ? { ...item, status: 'staged', error: '' } : item) }))
+          } catch (error) {
+            setMediaState((current) => ({ ...current, pending: current.pending.map((item) => item.clientImageKey === image.clientImageKey ? { ...item, status: 'error', error: error.message } : item) }))
+            throw error
+          }
+        }
+        commitStarted.current = true
+        submittedPayload.current = payload
+        await draftWrite.current.catch(() => {})
+        await writeProductDraft({ scope: draftScope, operationKey: key, expectedRevision: expectedRevision.current, form: live, pending: pendingFiles.map(({ clientImageKey, file }) => ({ clientImageKey, file })), commitStarted: true, commitPayload: payload }).catch(() => setDraftNotice('Local recovery storage is unavailable. Keep this tab open until the save completes.'))
+        setSaveProgress('Saving product and image assignments…')
+        result = { product: await commitProductSaveOperation(key, payload) }
+      }
+      let stored = result.product
       const adopt = (value) => {
         const adapted = productForEditor(value)
         setProduct(adapted)
         const saved = formFor(adapted, { ...catalog, products: [adapted] })
         setInitial(saved)
         setForm(saved)
+        expectedRevision.current = adapted.revision
       }
+      if (status && stored.status !== status) stored = await setAdminProductStatus(stored.id, status)
+      draftEnabled.current = false
+      commitStarted.current = false
+      submittedPayload.current = null
+      await draftWrite.current.catch(() => {})
+      await removeProductDraft(draftScope).catch(() => {})
+      releaseProductMedia(media.pending)
+      mediaPreviews.current.clear()
+      setMediaState((current) => ({ ...current, pending: [] }))
+      adopt(stored)
+      operationKey.current = crypto.randomUUID()
+      expectedRevision.current = stored.revision
+      draftEnabled.current = true
+      setCheck(null)
+      setStockWarning(false)
+      setDraftNotice('')
+      setConflictReview(null)
       if (!product) {
-        adopt(stored)
-        sessionStorage.removeItem(CREATION_KEY_STORAGE)
-        sessionStorage.removeItem(CREATION_PENDING_STORAGE)
-        creationKey.current = null
-        adoptedId.current = stored.id
         allowNavigation.current = true
         navigate(`/admin/products/${stored.id}`, { replace: true, state: location.state })
       }
-      if (status && stored.status !== status) stored = await setAdminProductStatus(stored.id, status)
-      adopt(stored)
-      setCheck(null)
-      setStockWarning(false)
       showToast(status === 'active' ? 'Product activated.' : 'Product saved.')
       return true
     } catch (error) {
       if (error instanceof ApiError && error.code === 'stock_below_reserved') {
         setStockWarning(true)
       } else if (error instanceof ApiError && error.code === 'sku_taken') {
-        // Named on the exact input: the Product SKU, or a Variant's (payload index = its row; else its card).
         const rows = variantRows(live.groups, live.variants)
-        const found = Object.fromEntries(Object.entries(error.fields ?? { productSku: error.message }).map(([key, message]) => {
-          const index = /^variants\.(\d+)\.sku$/.exec(key)?.[1]
-          return [index == null ? API_FIELDS[key] ?? 'product-sku' : rows[index] ? `variant-${rows[index].key}-sku` : 'product-variants', message]
+        const found = Object.fromEntries(Object.entries(error.fields ?? { productSku: error.message }).map(([field, message]) => {
+          const index = /^variants\.(\d+)\.sku$/.exec(field)?.[1]
+          return [index == null ? API_FIELDS[field] ?? 'product-sku' : rows[index] ? `variant-${rows[index].key}-sku` : 'product-variants', message]
         }))
         setServerErrors(found)
-        const variant = Object.keys(found).find((key) => /^variant-.+-sku$/.test(key))
+        const variant = Object.keys(found).find((field) => /^variant-.+-sku$/.test(field))
         if (!found['product-sku'] && variant) setPanel('variants')
         setFocusId(found['product-sku'] ? 'product-sku' : variant ?? 'pe-manage-variants')
-        showToast(status === 'active' ? 'Product can’t be activated. Fix the highlighted fields.' : 'Couldn’t save the product. Fix the highlighted fields.', 'error')
-      } else if (error instanceof ApiError && error.code === 'product_creation_conflict') {
-        setServerErrors({ form: `${error.message} Refresh this page to open the product already created with this key.` })
-        showToast('This creation request already produced a different product. Refresh to recover it.', 'error')
+        showToast('Couldn’t save the product. Fix the highlighted fields.', 'error')
+      } else if (error instanceof ApiError && error.code === 'product_changed') {
+        setConflictReview({ revision: error.details?.revision ?? null, message: error.message })
+        setServerErrors({ form: 'This product changed elsewhere. Your draft and selected images are saved locally; review the latest version before retrying.' })
+        showToast('Product changed elsewhere. Review the latest version before retrying.', 'error')
       } else {
-        if (!product && error instanceof ApiError && error.status < 500) sessionStorage.removeItem(CREATION_PENDING_STORAGE)
         const mapped = error instanceof ApiError && error.fields
-          ? Object.fromEntries(Object.entries(error.fields).map(([key, message]) => [API_FIELDS[key] ?? key, message]))
-          : { form: 'Product could not be saved. Your changes are still here; try again.' }
+          ? Object.fromEntries(Object.entries(error.fields).map(([field, message]) => [API_FIELDS[field] ?? field, message]))
+          : { form: 'Product could not be saved. Your changes and images are still here; retry Save.' }
         setServerErrors(mapped)
         if (status === 'active') setCheck('activate')
-        showToast(status === 'active' ? 'Product can’t be activated. Fix the highlighted fields.' : 'Couldn’t save the product. Your changes are still here.', 'error')
+        showToast(status === 'active' ? 'Product can’t be activated. Fix the highlighted fields.' : 'Couldn’t save the product. Your changes and images are still here; retry Save.', 'error')
       }
       return false
     } finally {
+      setSaveProgress('')
       savingRef.current = false
       setSaving(false)
     }
@@ -842,6 +980,55 @@ function ProductEditor({ id }) {
     setCheck('activate')
     showToast('Product can’t be activated. Fix the highlighted fields.', 'error')
     focusFirst(found)
+  }
+
+  async function reviewLatestProduct() {
+    if (!product) return
+    try {
+      const latest = await getAdminProduct(product.id)
+      setConflictReview((current) => ({ ...current, latest }))
+    } catch { showToast('The latest product version could not be loaded. Try again.', 'error') }
+  }
+
+  async function keepDraftAfterReview() {
+    if (!conflictReview?.latest || !product) return
+    const latest = productForEditor(conflictReview.latest)
+    try {
+      try { await rebaseProductSaveOperation(operationKey.current, latest.revision) }
+      catch (error) {
+        if (!(error instanceof ApiError) || error.code !== 'save_operation_not_found') throw error
+        operationKey.current = crypto.randomUUID()
+      }
+      expectedRevision.current = latest.revision
+      setProduct(latest)
+      setInitial(formFor(latest, { ...catalog, products: [latest] }))
+      setConflictReview(null)
+      setServerErrors({})
+      await writeProductDraft({ scope: draftScope, operationKey: operationKey.current, expectedRevision: latest.revision, form, pending: media.pending.map(({ clientImageKey, file }) => ({ clientImageKey, file })), commitStarted: false, commitPayload: null })
+      submittedPayload.current = null
+      commitStarted.current = false
+      setDraftNotice('Your draft is based on the version you reviewed. Save again to apply it.')
+    } catch { showToast('The product changed again. Load the latest version and review it before retrying.', 'error') }
+  }
+
+  async function discardDraftForLatest() {
+    if (!conflictReview?.latest || !product) return
+    const latest = productForEditor(conflictReview.latest)
+    releaseProductMedia(media.pending)
+    mediaPreviews.current.clear()
+    setMediaState((current) => ({ ...current, pending: [] }))
+    const baseline = formFor(latest, { ...catalog, products: [latest] })
+    setProduct(latest)
+    setInitial(baseline)
+    setForm(baseline)
+    setConflictReview(null)
+    setServerErrors({})
+    expectedRevision.current = latest.revision
+    operationKey.current = crypto.randomUUID()
+    commitStarted.current = false
+    submittedPayload.current = null
+    await removeProductDraft(draftScope).catch(() => {})
+    setDraftNotice('Loaded the latest saved version; the local draft was discarded.')
   }
 
   const lifecycle = product ? productLifecycle(product) : 'draft'
@@ -898,74 +1085,24 @@ function ProductEditor({ id }) {
 
   // Media: images from this device (chosen or dropped), then uploaded; order, archive, restore ---------
   const spaces = MAX_IMAGES - form.images.length
-  // What another selection may still add, after the files already waiting.
-  const room = spaces - media.pending.length
-  const isUploading = media.pending.some((item) => item.status === 'uploading')
-  const readyToUpload = media.pending.filter((item) => item.status === 'pending')
-  const failedUploads = media.pending.filter((item) => item.status === 'error')
+  const room = spaces
+  const isUploading = saving && Boolean(saveProgress)
   const cardMenu = (src) => `[data-image="${CSS.escape(src)}"] .admin-row-action`
-  const retryButton = (src) => `[data-pending="${CSS.escape(src)}"] .pe-retry`
   function openMedia() {
     setMediaState((current) => ({ ...current, refused: [], summary: null, over: false }))
     setPanel('media')
   }
-  /** Chosen or dropped files wait as previews for Upload; a file of another type, over 3 MB or past the cap is turned away, and says why. */
+  /** Chosen files join the gallery immediately and receive stable keys for the staged-save API. */
   function choose(files) {
+    if (savingRef.current) return
     const selected = selectProductMedia(files, room)
-    selected.pending.forEach((item) => mediaPreviews.current.add(item.src))
-    setMedia({ pending: [...media.pending, ...selected.pending], refused: selected.refused, summary: null, over: false })
-  }
-  function unchoose(item) {
-    if (item.status === 'uploading') return
-    releaseProductMedia([item])
-    mediaPreviews.current.delete(item.src)
-    setMedia({ pending: media.pending.filter((other) => other !== item), refused: [], summary: null })
-    setFocusId('pe-media-drop')
-  }
-  /**
-   * Upload selected images to Media, then keep their returned ids and URLs in
-   * the mock Product association. Results stay in selection order.
-   */
-  async function uploadItems(chosen) {
-    if (!product) return []
-    if (mediaUploading.current) return
-    if (chosen.length === 0) return
-    mediaUploading.current = true
-    setMedia({ summary: null })
-    try {
-      const results = await uploadMediaBatch(chosen, {
-        onState(item, status, error) {
-          setMediaState((current) => ({
-            ...current,
-            pending: current.pending.map((pending) =>
-              pending.src === item.src ? { ...pending, status, error } : pending,
-            ),
-          }))
-        },
-      })
-      const successful = results.filter((result) => result.media)
-      const successfulUrls = new Set(successful.map(({ item }) => item.src))
-      releaseProductMedia(successful.map(({ item }) => item))
-      successfulUrls.forEach((src) => mediaPreviews.current.delete(src))
-      const { added } = mergeUploadedProductMedia([], results, form.name.trim())
-      if (added.length > 0) {
-        setForm((current) => ({ ...current, images: [...current.images, ...added] }))
-      }
-      const failed = results.filter((result) => result.error)
-      setMediaState((current) => ({
-        ...current,
-        pending: current.pending.filter((item) => !successfulUrls.has(item.src)),
-        refused: [],
-        summary: summarizeMediaUpload(results),
-      }))
-      setFocusId(failed.length > 0 ? retryButton(failed[0].item.src) : cardMenu(added[0].src))
-      return results
-    } finally {
-      mediaUploading.current = false
-    }
-  }
-  function uploadChosen() {
-    return uploadItems(readyToUpload.length > 0 ? readyToUpload : failedUploads)
+    const keyed = selected.pending.map((item) => {
+      const clientImageKey = crypto.randomUUID()
+      mediaPreviews.current.add(item.src)
+      return { ...item, clientImageKey, stagedImageKey: clientImageKey, id: clientImageKey }
+    })
+    setForm((current) => ({ ...current, images: [...current.images, ...keyed.map((item) => ({ ...item, fileName: item.file.name, alt: '' }))] }))
+    setMedia({ pending: [...media.pending, ...keyed], refused: selected.refused, summary: null, over: false })
   }
   function moveImage(index, to) {
     const images = [...form.images]
@@ -975,7 +1112,20 @@ function ProductEditor({ id }) {
     setFocusId(cardMenu(moved.src))
   }
   function archiveImage(index) {
+    if (savingRef.current) return
+    const target = form.images[index]
+    const pending = media.pending.find((item) => item.clientImageKey === target.stagedImageKey)
+    if (pending) {
+      releaseProductMedia([pending])
+      mediaPreviews.current.delete(pending.src)
+      setMedia({ pending: media.pending.filter((item) => item !== pending) })
+    }
     const images = form.images.filter((_, i) => i !== index)
+    if (pending) {
+      update({ images })
+      setFocusId(images[index] ? cardMenu(images[index].src) : 'pe-media-drop')
+      return
+    }
     update({ images, archivedImages: [form.images[index], ...form.archivedImages] })
     const next = images[index] ?? images[index - 1]
     setFocusId(next ? cardMenu(next.src) : 'pe-media-drop')
@@ -986,15 +1136,6 @@ function ProductEditor({ id }) {
     update({ images: [...form.images, form.archivedImages[index]], archivedImages })
     const next = archivedImages[index] ?? archivedImages[index - 1]
     setFocusId(next ? cardMenu(next.src) : 'pe-media-tab-active')
-  }
-  const setAlt = (index, alt) => update({ images: form.images.map((item, i) => (i === index ? { ...item, alt } : item)) })
-  function describe(index) {
-    setMedia({ describing: index })
-    setFocusId(`product-image-${index}`)
-  }
-  function doneDescribing(index) {
-    if (!form.images[index]?.alt.trim()) return
-    setMedia({ describing: null })
   }
   function switchTab(tab, focus = false) {
     setMedia({ tab })
@@ -1035,7 +1176,7 @@ function ProductEditor({ id }) {
   const cover = form.images[0]
   const close = () => setPanel(null)
   const closeMedia = () => {
-    if (mediaUploading.current) return
+    if (saving) return
     setPanel(null)
   }
   const groupNames = valued.map((group) => group.name.trim()).filter(Boolean)
@@ -1044,9 +1185,11 @@ function ProductEditor({ id }) {
   const menuItems = product && [
     ...MOVES[lifecycle].map((to) => ({
       ...MOVE_ITEMS[to],
+      disabled: saving || undefined,
+      disabledReason: saving ? 'Wait for the current save to finish.' : undefined,
       onSelect: () => moveStatus(to),
     })),
-    { label: 'Delete product', icon: 'trash', tone: 'danger', onSelect: () => setConfirming(true) },
+    { label: 'Delete product', icon: 'trash', tone: 'danger', disabled: saving || undefined, disabledReason: saving ? 'Wait for the current save to finish.' : undefined, onSelect: () => setConfirming(true) },
   ]
 
   return (
@@ -1069,8 +1212,12 @@ function ProductEditor({ id }) {
       </header>
 
       <form id="product-form" className="admin-editor" onSubmit={save} noValidate aria-busy={saving || undefined}>
-        {errors.form && <p className="field__message field__message--error" role="alert">{errors.form}</p>}
-        <div className="admin-editor__main">
+        {(errors.form || draftNotice || saveProgress) && <div className="admin-editor__status">
+          {errors.form && <p className="field__message field__message--error" role="alert">{errors.form}</p>}
+          {draftNotice && <p className="admin-hint" role="status">{draftNotice}</p>}
+          {saveProgress && <p className="admin-hint" role="status" aria-live="polite">{saveProgress}</p>}
+        </div>}
+        <div className="admin-editor__main" inert={saving}>
           <Card title="Product basics" icon="products" description="Set the essential information about your product.">
             <div className="admin-fields pe-fields">
               <Input {...field('name', 'name')} label="Name" maxLength={80} required />
@@ -1137,7 +1284,7 @@ function ProductEditor({ id }) {
           </Card>
         </div>
 
-        <div className="admin-editor__side">
+        <div className="admin-editor__side" inert={saving}>
           <section className={`admin-card pe-media${problems.media.length ? ' has-error' : ''}`} aria-labelledby="pe-media-title">
             <span className="pe-thumb pe-thumb--small">{cover ? <img src={cover.src} alt="" /> : <span>No image</span>}</span>
             <div className="pe-media__text">
@@ -1198,7 +1345,7 @@ function ProductEditor({ id }) {
         actions={
           <>
             <p className="pe-dialog__count">
-              {form.images.length} of {MAX_IMAGES} active images{media.pending.length > 0 && `; ${media.pending.length} selected`}.
+              {form.images.length} of {MAX_IMAGES} active images{media.pending.length > 0 && `; ${media.pending.length} waiting for Save`}.
             </p>
             <Button className="button--compact" onClick={closeMedia} disabled={isUploading}>
               Done
@@ -1276,72 +1423,33 @@ function ProductEditor({ id }) {
               </ul>
             </div>
           )}
-          {media.pending.length > 0 && (
-            <ul className="pe-pending" aria-label="Selected images, not uploaded yet" aria-busy={isUploading || undefined}>
-              {media.pending.map((item) => (
-                <li className="pe-pending__item" key={item.src} data-pending={item.src}>
-                  <img src={item.src} alt="" />
-                  <span className="pe-pending__details">
-                    <span className="pe-pending__name">{item.file.name}</span>
-                    <span className={`pe-pending__status is-${item.status}`}>
-                      {item.status === 'pending' ? (product ? 'Ready to upload' : 'Ready after the product is saved') : item.status === 'uploading' ? 'Uploading\u2026' : 'Upload failed'}
-                    </span>
-                    {item.error && <span className="pe-pending__error">{item.error}</span>}
-                  </span>
-                  <span className="pe-pending__actions">
-                    {product && item.status === 'error' && (
-                      <button className="pe-text-button pe-retry" type="button" onClick={() => uploadItems([item])}>
-                        Retry<span className="visually-hidden"> {item.file.name}</span>
-                      </button>
-                    )}
-                    <button className="pe-text-button" type="button" disabled={item.status === 'uploading'} onClick={() => unchoose(item)}>
-                      Remove<span className="visually-hidden"> {item.file.name}</span>
-                    </button>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-          {media.summary && (
-            <p className={`pe-media-summary is-${media.summary.tone}`} role="status" aria-live="polite">
-              {media.summary.text}
-            </p>
-          )}
           <p className="pe-media-limits" id="pe-media-limits">
             {room > 0
               ? `${plural(room, 'space')} remaining.`
               : spaces > 0
                 ? 'No space remaining after the selected images.'
                 : 'The gallery is full: archive an image to add another.'}{' '}
-            {product ? 'Uploaded files and their Product assignment persist when you save the Product.' : 'Selected files stay on this device until you save the Product.'}
+            Selected files save with the product. Remove an image here to keep it out of the gallery.
           </p>
-          <Button
-            className="pe-upload"
-            disabled={!product || (readyToUpload.length === 0 && failedUploads.length === 0)}
-            loading={isUploading}
-            loadingText={'Uploading\u2026'}
-            onClick={uploadChosen}
-          >
-            {!product
-              ? 'Save product before uploading'
-              : readyToUpload.length > 0
-              ? `Upload selected images (${readyToUpload.length})`
-              : failedUploads.length > 0
-                ? `Retry failed uploads (${failedUploads.length})`
-                : 'Upload selected images'}
+          <Button className="pe-upload" disabled={!media.pending.some(({ clientImageKey, file }) => clientImageKey && file) || isUploading} loading={isUploading} loadingText="Uploading…" onClick={uploadSelectedImages}>
+            Upload selected images{media.pending.length > 0 ? ` (${media.pending.length})` : ''}
           </Button>
+          {saveProgress && <p className="pe-media-summary is-warning" role="status" aria-live="polite">{saveProgress}</p>}
           {errors['product-images'] && <p className="field__message field__message--error pe-media-error">{errors['product-images']}</p>}
           {form.images.length === 0 ? (
             <p className="pe-empty">No images yet: the storefront shows its empty photo slot.</p>
           ) : (
             <ol className="pe-media-grid" aria-label="Product images, the first is the primary image">
               {form.images.map((image, index) => {
-                const editing = media.describing === index || !image.alt.trim() || Boolean(errors[`product-image-${index}`])
+                const pendingUpload = media.pending.find((item) => item.clientImageKey === image.stagedImageKey)
                 return (
                   <li className={`pe-media-card${index === 0 ? ' is-primary' : ''}`} key={image.src} data-image={image.src}>
                     <div className="pe-media-card__preview">
                       <img src={image.src} alt="" />
                       {index === 0 && <span className="pe-media-card__primary">Primary</span>}
+                      {pendingUpload && <span className={`pe-media-card__upload is-${pendingUpload.status}`} role="status">
+                        {pendingUpload.status === 'pending' ? 'Ready to save' : pendingUpload.status === 'uploading' ? 'Uploading…' : pendingUpload.status === 'staged' ? 'Uploaded securely' : 'Upload failed · Save to retry'}
+                      </span>}
                       <RowMenu
                         label={`Actions for image ${index + 1}`}
                         items={[
@@ -1352,36 +1460,14 @@ function ProductEditor({ id }) {
                               ]
                             : []),
                           ...(index < form.images.length - 1 ? [{ label: 'Move later', icon: 'next', onSelect: () => moveImage(index, index + 1) }] : []),
-                          { label: 'Edit description', icon: 'edit', onSelect: () => describe(index) },
                           { label: 'Archive', icon: 'archive', tone: 'warning', onSelect: () => archiveImage(index) },
                         ]}
                       />
                     </div>
                     <div className="pe-media-card__caption">
-                      {editing ? (
-                        <Input
-                          id={`product-image-${index}`}
-                          label={
-                            <>
-                              Description<span className="visually-hidden"> of image {index + 1}</span>
-                            </>
-                          }
-                          value={image.alt}
-                          maxLength={120}
-                          error={errors[`product-image-${index}`]}
-                          onChange={(event) => setAlt(index, event.target.value)}
-                          onBlur={() => doneDescribing(index)}
-                          onKeyDown={(event) => {
-                            if (event.key !== 'Enter') return
-                            event.preventDefault()
-                            doneDescribing(index)
-                            setFocusId(cardMenu(image.src))
-                          }}
-                        />
-                      ) : (
-                        <p className="pe-media-card__label">{image.alt}</p>
-                      )}
+                      {image.alt && <p className="pe-media-card__label">{image.alt}</p>}
                       <p className="pe-media-card__file">{fileName(image)}</p>
+                      {pendingUpload?.error && <p className="pe-media-card__error" role="alert">{pendingUpload.error}</p>}
                     </div>
                   </li>
                 )
@@ -1556,20 +1642,6 @@ function ProductEditor({ id }) {
                                   {adjustError}
                                 </span>
                               )}
-                            </div>
-                            <div className="field pe-value-image">
-                              <label className="field__label" htmlFor={`product-group-${index}-image-${position}`}>
-                                Image for {name} <span className="field__optional">(optional)</span>
-                              </label>
-                              <select
-                                id={`product-group-${index}-image-${position}`}
-                                className="field__control"
-                                value={value.imageId ?? ''}
-                                onChange={(event) => setValue(index, position, { imageId: event.target.value })}
-                              >
-                                <option value="">Use gallery or variant image</option>
-                                {form.images.filter((image) => image.id).map((image) => <option key={image.id} value={image.id}>{image.alt || image.fileName || 'Product image'}</option>)}
-                              </select>
                             </div>
                             <StatusBadge status={value.active ? 'active' : 'archived'} />
                             {value.isNew ? (
@@ -1753,6 +1825,33 @@ function ProductEditor({ id }) {
             )
           })}
         </ol>
+      </Modal>
+
+      <Modal
+        open={Boolean(conflictReview)}
+        onClose={() => setConflictReview(null)}
+        title={conflictReview?.completed ? 'Save completed with later edits pending' : 'Review the latest product version'}
+        actions={
+          conflictReview?.completed
+            ? <Button className="button--compact" onClick={() => setConflictReview(null)}>Continue editing</Button>
+            : conflictReview?.latest
+              ? <>
+                  <Button variant="secondary" onClick={discardDraftForLatest}>Discard draft and load latest</Button>
+                  <Button className="button--compact" onClick={keepDraftAfterReview}>Keep my draft and retry</Button>
+                </>
+              : <Button className="button--compact" onClick={reviewLatestProduct}>Load latest version</Button>
+        }
+      >
+        {conflictReview?.completed ? (
+          <p>The previous Save completed. Your newer local edits and selected images remain in the editor. Review the saved version, then Save again to apply those later edits.</p>
+        ) : conflictReview?.latest ? (
+          <>
+            <p><strong>Latest saved version:</strong> {conflictReview.latest.name || 'Untitled product'} · {conflictReview.latest.revision}</p>
+            <p>Your draft remains intact. Keeping it will save the reviewed draft against this latest revision; fields changed by another editor may be replaced by your draft.</p>
+          </>
+        ) : (
+          <p>{conflictReview?.message ?? 'This product changed after you opened it. Your draft is preserved locally. Load the latest version to compare before retrying.'}</p>
+        )}
       </Modal>
 
       {product && (

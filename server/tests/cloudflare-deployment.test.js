@@ -120,7 +120,7 @@ test('legacy local media paths never fall through to SPA HTML', async () => {
   }
 })
 
-test('API methods, query, cookies, Origin, content type, and bodies are preserved', async () => {
+test('API requests preserve normal data while stripping forged internal-job headers', async () => {
   for (const method of ['POST', 'PATCH', 'DELETE']) {
     const adapter = adapters()
     const body = method === 'PATCH' ? new Uint8Array([0, 1, 2, 255]) : JSON.stringify({ method })
@@ -131,6 +131,7 @@ test('API methods, query, cookies, Origin, content type, and bodies are preserve
         Cookie: 'sf_admin=opaque-session',
         Origin: 'https://specialfindslb.com',
         'X-Request-ID': 'request-id',
+        'X-SF-Internal-Job': 'staged-media-cleanup-v1',
       },
       body,
     })
@@ -141,6 +142,7 @@ test('API methods, query, cookies, Origin, content type, and bodies are preserve
     assert.equal(forwarded.headers.get('cookie'), 'sf_admin=opaque-session')
     assert.equal(forwarded.headers.get('origin'), 'https://specialfindslb.com')
     assert.equal(forwarded.headers.get('x-request-id'), 'request-id')
+    assert.equal(forwarded.headers.get('x-sf-internal-job'), null)
     assert.deepEqual(new Uint8Array(await forwarded.arrayBuffer()), new Uint8Array(body instanceof Uint8Array ? body : new TextEncoder().encode(body)))
   }
 
@@ -253,6 +255,8 @@ test('Wrangler config is non-secret, single-instance and SPA-safe, with the apex
   const config = JSON.parse(await readFile(rootFile('wrangler.jsonc'), 'utf8'))
   assert.equal(config.workers_dev, false)
   assert.equal(config.preview_urls, false)
+  assert.deepEqual(config.triggers.crons, ['0 * * * *'])
+  assert.deepEqual(config.env.staging.triggers.crons, [])
   assert.deepEqual(config.routes, [{ pattern: 'specialfindslb.com', custom_domain: true }, { pattern: 'www.specialfindslb.com', custom_domain: true }])
   // Every deploy rebuilds dist/ for production and refuses an artifact built for anything else.
   assert.equal(config.build.command, 'npm run build && node cloudflare/check-dist.js production')
@@ -272,10 +276,11 @@ test('Wrangler config is non-secret, single-instance and SPA-safe, with the apex
   assert.equal(config.vars.NODE_ENV, 'production')
   assert.equal(config.vars.APP_ORIGIN, 'https://specialfindslb.com')
   assert.equal(config.vars.R2_BUCKET_NAME, 'special-finds-media-production', 'a new, empty bucket; the retained one keeps old QA uploads')
+  assert.equal(config.vars.R2_STAGING_BUCKET_NAME, 'special-finds-media-quarantine-production')
   // The production Admin surface's Access application (path-based on the apex, 2026-10-25).
   assert.deepEqual([config.vars.ACCESS_TEAM_DOMAIN, config.vars.ACCESS_AUD], ['specialfindslb.cloudflareaccess.com', 'f35b2a74e78d0020772e83f16fa6ae8ee24285b7b317a1e7e0027ddfa95b1a4a'])
   assert.equal(config.vars.TRUST_PROXY, '1')
-  for (const name of ['DATABASE_URL', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'RESEND_API_KEY']) {
+  for (const name of ['DATABASE_URL', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_STAGING_ACCESS_KEY_ID', 'R2_STAGING_SECRET_ACCESS_KEY', 'RESEND_API_KEY']) {
     assert.equal(name in config.vars, false, name)
   }
 })
@@ -361,6 +366,8 @@ test('Worker uses one named Container and its WebSocket-capable fetch method', a
   assert.match(worker, /pingEndpoint = 'localhost\/api\/v1\/health\/live'/)
   assert.doesNotMatch(worker, /containerFetch|new WebSocket|Authorization/)
   assert.match(worker, /routeDeployment\(request, env,/)
+  assert.match(worker, /staged media cleanup dispatch failed/)
+  assert.match(worker, /throw Object\.assign\(new Error\(`Staged media cleanup returned HTTP/)
   assert.doesNotMatch(await readFile(rootFile('cloudflare/access.js'), 'utf8'), /Authorization/)
   // A running Container started from another configuration (credentials, MAINTENANCE_MODE) is stopped when the object
   // starts on a new Worker version; rehearsed on Cloudflare 2026-10-23. Staging sleeps when idle, production never.

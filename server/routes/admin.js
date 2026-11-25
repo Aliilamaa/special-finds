@@ -7,12 +7,13 @@ import { createInventoryRouter } from './inventory.js'
 import { createMediaUploadRouter } from './media.js'
 import { createAdminOrdersRouter, createFinanceRouter, createNotificationsRouter } from './orders.js'
 import { createProductsRouter } from './products.js'
+import { createProductSaveOperationsRouter } from './productSaveOperations.js'
 import { createStoreDetailsRouter } from './storeDetails.js'
 import { createWebsiteContentRouter } from './websiteContent.js'
 import { createAccountRouter } from './account.js'
 import { validateCheckoutStatus } from '../validation/orders.js'
 
-export function createAdminRouter({ requireAdmin, authService, brandService, categoryService, inventoryService, mediaService, orderService, productService, securityService, storeDetailsService, websiteContentService }) {
+export function createAdminRouter({ requireAdmin, authService, brandService, categoryService, inventoryService, mediaService, orderService, productService, productSaveService, securityService, storeDetailsService, websiteContentService }) {
   const router = Router(ROUTER_OPTIONS)
   router.use(requireAdmin)
   router.use('/media', createMediaUploadRouter({ service: mediaService }))
@@ -20,6 +21,7 @@ export function createAdminRouter({ requireAdmin, authService, brandService, cat
   router.use('/account', createAccountRouter({ authService }))
   router.use('/brands', createBrandsRouter({ service: brandService }))
   router.use('/products', createProductsRouter({ service: productService }))
+  router.use('/product-save-operations', createProductSaveOperationsRouter({ service: productSaveService }))
   router.use('/inventory', createInventoryRouter({ service: inventoryService }))
   router.use('/orders', createAdminOrdersRouter({ service: orderService }))
   router.use('/finance', createFinanceRouter({ service: orderService }))
