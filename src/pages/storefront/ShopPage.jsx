@@ -123,7 +123,8 @@ function ShopPage() {
   const resultsSectionRef = useRef(null)
   const resultsTitleRef = useRef(null)
   const pendingRevealRef = useRef(false)
-  const revealRef = useScrollReveal()
+  // Large catalogues can exceed the viewport, so any intersection should reveal them.
+  const revealRef = useScrollReveal(true, { threshold: 0 })
 
   // The URL is the only source of truth; unknown values are ignored. A search
   // longer than the API takes is cut to that length, and shown as cut.

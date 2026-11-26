@@ -106,6 +106,12 @@ test('homepage sections reveal once with IntersectionObserver and stay visible w
   assert.match(files.shop, /className="shop-results sf-reveal"/)
 })
 
+test('Shop reveals tall catalogues as soon as any part of the results section intersects', () => {
+  assert.match(files.revealHook, /threshold = 0\.08/)
+  assert.match(files.revealHook, /\{ threshold, rootMargin: '0px 0px -48px 0px' \}/)
+  assert.match(files.shop, /useScrollReveal\(true, \{ threshold: 0 \}\)/)
+})
+
 test('Home empty sections render nothing and failures use the compact retry notice', () => {
   assert.match(files.home, /\{bestSellers\.length > 0 && \(/)
   assert.match(files.home, /\{kdPicks\.length > 0 && \(/)
