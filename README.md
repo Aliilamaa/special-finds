@@ -1,171 +1,173 @@
 # Special Finds
 
-Special Finds (signature: *by kd*) is a boutique online store run by one owner, kd. It sells a hand-picked range of fashion and accessories from several brands. Shoppers, many arriving from Instagram on their phones, can browse, order as guests and track their order without an account. The owner runs the whole shop from one Admin area.
+**Special Finds by kd** is a production e-commerce platform for a Lebanese boutique offering a curated collection of fashion and accessories from multiple brands.
 
-This repository holds the **frontend**: the customer storefront and the Admin interface. Both run on mock data for now. The backend, API, database and authentication are **not implemented yet** (see [Current status](#current-status)).
+The platform combines a customer-facing storefront with an authenticated administration dashboard, allowing customers to browse, place orders without creating an account, and track their purchases while the store owner manages the catalogue, inventory, orders, and store operations.
+
+**Live website:** [specialfindslb.com](https://specialfindslb.com)
+
+**Project status:** Live in production, accepting and processing real customer orders.
 
 ## Tech stack
 
-| Area | Choice |
+| Area | Technology |
 | --- | --- |
-| Language | JavaScript (ES modules, JSX) |
-| UI | React 19 |
-| Routing | React Router 7 (`react-router-dom`) |
-| Build and dev server | Vite 8 with `@vitejs/plugin-react` |
-| Styling | Plain CSS with design tokens in `src/styles/tokens.css`; no CSS framework |
-| State | React state, plus a small in-memory session store (`useSyncExternalStore`) shared by the storefront and Admin |
-| Linting | oxlint (React and oxc plugins, see `.oxlintrc.json`) |
-| Fonts | Cormorant Garamond, Inter and Dancing Script, loaded from Google Fonts in `index.html` |
-
-There is no TypeScript, no CSS framework and no state-management library.
+| Frontend | React 19, JavaScript (ES modules and JSX) |
+| Routing | React Router 7 |
+| Build tooling | Vite 8 |
+| Styling | Plain CSS with reusable design tokens and components |
+| Backend | API services with server-side validation and business logic |
+| Database | PostgreSQL |
+| Hosting and infrastructure | Cloudflare Workers and Containers |
+| Media storage | Cloudflare R2 |
+| Linting | oxlint |
+| Browser quality assurance | Playwright |
 
 ## Storefront features
 
-| Route | What it does |
+| Feature | Description |
 | --- | --- |
-| `/` Home | New arrivals and KD Recommendations rails, Shop by category cards, and a brand wall. An announcement bar shows while the free-delivery promotion is on. |
-| `/shop` Shop | The full catalogue with search, a nested category filter, a brand filter and price sorting. Filters live in the address (`?q=`, `?category=`, `?brand=`, `?sort=`), so they can be linked and shared. |
-| `/product/:slug` Product page | Photo gallery, option choices (such as colour and size) with sold-out and unavailable states, sale prices, quantity limited to stock, and Add to Cart. When every option is chosen and that variant has its own gallery image, the main photo switches to it. |
-| Cart drawer | Opens from the header. Quantity steppers, remove, totals, and up to three KD Recommendations not already in the cart. |
-| `/checkout` | Guest checkout with contact and delivery details, a delivery zone (Inside or Outside Beirut), the order summary and Cash on Delivery. |
-| `/checkout/confirmation` | The placed order: its tracking ID (with a copy button), the items and totals. |
-| `/track-order` | Look up an order with its tracking ID **and** the phone number used at checkout. |
+| Home | Full-width hero carousel, new arrivals, KD Recommendations, category and brand discovery, and configurable announcements. |
+| Shop | Product catalogue with search, category and brand filters, and price sorting. |
+| Product pages | Product galleries, pricing and sale pricing, selectable options and variants, stock-aware availability, and variant-specific images. |
+| Cart | Quantity adjustment, item removal, pricing summaries, and up to three KD Recommendations drawn from the shared recommendation list. |
+| Guest checkout | Customer contact and delivery details, delivery fees, and Cash on Delivery order placement. |
+| Order confirmation | Order summary and a customer-facing tracking identifier. |
+| Order tracking | Customers can look up their order using its tracking identifier and the phone number used during checkout. |
+| Store policies | Customer-facing policies and store information managed through the administration dashboard. |
 
-The header also has product search, category navigation and a "DM Us Now" link to Instagram. The storefront is built mobile-first and follows the accessibility conventions documented in `DESIGN.md` (visible focus, labelled controls, reduced-motion support).
+The storefront is designed for mobile and desktop, with responsive navigation, reusable components, accessible controls, and a consistent visual identity.
 
-## Admin features
+## Administration dashboard
 
-The Admin lives under `/admin`. There is no sign-in yet.
+The administration dashboard is accessible to authenticated, authorized staff. It is connected to the backend and persistent database rather than a simulated catalogue.
 
-| Section | What it does |
+| Module | Description |
 | --- | --- |
-| Overview | New orders, orders in progress, pending Cash on Delivery payments and revenue, plus recent orders, a revenue chart, inventory alerts and top-selling products (units sold in the last 30 days). |
-| Orders | Every order, with status tabs, search by order number, a period filter and a read-only details drawer. |
-| Products | A filterable product list and a full product editor (see below). |
-| Categories | Top-level categories as cards. Subcategories can nest to any depth. Add, edit (name, image, parent, display order, status) and archive. |
-| Brands | A card grid with All / Active / Archived tabs, search and sort. Add, edit (name, logo, display order, status), archive, and delete (only brands no product uses). |
-| Inventory | One row per variant (SKU) with its stock on hand, low-stock threshold and state, plus filters. Each row has Threshold, History and Adjust (with a reason). |
-| Transactions | Cash on Delivery money states per order: collected, pending collection, not collected. |
-| Revenue | Collected revenue, a daily revenue chart and a Cash on Delivery summary. |
-| Store Details | Contact details, the new-order email, the free-delivery promotion, and the Inside / Outside Beirut delivery fees. |
-| Website Content | The announcement bar, a text bar and four store policies, each saved as numbered versions. |
+| Overview | Operational summaries, recent orders, revenue information, inventory alerts, and product performance. |
+| Orders | Order search, filtering, order details, and order management. |
+| Products | Product creation and editing, pricing, media, options, variants, availability, and merchandising controls. |
+| Categories | Hierarchical category management and storefront organization. |
+| Brands | Brand creation, editing, logos, and status management. |
+| Inventory | Variant-level stock management, low-stock thresholds, adjustments, and inventory history. |
+| Transactions | Payment collection records and administrative payment tracking. |
+| Revenue | Revenue reporting and payment summaries. |
+| Store Details | Store contact information, delivery settings, and free-delivery promotion controls. |
+| Website Content | Storefront content, announcements, and store policies. |
 
-The **product editor** covers:
+### Product and catalogue management
 
-- **Product details:** name, brand, category, SKU, base and sale price, a description, and the New Arrival and KD Recommendation checkboxes (with the KD order).
-- **Lifecycle menu:** Activate, Return to Draft, Archive, and Delete (after confirmation).
-- **Manage product media:** gallery order, the primary image, and archived images. Existing image descriptions are preserved as metadata; normal uploads do not require a description.
-- **Product options:** option types and values, each Active or Archived, and per-value price adjustments.
-- **Product variants:** SKU, regular and sale price, stock, and an optional gallery image per variant.
+The product editor supports:
 
-Successful saves keep you where you are and confirm with a short success toast. The notification bell is reserved for order events (new orders).
+- Product names, descriptions, prices, SKUs, and required brand and category assignments.
+- Draft, active, and archived product lifecycle states.
+- Product galleries, primary images, and media management.
+- Configurable option types, option values, and product variants.
+- Variant-level SKUs, pricing, sale pricing, inventory, and images.
+- Option-value images for variant-specific merchandising.
+- New Arrival and KD Recommendation controls, including recommendation priority.
+- Staged editing and saving of product data and media.
 
-## Local product editor browser QA
-
-The reusable Playwright suite targets only the local development app. Start the local API and Vite app with the repository's local configuration, then run `npm run qa:browser`. It opens an isolated Chromium profile and pauses at the local Admin login if needed; sign in there and the suite continues after `/api/v1/auth/me` confirms the session twice. Credentials are never read or saved by the harness. `npm run qa:auth` can be used to verify a previously retained profile. The profile lives in the operating system temp directory at `special-finds-qa-chromium`, outside Git.
-
-Run `npm run qa:browser` to exercise product creation, media staging, save/recovery behavior, variants, and responsive editor layouts. Set `SF_QA_BASE_URL` only to a local or isolated QA app URL. Screenshots, generated harmless PNGs, and the JSON report are written under the OS temp directory `special-finds-qa-results` and are not checked into the repository. To keep artifacts somewhere else, set `SF_QA_OUTPUT_DIR` to a local output directory. The suite creates clearly marked `SF QA` draft products and archives them after successful completion; if a run stops early, review the Admin product list and archive any remaining `SF QA` records manually. Storefront areas that require configured content are reported separately from product editor coverage.
+Product changes are persisted through the backend. The storefront reflects the published catalogue and applicable availability rather than relying on temporary client-side data.
 
 ## Business rules
 
-- **Guest checkout only.** Shoppers have no accounts. Checkout requires a full name, phone, email, area/city, delivery zone and address. The building and delivery notes are optional.
-- **Cash on Delivery** is the only payment method.
-- **Phone numbers** must be Lebanese. They are normalised to `+961…`.
-- **Delivery fee:**
-  - While the free-delivery promotion is on, delivery is free in every zone.
-  - Otherwise the shopper picks Inside or Outside Beirut and pays that zone's fee from Store Details.
-  - A fee that has not been set shows as "To be confirmed" and is never invented.
-- **Orders are snapshots.** An order keeps its items, prices, delivery zone and the fee it was charged. Later changes to the catalogue or to Store Details never rewrite a placed order.
-- **Two order identifiers.**
-  - Shoppers use a tracking ID like `SF-7KQ2MX`.
-  - Admin uses order numbers like `#001`.
-  - Track Order needs both the tracking ID and the phone number, and gives the same neutral answer for any mismatch.
-- **Money** is stored as integer cents and shown in US dollars.
-- **Product lifecycle.**
-  - Products are Draft, Active or Archived, and only Active products appear on the storefront.
-  - New products are saved as Drafts.
-  - Archived categories and brands leave the storefront's menus and filters, but their products stay on sale.
-- **Variants** are every combination of a product's active option values. A variant's own price overrides the calculated price (the base price plus the values' price adjustments).
-- **Low stock** applies only to variants with an explicitly saved threshold. There is no default threshold.
-- **Stock** can never go below zero, and the cart never holds more than a variant's stock.
-- **KD Recommendations** follow kd's chosen order (1 shows first). Sold-out picks are hidden until they are restocked.
+- **Guest checkout only:** Customers can place and track orders without registering an account.
+- **Cash on Delivery:** The public checkout supports Cash on Delivery only. Authorized staff can record verified Whish payments internally; Whish is not offered as a customer-facing checkout option.
+- **Delivery:** Configurable delivery fees distinguish between Inside Beirut and Outside Beirut. A free-delivery promotion can be enabled by the store administrator.
+- **Order integrity:** Placed orders retain their original item details, prices, delivery zone, and charged delivery fee, so subsequent catalogue changes do not rewrite historical orders.
+- **Order tracking:** Customers use a tracking identifier and the phone number associated with their order. Administrative order numbers are separate.
+- **Currency:** Prices are displayed in US dollars, with monetary values handled in integer cents.
+- **Product lifecycle:** Products are managed through draft, active, and archived states. Only eligible active products are presented to customers.
+- **Product categorization:** Brand and category assignments are required when creating or editing products.
+- **Inventory:** Stock is tracked at variant level. Ordering is constrained by product availability, and stock must not become negative.
+- **Recommendations:** The homepage and cart use a shared KD Recommendation source and priority order. The cart displays up to three eligible recommendations, including when the cart is empty.
 
-## Getting started
+## Architecture
 
-### Requirements
+Special Finds is a full-stack application. The customer storefront and administrative interface communicate with backend APIs responsible for business operations, validation, authorization, and persistent data access.
 
-- Node.js `^20.19.0` or `>=22.12.0` (required by Vite 8)
-- npm
+At a high level:
 
-### Install and run
+```text
+Customer storefront / Admin dashboard
+                 |
+                 v
+         Cloudflare / API layer
+                 |
+          Backend services
+           /            \
+          v              v
+     PostgreSQL     Cloudflare R2
+   (application data)  (media)
+```
+
+PostgreSQL stores the operational data required by the application, while R2 handles product and other store media. The frontend is built with React and delivered through the Cloudflare production infrastructure.
+
+### Design system
+
+The interface uses a shared design system across the storefront and Admin, including typography, spacing, design tokens, components, and responsive layouts.
+
+- [DESIGN.md](DESIGN.md) — design-system reference.
+- [PRODUCT.md](PRODUCT.md) — product context and business principles.
+
+## Local development
+
+### Prerequisites
+
+- Node.js 22 (22.12 or later) and npm.
+- A local or isolated PostgreSQL database.
+- The repository's development configuration for the API and any required services.
+
+### Frontend development
+
+From the repository root:
 
 ```bash
 npm install
 npm run dev
 ```
 
-Then open the URL Vite prints (by default `http://localhost:5173`):
+Vite prints the local frontend URL, typically `http://localhost:5173`.
 
-- Storefront: `/`
-- Admin: `/admin`
+The main storefront is available at `/`, and the administration dashboard is available at `/admin` with authentication.
 
-In development, a component preview page is also available at `/components`.
+For full-stack development, also configure and start the local backend and database using the repository's current development configuration and scripts. Use `npm run` to list the available npm scripts. Do not connect local development or test runs to the production database.
 
-### Available scripts
+### Development and verification scripts
 
-| Script | What it does |
+| Script | Purpose |
 | --- | --- |
-| `npm run dev` | Start the Vite development server with hot module replacement. |
-| `npm run build` | Build the production bundle into `dist/`. |
-| `npm run preview` | Serve the production build locally for a final check. |
-| `npm run lint` | Run oxlint over the project. |
+| `npm run dev` | Start the frontend development server. |
+| `npm run build` | Build the frontend for production. |
+| `npm run preview` | Preview the production frontend build locally. |
+| `npm run lint` | Run static lint checks. |
+| `npm run qa:browser` | Run local browser QA for product editing and related workflows. |
+| `npm run qa:auth` | Verify authentication for a retained local QA browser profile. |
+| `npm run check:public` | Run public-facing application verification checks. |
 
-There is no test runner configured in `package.json` yet.
+## Testing and quality assurance
 
-## Project structure
+The project includes automated tests and verification workflows covering application behavior, frontend regressions, and backend functionality. Browser-based QA exercises product creation, media staging, product saving and recovery, options, variants, and responsive product editor layouts.
 
-```text
-special-finds/
-├── index.html            App shell: metadata, fonts, root element
-├── src/
-│   ├── main.jsx          Entry point: router and global styles
-│   ├── App.jsx           Routes: storefront, /admin, and the dev-only /components preview
-│   ├── layouts/          Storefront layout; Admin shell (sidebar, top bar, notifications, toast)
-│   ├── pages/
-│   │   ├── storefront/   Home, Shop, Product, Checkout + Confirmation, Track Order
-│   │   └── admin/        Overview, Orders, Catalog pages, Product editor, Finance, Settings
-│   ├── components/
-│   │   ├── common/       Buttons, form controls, dialogs and drawers, badges, pagination
-│   │   ├── storefront/   Header, footer, product card, cart panel, price, option chips
-│   │   └── admin/        Admin building blocks (cards, tables, menus, charts), icons, styles
-│   ├── data/             Mock catalogue, the session store shared by Admin and storefront,
-│   │                     generated Admin orders, navigation data
-│   ├── cart/             Cart state (per-tab sessionStorage) and the variant purchase hook
-│   ├── orders/           Order placement, lookup, delivery fees and phone rules (mock)
-│   ├── utils/            Catalogue helpers and money formatting
-│   ├── styles/           Design tokens, global and utility styles
-│   └── assets/           Logo, KD signature artwork, mock product and category photos
-├── DESIGN.md             Design-system reference
-└── PRODUCT.md            Product context: users, purpose, principles
-```
+The Playwright product editor QA suite is intended for local or isolated QA environments. It uses temporary browser profiles and test artifacts outside the repository. Run it only against a dedicated environment with non-production data.
 
-## Design system
+Release verification includes linting, build checks, relevant automated tests, and public-facing smoke checks following deployment.
 
-[`DESIGN.md`](DESIGN.md) is the design-system reference. It covers colour tokens, typography, layout, components, accessibility conventions and do's and don'ts. Its tokens live in `src/styles/tokens.css`. It was last refreshed for the storefront, so the most recent Admin work is not documented there yet.
+## Security and production data
 
-[`PRODUCT.md`](PRODUCT.md) describes the product context: who the shoppers and the owner are, what the store is for, and the principles behind decisions.
+- Administrative functionality requires authentication and authorization.
+- Backend validation enforces business rules independently of the frontend.
+- Production credentials and configuration secrets must be managed outside source control.
+- Development and QA must use isolated environments and test data.
+- Customer information, production database contents, and operational backups must not be committed to the repository.
 
 ## Current status
 
-- **Storefront:** Home, Shop, Product page, Cart, guest Checkout and Track Order are built on mock data.
-- **Admin frontend:** the sections listed above are built and in active refinement, also on mock data.
-- **Not implemented yet:** backend, API, database and authentication. In the meantime:
-  - There is no login and no access control. Anyone who can open the app can reach `/admin`.
-  - There are no real file uploads; images come from a mock photo library (brand logos are kept for the session only).
-  - No emails or notifications are sent.
-- **Data does not persist.**
-  - Admin changes live in memory for the current session; reloading the page restores the mock data.
-  - The cart and orders placed at checkout are kept in the browser tab's `sessionStorage`.
-  - The orders shown in Admin are generated mock orders, separate from orders placed at checkout.
-- **Temporary content.** The catalogue (products, brands, categories and photos) and the Instagram link are placeholders, not the client's real data.
-- **Before production:** self-host the fonts (currently loaded from Google Fonts), connect the storefront and Admin to the real API, and add authentication for Admin.
+Special Finds is live in production and used by real customers. The application is connected to a functional backend, persistent PostgreSQL database, and media storage.
+
+The storefront and administration dashboard are operational. Catalogue updates, inventory management, customer orders, order tracking, and administrative workflows are supported by the deployed application.
+
+The project remains under active maintenance, with ongoing improvements to usability, reliability, and functionality.
+
+**Visit the live store:** [specialfindslb.com](https://specialfindslb.com)
